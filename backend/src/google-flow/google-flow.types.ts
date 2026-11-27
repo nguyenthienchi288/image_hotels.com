@@ -1,0 +1,122 @@
+export interface FlowTabInfo {
+  id: string;
+  title: string;
+  url: string;
+  isFlow: boolean;
+  isCollection: boolean;
+  collectionName?: string;
+}
+
+export interface CdpStatusResponse {
+  connected: boolean;
+  cdpUrl: string;
+  flowTabs: FlowTabInfo[];
+  allTabsCount: number;
+  selectedTab?: FlowTabInfo;
+  message: string;
+}
+
+export interface FlowTask1Config {
+  cdpUrl: string;
+  targetTabId?: string;
+  prompt: string;
+  model: string;
+  aspectRatio: 'Gốc' | '16:9' | '4:3' | '1:1' | '3:4' | '9:16';
+  delayMs: number;
+  skipAiAndExisting: boolean;
+  startFromFirstInFilmstrip?: boolean;
+}
+
+export type FallbackResolutionPolicy =
+  | 'ask'
+  | 'auto_4k'
+  | 'auto_4k_then_1k'
+  | 'auto_1k'
+  | 'skip';
+
+export type FallbackResolutionChoice = '4K' | '1K' | 'retry_2K' | 'skip';
+
+export interface AskResolutionFallbackPayload {
+  requestId: string;
+  imageName: string;
+  editUrl: string;
+  collectionName: string;
+  errorMessage: string;
+  retryRoundsDone: number;
+  fourKAlsoFailed?: boolean;
+}
+
+export interface ReplyResolutionFallbackPayload {
+  requestId?: string;
+  choice: FallbackResolutionChoice;
+  applyToAll?: boolean;
+}
+
+export interface FlowFallbackRecord {
+  id: string;
+  imageName: string;
+  collectionName: string;
+  editUrl: string;
+  exportedResolution: '1K' | '4K';
+  savedFileName: string;
+  reason: string;
+  timestamp: string;
+  resolvedTo2K?: boolean;
+}
+
+export interface FlowTask2Config {
+  cdpUrl: string;
+  targetTabId?: string;
+  resolution: '1K' | '2K' | '4K';
+  onlyAiGenerated: boolean;
+  saveDirectory: string;
+  delayMs: number;
+  maxConcurrent?: number;
+  refreshOnUpscaleErrorCount?: number;
+  fallbackPolicy?: FallbackResolutionPolicy;
+  startFromFirstInFilmstrip?: boolean;
+}
+
+export type FlowTaskStatus =
+  | 'idle'
+  | 'running'
+  | 'paused'
+  | 'completed'
+  | 'stopped'
+  | 'error';
+
+export interface FlowLogEntry {
+  timestamp: string;
+  task: 'system' | 'task1' | 'task2';
+  level: 'info' | 'success' | 'warn' | 'error';
+  message: string;
+}
+
+export interface FlowTaskState {
+  status: FlowTaskStatus;
+  step: string;
+  processed: number;
+  total: number;
+  failed: number;
+  skipped: number;
+  triggeredCount?: number;
+  savedCount?: number;
+  saved4KCount?: number;
+  inFlightCount?: number;
+  saved1KCount?: number;
+  currentItemName: string;
+  lockedCollectionUrl?: string;
+  lockedCollectionName?: string;
+  startedAt?: number;
+  completedAt?: number;
+  error?: string;
+}
+
+export interface FlowGlobalState {
+  cdp: CdpStatusResponse;
+  task1: FlowTaskState;
+  task2: FlowTaskState;
+  logs: FlowLogEntry[];
+  pendingFallbackPrompt?: AskResolutionFallbackPayload | null;
+  fallbackRecords: FlowFallbackRecord[];
+}

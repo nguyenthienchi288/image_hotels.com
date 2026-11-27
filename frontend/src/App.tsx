@@ -4,16 +4,19 @@ import {
   FileImage,
   FolderClock,
   Sparkles,
+  Wand2,
   Wifi,
   WifiOff,
 } from 'lucide-react';
 import { BatchImageRenamer } from './components/BatchImageRenamer';
 import { ControlPanel } from './components/ControlPanel';
 import { GalleryPreview } from './components/GalleryPreview';
+import { GoogleFlowAutomation } from './components/GoogleFlowAutomation';
 import { ImageToJpgConverter } from './components/ImageToJpgConverter';
 import { LiveMonitor } from './components/LiveMonitor';
 import { ProgressPanel } from './components/ProgressPanel';
 import { ToastContainer } from './components/ToastContainer';
+import { YanoljaDownloader } from './components/YanoljaDownloader';
 import {
   continueAfterVerification,
   createScraperSocket,
@@ -74,8 +77,13 @@ export function App() {
     DownloadedHotelSummary[]
   >([]);
 
-  // State handoff sang Tab 3 (Tool Đổi Tên)
+  // State handoff sang Tab 2 / Tab 3 / Tab 5
+  const [converterBatch, setConverterBatch] =
+    useState<RenamerHandoffBatch | null>(null);
   const [renamerBatch, setRenamerBatch] = useState<RenamerHandoffBatch | null>(
+    null,
+  );
+  const [yanoljaIncomingUrl, setYanoljaIncomingUrl] = useState<string | null>(
     null,
   );
 
@@ -231,6 +239,32 @@ export function App() {
     }
   };
 
+  const handleOpenHotelInConverter = async (hotelFolder: string) => {
+    try {
+      const res = await fetchHotelFilesForRenamer(hotelFolder);
+      setConverterBatch({
+        batchId: `conv_${Date.now()}`,
+        rootFolderName: res.hotelFolder,
+        sourceLabel: `Thư mục đã tải: ${res.hotelFolder} (${res.files.length} ảnh)`,
+        sourceHotelFolder: res.hotelFolder,
+        includeJpeg: true,
+        files: res.files,
+      });
+      setActiveTab('converter');
+      pushToast(
+        'success',
+        `Đã nạp "${res.hotelFolder}" (${res.files.length} ảnh) vào Tab Chuyển đổi .JPG.`,
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : 'Không thể nạp thư mục vào Tab Chuyển đổi .JPG.',
+      );
+    }
+  };
+
   const handleConverterSendToRenamer = (batch: RenamerHandoffBatch) => {
     setRenamerBatch(batch);
     setActiveTab('renamer');
@@ -238,6 +272,12 @@ export function App() {
       'success',
       `Đã chuyển ${batch.files.length} ảnh .jpg sang Tool Đổi Tên!`,
     );
+  };
+
+  const handleSwitchToYanolja = (yanoljaUrl: string) => {
+    setYanoljaIncomingUrl(yanoljaUrl);
+    setActiveTab('yanolja');
+    pushToast('info', 'Đã chuyển sang Tab Tải ảnh NOL Yanolja!');
   };
 
   const isRunning = job.status === 'running';
@@ -266,6 +306,18 @@ export function App() {
       label: 'Tab 3: Đổi tên ảnh chuẩn _ai.jpg',
       subtitle: 'Đổi tên hàng loạt theo thư mục con',
       icon: <Sparkles className="h-4 w-4" />,
+    },
+    {
+      id: 'google-flow',
+      label: 'Tab 4: Tự động hóa Google Flow',
+      subtitle: 'CDP Chrome đang mở • Auto Prompt & 2K',
+      icon: <Wand2 className="h-4 w-4" />,
+    },
+    {
+      id: 'yanolja',
+      label: 'Tab 5: Tải ảnh NOL Yanolja',
+      subtitle: 'File gốc nguyên bản • Theo nhóm Hàn NFC',
+      icon: <Building2 className="h-4 w-4" />,
     },
   ];
 
@@ -310,10 +362,10 @@ export function App() {
             </div>
           </div>
 
-          {/* 3 Navigation Tabs */}
+          {/* 5 Navigation Tabs */}
           <nav
             aria-label="Công cụ xử lý ảnh"
-            className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-3"
+            className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5"
           >
             {navTabs.map((tab) => {
               const active = activeTab === tab.id;
@@ -370,6 +422,7 @@ export function App() {
             isWaitingVerification={isWaitingVerification}
             onStart={handleStart}
             onStop={handleStop}
+            onSwitchToYanolja={handleSwitchToYanolja}
             errorMessage={uiError || job.error}
           />
 
@@ -431,6 +484,7 @@ export function App() {
 
         <div className={activeTab === 'converter' ? 'block' : 'hidden'}>
           <ImageToJpgConverter
+            incomingBatch={converterBatch}
             onSendToRenamer={handleConverterSendToRenamer}
             onNotify={pushToast}
           />
@@ -439,6 +493,19 @@ export function App() {
         <div className={activeTab === 'renamer' ? 'block' : 'hidden'}>
           <BatchImageRenamer
             incomingBatch={renamerBatch}
+            onNotify={pushToast}
+          />
+        </div>
+
+        <div className={activeTab === 'google-flow' ? 'block' : 'hidden'}>
+          <GoogleFlowAutomation onNotify={pushToast} />
+        </div>
+
+        <div className={activeTab === 'yanolja' ? 'block' : 'hidden'}>
+          <YanoljaDownloader
+            incomingUrl={yanoljaIncomingUrl}
+            onOpenInConverter={handleOpenHotelInConverter}
+            onOpenInRenamer={handleOpenHotelInRenamer}
             onNotify={pushToast}
           />
         </div>

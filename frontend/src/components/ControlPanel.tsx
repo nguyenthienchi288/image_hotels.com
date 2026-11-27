@@ -26,6 +26,7 @@ interface ControlPanelProps {
   isWaitingVerification?: boolean;
   onStart: () => void;
   onStop: () => void;
+  onSwitchToYanolja?: (url: string) => void;
   errorMessage?: string | null;
 }
 
@@ -44,9 +45,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   isWaitingVerification = false,
   onStart,
   onStop,
+  onSwitchToYanolja,
   errorMessage,
 }) => {
   const isBusy = isRunning || isWaitingVerification;
+  const isYanoljaUrl = /yanolja\.com/i.test(url);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -79,6 +82,20 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             <p className="mt-1.5 px-1 text-xs text-slate-400">
               Tự động chuyển đổi mọi link Hotels.com sang chuẩn ngôn ngữ Tiếng Anh (Folder &amp; Filename)
             </p>
+            {isYanoljaUrl && onSwitchToYanolja && (
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                <span>
+                  Phát hiện bạn vừa dán link <strong>NOL Yanolja</strong>. Công cụ này nằm ở Tab riêng!
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onSwitchToYanolja(url)}
+                  className="rounded-lg bg-rose-500 px-3 py-1 font-semibold text-white transition hover:bg-rose-400"
+                >
+                  Chuyển nhanh sang Tab NOL Yanolja
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-2.5">

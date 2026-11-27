@@ -1,4 +1,9 @@
-export type ActiveToolTab = 'hotels' | 'converter' | 'renamer';
+export type ActiveToolTab =
+  | 'hotels'
+  | 'converter'
+  | 'renamer'
+  | 'google-flow'
+  | 'yanolja';
 
 export interface AutoRenameConfig {
   enabled: boolean;
@@ -91,4 +96,193 @@ export interface ToastMessage {
   id: string;
   type: 'success' | 'info' | 'warning' | 'error';
   text: string;
+}
+
+// ==================== GOOGLE FLOW AUTOMATION TYPES ====================
+
+export interface FlowTabInfo {
+  id: string;
+  title: string;
+  url: string;
+  isFlow: boolean;
+  isCollection: boolean;
+  collectionName?: string;
+}
+
+export interface CdpStatusResponse {
+  connected: boolean;
+  cdpUrl: string;
+  flowTabs: FlowTabInfo[];
+  allTabsCount: number;
+  selectedTab?: FlowTabInfo;
+  message: string;
+}
+
+export interface FlowTask1Config {
+  cdpUrl: string;
+  targetTabId?: string;
+  prompt: string;
+  model: string;
+  aspectRatio: 'Gốc' | '16:9' | '4:3' | '1:1' | '3:4' | '9:16';
+  delayMs: number;
+  skipAiAndExisting: boolean;
+  startFromFirstInFilmstrip?: boolean;
+}
+
+export type FallbackResolutionPolicy =
+  | 'ask'
+  | 'auto_4k'
+  | 'auto_4k_then_1k'
+  | 'auto_1k'
+  | 'skip';
+
+export type FallbackResolutionChoice = '4K' | '1K' | 'retry_2K' | 'skip';
+
+export interface AskResolutionFallbackPayload {
+  requestId: string;
+  imageName: string;
+  editUrl: string;
+  collectionName: string;
+  errorMessage: string;
+  retryRoundsDone: number;
+  fourKAlsoFailed?: boolean;
+}
+
+export interface ReplyResolutionFallbackPayload {
+  requestId?: string;
+  choice: FallbackResolutionChoice;
+  applyToAll?: boolean;
+}
+
+export interface FlowFallbackRecord {
+  id: string;
+  imageName: string;
+  collectionName: string;
+  editUrl: string;
+  exportedResolution: '1K' | '4K';
+  savedFileName: string;
+  reason: string;
+  timestamp: string;
+  resolvedTo2K?: boolean;
+}
+
+export interface FlowTask2Config {
+  cdpUrl: string;
+  targetTabId?: string;
+  resolution: '1K' | '2K' | '4K';
+  onlyAiGenerated: boolean;
+  saveDirectory: string;
+  delayMs: number;
+  maxConcurrent?: number;
+  refreshOnUpscaleErrorCount?: number;
+  fallbackPolicy?: FallbackResolutionPolicy;
+  startFromFirstInFilmstrip?: boolean;
+}
+
+export type FlowTaskStatus =
+  | 'idle'
+  | 'running'
+  | 'paused'
+  | 'completed'
+  | 'stopped'
+  | 'error';
+
+export interface FlowLogEntry {
+  timestamp: string;
+  task: 'system' | 'task1' | 'task2';
+  level: 'info' | 'success' | 'warn' | 'error';
+  message: string;
+}
+
+export interface FlowTaskState {
+  status: FlowTaskStatus;
+  step: string;
+  processed: number;
+  total: number;
+  failed: number;
+  skipped: number;
+  triggeredCount?: number;
+  savedCount?: number;
+  saved4KCount?: number;
+  inFlightCount?: number;
+  saved1KCount?: number;
+  currentItemName: string;
+  lockedCollectionUrl?: string;
+  lockedCollectionName?: string;
+  startedAt?: number;
+  completedAt?: number;
+  error?: string;
+}
+
+export interface FlowGlobalState {
+  cdp: CdpStatusResponse;
+  task1: FlowTaskState;
+  task2: FlowTaskState;
+  logs: FlowLogEntry[];
+  pendingFallbackPrompt?: AskResolutionFallbackPayload | null;
+  fallbackRecords: FlowFallbackRecord[];
+}
+
+// ==================== NOL YANOLJA TYPES ====================
+
+export type YanoljaJobStatus =
+  | 'idle'
+  | 'running'
+  | 'paused'
+  | 'waiting_verification'
+  | 'completed'
+  | 'error'
+  | 'stopped';
+
+export interface YanoljaDownloadedImage {
+  index: number;
+  fileName: string;
+  filePath: string;
+  localUrl: string;
+  originalUrl: string;
+  resolvedUrl: string;
+  sizeBytes: number;
+  width?: number;
+  height?: number;
+  format?: string;
+}
+
+export interface YanoljaGroupProgress {
+  groupIndex: number;
+  groupName: string;
+  folderName: string;
+  expectedCount?: number;
+  total: number;
+  downloaded: number;
+  failed: number;
+  totalBytes: number;
+  sampleResolution?: string;
+  status: 'pending' | 'downloading' | 'done' | 'error';
+  images: YanoljaDownloadedImage[];
+}
+
+export interface YanoljaLogEntry {
+  timestamp: string;
+  level: 'info' | 'success' | 'warn' | 'error';
+  message: string;
+}
+
+export interface YanoljaJobState {
+  jobId: string;
+  url: string;
+  status: YanoljaJobStatus;
+  step: string;
+  hotelName: string;
+  hotelFolder: string;
+  outputPath: string;
+  expectedTotalPhotos?: number;
+  groups: YanoljaGroupProgress[];
+  totalImages: number;
+  downloadedImages: number;
+  failedImages: number;
+  totalBytes: number;
+  logs: YanoljaLogEntry[];
+  startedAt: number;
+  completedAt?: number;
+  error?: string;
 }

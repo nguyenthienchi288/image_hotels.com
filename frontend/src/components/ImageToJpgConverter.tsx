@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import JSZip from 'jszip';
 import {
   ArrowRight,
@@ -42,6 +42,7 @@ interface ProcessedOutputItem {
 }
 
 interface ImageToJpgConverterProps {
+  incomingBatch?: RenamerHandoffBatch | null;
   onSendToRenamer: (batch: RenamerHandoffBatch) => void;
   onNotify: (type: ToastMessage['type'], text: string) => void;
 }
@@ -88,11 +89,13 @@ async function convertViaCanvas(file: File, quality: number): Promise<Blob> {
 }
 
 export const ImageToJpgConverter: React.FC<ImageToJpgConverterProps> = ({
+  incomingBatch,
   onSendToRenamer,
   onNotify,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const logBoxRef = useRef<HTMLDivElement | null>(null);
+  const lastIncomingBatchIdRef = useRef<string | null>(null);
 
   const [rootFolderName, setRootFolderName] = useState('ThuMucAnh');
   const [sourceFiles, setSourceFiles] = useState<WorkspaceImageFile[]>([]);
@@ -155,6 +158,14 @@ export const ImageToJpgConverter: React.FC<ImageToJpgConverterProps> = ({
       `Đã quét thư mục "${root}": phát hiện ${files.length} tệp.`,
     );
   };
+
+  useEffect(() => {
+    if (!incomingBatch || incomingBatch.batchId === lastIncomingBatchIdRef.current) {
+      return;
+    }
+    lastIncomingBatchIdRef.current = incomingBatch.batchId;
+    handleLoadFolder(incomingBatch.rootFolderName, incomingBatch.files);
+  }, [incomingBatch]);
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;

@@ -1,13 +1,24 @@
 import { io, Socket } from 'socket.io-client';
 import {
   AutoRenameConfig,
+  CdpStatusResponse,
   DownloadedHotelSummary,
+  FlowFallbackRecord,
+  FlowGlobalState,
+  FlowTask1Config,
+  FlowTask2Config,
+  FlowTaskState,
   JobState,
+  ReplyResolutionFallbackPayload,
   WorkspaceImageFile,
+  YanoljaJobState,
 } from '../types';
 
 export const DEFAULT_HOTELS_URL =
   'https://vi.hotels.com/ho3424795040/centralviewsuite-residence-myeongdong/?locale=vi_VN&siteid=3213';
+
+export const DEFAULT_YANOLJA_URL =
+  'https://nol.yanolja.com/stay/domestic/10053852?adultCount=2&checkInDate=2026-11-27&checkOutDate=2026-11-28&srpKeyword=%EB%B8%8C%EB%9D%BC%EC%9A%B4%EC%8A%A4%EC%9C%84%ED%8A%B8&verticalCategory=PRODUCT_CATEGORY_KOREA_ACCOMMODATION#hash-photo-list';
 
 export function createScraperSocket(): Socket {
   return io('/', {
@@ -161,4 +172,200 @@ export async function applyRenameOnDisk(
     throw new Error(err.message || 'Không thể đổi tên trực tiếp trên ổ cứng.');
   }
   return res.json();
+}
+
+// ==================== GOOGLE FLOW AUTOMATION API ====================
+
+export function createGoogleFlowSocket(): Socket {
+  return io('/google-flow', {
+    path: '/socket.io',
+    transports: ['websocket', 'polling'],
+  });
+}
+
+export async function getGoogleFlowStatus(): Promise<FlowGlobalState> {
+  const res = await fetch('/api/google-flow/status');
+  if (!res.ok) {
+    throw new Error('Không lấy được trạng thái Google Flow.');
+  }
+  return res.json();
+}
+
+export async function checkGoogleFlowCdp(
+  cdpUrl?: string,
+  targetTabId?: string,
+): Promise<CdpStatusResponse> {
+  const params = new URLSearchParams();
+  if (cdpUrl) params.set('cdpUrl', cdpUrl);
+  if (targetTabId) params.set('targetTabId', targetTabId);
+  const res = await fetch(`/api/google-flow/cdp-status?${params.toString()}`);
+  if (!res.ok) {
+    throw new Error('Không kiểm tra được cổng Chrome CDP.');
+  }
+  return res.json();
+}
+
+export async function launchWorkingChrome(
+  cdpUrl?: string,
+): Promise<CdpStatusResponse> {
+  const res = await fetch('/api/google-flow/launch-chrome', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cdpUrl }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.message || 'Không mở được cửa sổ Chrome làm việc.');
+  }
+  return res.json();
+}
+
+export async function clearGoogleFlowLogs(): Promise<void> {
+  await fetch('/api/google-flow/logs/clear', { method: 'POST' });
+}
+
+export async function controlFlowTask(
+  task: 'task1' | 'task2',
+  action: 'start' | 'pause' | 'resume' | 'stop',
+  payload?: FlowTask1Config | FlowTask2Config,
+): Promise<FlowTaskState> {
+  const res = await fetch(`/api/google-flow/${task}/${action}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: payload ? JSON.stringify(payload) : undefined,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.message || `Lỗi thực hiện ${task}/${action}`);
+  }
+  return res.json();
+}
+
+export async function replyTask2ResolutionFallback(
+  payload: ReplyResolutionFallbackPayload,
+): Promise<{ accepted: boolean }> {
+  const res = await fetch('/api/google-flow/task2/reply-resolution-fallback', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error('Không gửi được phản hồi chọn độ phân giải thay thế.');
+  }
+  return res.json();
+}
+
+export async function getFlowFallbackRecords(): Promise<FlowFallbackRecord[]> {
+  const res = await fetch('/api/google-flow/fallback-records');
+  if (!res.ok) {
+    throw new Error('Không lấy được danh sách file xuất thay thế 1K/4K.');
+  }
+  return res.json();
+}
+
+export async function clearFlowFallbackRecords(): Promise<FlowFallbackRecord[]> {
+  const res = await fetch('/api/google-flow/fallback-records/clear', {
+    method: 'POST',
+  });
+  if (!res.ok) {
+    throw new Error('Không xóa được lịch sử danh sách fallback.');
+  }
+  return res.json();
+}
+
+export async function openFlowEditUrl(params: {
+  cdpUrl?: string;
+  targetTabId?: string;
+  editUrl: string;
+}): Promise<{ opened: boolean }> {
+  const res = await fetch('/api/google-flow/open-url', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.message || 'Không mở được link ảnh trên Chrome CDP.');
+  }
+  return res.json();
+}
+
+export async function retry1KRecordsToHigherRes(params: {
+  cdpUrl: string;
+  targetTabId?: string;
+  saveDirectory?: string;
+  delayMs?: number;
+  refreshOnUpscaleErrorCount?: number;
+}): Promise<FlowTaskState> {
+  const res = await fetch('/api/google-flow/task2/retry-1k-upgrade', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(
+      err.message ||
+        'Không bắt đầu được quá trình tải lại lên 2K/4K cho các file 1K.',
+    );
+  }
+  return res.json();
+}
+
+// ==================== NOL YANOLJA API ====================
+
+export function createYanoljaSocket(): Socket {
+  return io('/yanolja', {
+    path: '/socket.io',
+    transports: ['websocket', 'polling'],
+  });
+}
+
+export async function getYanoljaStatus(): Promise<YanoljaJobState> {
+  const res = await fetch('/api/yanolja/status');
+  if (!res.ok) {
+    throw new Error('Không lấy được trạng thái NOL Yanolja.');
+  }
+  return res.json();
+}
+
+export async function startYanoljaJob(params: {
+  url: string;
+  preserveOriginal: boolean;
+  convertToJpg: boolean;
+  keepCountInFolderName: boolean;
+}): Promise<YanoljaJobState> {
+  const res = await fetch('/api/yanolja/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.message || 'Không bắt đầu được tác vụ NOL Yanolja.');
+  }
+  return res.json();
+}
+
+export async function controlYanoljaJob(
+  action: 'pause' | 'resume' | 'stop' | 'continue',
+): Promise<unknown> {
+  const res = await fetch(`/api/yanolja/${action}`, { method: 'POST' });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.message || `Không thực hiện được lệnh ${action}.`);
+  }
+  return res.json();
+}
+
+export async function openYanoljaFolder(jobId?: string): Promise<void> {
+  await fetch('/api/yanolja/open-folder', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jobId }),
+  });
+}
+
+export function getYanoljaZipUrl(jobId: string): string {
+  return `/api/yanolja/download-zip/${encodeURIComponent(jobId)}`;
 }
