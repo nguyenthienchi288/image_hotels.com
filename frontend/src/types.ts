@@ -3,7 +3,8 @@ export type ActiveToolTab =
   | 'converter'
   | 'renamer'
   | 'google-flow'
-  | 'yanolja';
+  | 'yanolja'
+  | 'deduplicator';
 
 export interface AutoRenameConfig {
   enabled: boolean;
@@ -75,11 +76,95 @@ export interface WorkspaceImageFile {
   sourceHotelFolder?: string;
 }
 
+export type FolderPrefixFormat = 'pascal' | 'underscore' | 'keep';
+
+export interface TranslateFolderItem {
+  original: string;
+  translated: string;
+  fromCache: boolean;
+  wasAlreadyEnglish: boolean;
+}
+
+export interface TranslateFoldersResponse {
+  translations: Record<string, string>;
+  items: TranslateFolderItem[];
+}
+
+export interface ApplyRenameDiskResult {
+  renamedCount: number;
+  skippedCount: number;
+  removedEmptyDirs: number;
+  outputPath: string;
+  newRootFolderName: string;
+  isInsideDownloads: boolean;
+}
+
+export type DeduplicateScope = 'all' | 'per_folder';
+
+export interface ImageFingerprint {
+  id: string;
+  relativePath: string;
+  parentRelDir: string;
+  folderName: string;
+  fileName: string;
+  sizeBytes: number;
+  width: number;
+  height: number;
+  sha256: string;
+  dHashHex: string;
+  rgbGrid: number[];
+  localUrl?: string;
+}
+
+export interface DuplicateClusterItem {
+  fingerprintId: string;
+  relativePath: string;
+  isRecommendedKeep: boolean;
+  matchType: 'keep' | 'exact' | 'visual';
+  similarity: number;
+  hammingDistance: number;
+  avgRgbDiff: number;
+}
+
+export interface DuplicateCluster {
+  clusterId: string;
+  matchType: 'exact' | 'visual';
+  maxSimilarity: number;
+  items: DuplicateClusterItem[];
+}
+
+export interface ScanDuplicatesResponse {
+  rootFolderName: string;
+  localFolderPath: string;
+  isInsideDownloads: boolean;
+  hotelFolder?: string;
+  scope: DeduplicateScope;
+  similarityThreshold: number;
+  totalScanned: number;
+  uniqueCount: number;
+  duplicateCount: number;
+  savedBytes: number;
+  durationMs: number;
+  fingerprints: ImageFingerprint[];
+  clusters: DuplicateCluster[];
+}
+
+export interface CleanDuplicatesDiskResponse {
+  action: 'backup' | 'delete';
+  processedCount: number;
+  skippedCount: number;
+  freedBytes: number;
+  backupPath?: string;
+  renumberedCount: number;
+  outputPath: string;
+}
+
 export interface RenamerHandoffBatch {
   batchId: string;
   rootFolderName: string;
   sourceLabel: string;
   sourceHotelFolder?: string;
+  sourceLocalPath?: string;
   includeJpeg?: boolean;
   files: WorkspaceImageFile[];
 }

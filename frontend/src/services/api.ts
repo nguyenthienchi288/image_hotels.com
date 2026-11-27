@@ -1,7 +1,10 @@
 import { io, Socket } from 'socket.io-client';
 import {
+  ApplyRenameDiskResult,
   AutoRenameConfig,
   CdpStatusResponse,
+  CleanDuplicatesDiskResponse,
+  DeduplicateScope,
   DownloadedHotelSummary,
   FlowFallbackRecord,
   FlowGlobalState,
@@ -10,6 +13,8 @@ import {
   FlowTaskState,
   JobState,
   ReplyResolutionFallbackPayload,
+  ScanDuplicatesResponse,
+  TranslateFoldersResponse,
   WorkspaceImageFile,
   YanoljaJobState,
 } from '../types';
@@ -158,18 +163,126 @@ export async function fetchHotelFilesForRenamer(hotelFolder: string): Promise<{
   };
 }
 
-export async function applyRenameOnDisk(
-  hotelFolder: string,
-  operations: Array<{ oldRelativePath: string; newRelativePath: string }>,
-): Promise<{ renamedCount: number; skippedCount: number; outputPath: string }> {
+export async function translateFolderNames(
+  folderNames: string[],
+  stripTrailingCount: boolean,
+): Promise<TranslateFoldersResponse> {
+  const res = await fetch('/api/image-tools/translate-folders', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ folderNames, stripTrailingCount }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.message || 'Không thể dịch tên thư mục sang Tiếng Anh.');
+  }
+  return res.json();
+}
+
+export async function fetchLocalFolderFilesForRenamer(
+  folderPath: string,
+): Promise<{
+  rootFolderName: string;
+  localFolderPath: string;
+  hotelFolder?: string;
+  files: WorkspaceImageFile[];
+}> {
+  const res = await fetch(
+    `/api/image-tools/local-folder-files?folderPath=${encodeURIComponent(folderPath)}`,
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(
+      err.message || 'Không đọc được thư mục từ đường dẫn trên máy.',
+    );
+  }
+
+  const data: {
+    rootFolderName: string;
+    localFolderPath: string;
+    isInsideDownloads: boolean;
+    hotelFolder?: string;
+    files: Array<{
+      relativePath: string;
+      subFolder: string;
+      fileName: string;
+      sizeBytes: number;
+      localUrl: string;
+    }>;
+  } = await res.json();
+
+  return {
+    rootFolderName: data.rootFolderName,
+    localFolderPath: data.localFolderPath,
+    hotelFolder: data.hotelFolder,
+    files: data.files.map((item, idx) => ({
+      id: `disk_${idx}_${item.relativePath}_${item.sizeBytes}`,
+      name: item.fileName,
+      relativePath: item.relativePath,
+      size: item.sizeBytes,
+      type: 'image/jpeg',
+      remoteUrl: item.localUrl,
+      sourceHotelFolder: data.hotelFolder,
+    })),
+  };
+}
+
+export async function applyRenameOnDisk(params: {
+  hotelFolder?: string;
+  localFolderPath?: string;
+  newRootFolderName?: string;
+  cleanupEmptyDirs?: boolean;
+  operations: Array<{ oldRelativePath: string; newRelativePath: string }>;
+}): Promise<ApplyRenameDiskResult> {
   const res = await fetch('/api/image-tools/apply-rename-local', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ hotelFolder, operations }),
+    body: JSON.stringify(params),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.message || 'Không thể đổi tên trực tiếp trên ổ cứng.');
+  }
+  return res.json();
+}
+
+export async function scanDuplicatesOnDisk(params: {
+  hotelFolder?: string;
+  localFolderPath?: string;
+  scope?: DeduplicateScope;
+  similarityThreshold?: number;
+}): Promise<ScanDuplicatesResponse> {
+  const res = await fetch('/api/image-tools/scan-duplicates', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(
+      err.message || 'Không thể quét ảnh trùng trên thư mục ổ cứng.',
+    );
+  }
+  return res.json();
+}
+
+export async function cleanDuplicatesOnDisk(params: {
+  hotelFolder?: string;
+  localFolderPath?: string;
+  action: 'backup' | 'delete';
+  duplicateRelativePaths: string[];
+  renumberAiFiles?: boolean;
+}): Promise<CleanDuplicatesDiskResponse> {
+  const res = await fetch('/api/image-tools/clean-duplicates-disk', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(
+      err.message || 'Không thể dọn dẹp ảnh trùng trên ổ cứng.',
+    );
   }
   return res.json();
 }

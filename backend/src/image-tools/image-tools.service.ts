@@ -28,6 +28,23 @@ export interface RenameOperationDto {
   newRelativePath: string;
 }
 
+export interface ApplyRenameLocalRequest {
+  hotelFolder?: string;
+  localFolderPath?: string;
+  newRootFolderName?: string;
+  cleanupEmptyDirs?: boolean;
+  operations: RenameOperationDto[];
+}
+
+export interface ApplyRenameLocalResult {
+  renamedCount: number;
+  skippedCount: number;
+  removedEmptyDirs: number;
+  outputPath: string;
+  newRootFolderName: string;
+  isInsideDownloads: boolean;
+}
+
 @Injectable()
 export class ImageToolsService {
   readonly downloadsRoot = path.resolve(process.cwd(), 'downloads');
@@ -92,7 +109,9 @@ export class ImageToolsService {
       let imageCount = 0;
 
       for (const sub of subEntries) {
-        if (sub.name.startsWith('.')) continue;
+        if (sub.name.startsWith('.') || sub.name === '_Duplicates_Backup') {
+          continue;
+        }
         const subPath = path.join(hotelDir, sub.name);
         if (sub.isDirectory()) {
           tabCount += 1;
@@ -163,14 +182,102 @@ export class ImageToolsService {
     };
   }
 
+  async listLocalFolderFiles(folderPath: string): Promise<{
+    rootFolderName: string;
+    localFolderPath: string;
+    isInsideDownloads: boolean;
+    hotelFolder?: string;
+    files: HotelImageFileItem[];
+  }> {
+    const resolvedDir = this.resolveArbitraryFolderDir(folderPath);
+    const rootFolderName = path.basename(resolvedDir);
+    const isInsideDownloads = this.isDirectlyInsideDownloads(resolvedDir);
+    const allFilePaths = await this.walkFiles(resolvedDir);
+
+    const files: HotelImageFileItem[] = [];
+    for (const fullPath of allFilePaths) {
+      const ext = path.extname(fullPath).toLowerCase();
+      if (!this.imageExtensions.has(ext)) continue;
+
+      const relFromRoot = path
+        .relative(resolvedDir, fullPath)
+        .split(path.sep)
+        .join('/');
+      const parts = relFromRoot.split('/');
+      const fileName = parts[parts.length - 1];
+      const subFolder =
+        parts.length > 1 ? parts[parts.length - 2] : rootFolderName;
+      const stat = await fs.promises.stat(fullPath);
+
+      const localUrl = isInsideDownloads
+        ? `/downloads/${[rootFolderName, ...parts]
+            .map((seg) => encodeURIComponent(seg))
+            .join('/')}`
+        : `/api/image-tools/local-preview?filePath=${encodeURIComponent(fullPath)}`;
+
+      files.push({
+        relativePath: `${rootFolderName}/${relFromRoot}`,
+        subFolder,
+        fileName,
+        sizeBytes: stat.size,
+        localUrl,
+      });
+    }
+
+    return {
+      rootFolderName,
+      localFolderPath: resolvedDir,
+      isInsideDownloads,
+      hotelFolder: isInsideDownloads ? rootFolderName : undefined,
+      files,
+    };
+  }
+
+  resolveLocalPreviewFile(filePath: string): string {
+    const raw = (filePath || '').trim();
+    if (!raw || !path.isAbsolute(raw)) {
+      throw new BadRequestException('Đường dẫn file ảnh không hợp lệ.');
+    }
+    const resolved = path.resolve(raw);
+    if (!fs.existsSync(resolved)) {
+      throw new NotFoundException(`Không tìm thấy file ảnh: ${raw}`);
+    }
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile()) {
+      throw new BadRequestException('Đường dẫn không phải là tệp tin.');
+    }
+    const ext = path.extname(resolved).toLowerCase();
+    if (!this.imageExtensions.has(ext)) {
+      throw new BadRequestException('Chỉ hỗ trợ xem trước tệp hình ảnh.');
+    }
+    return resolved;
+  }
+
   async applyRenameLocal(
-    hotelFolder: string,
-    operations: RenameOperationDto[],
-  ): Promise<{ renamedCount: number; skippedCount: number; outputPath: string }> {
-    const hotelDir = this.resolveHotelDir(hotelFolder);
+    hotelFolderOrReq: string | ApplyRenameLocalRequest,
+    legacyOperations?: RenameOperationDto[],
+  ): Promise<ApplyRenameLocalResult> {
+    const req: ApplyRenameLocalRequest =
+      typeof hotelFolderOrReq === 'string'
+        ? {
+            hotelFolder: hotelFolderOrReq,
+            operations: legacyOperations || [],
+          }
+        : hotelFolderOrReq;
+
+    const baseDir = req.localFolderPath
+      ? this.resolveArbitraryFolderDir(req.localFolderPath)
+      : this.resolveHotelDir(req.hotelFolder || '');
+
+    const operations = req.operations;
     if (!Array.isArray(operations) || operations.length === 0) {
       throw new BadRequestException('Danh sách thao tác đổi tên trống.');
     }
+
+    const oldRootName = path.basename(baseDir);
+    const safeNewRoot = req.newRootFolderName
+      ? this.sanitizeFolderBaseName(req.newRootFolderName)
+      : '';
 
     const validOps: Array<{
       oldPath: string;
@@ -183,11 +290,14 @@ export class ImageToolsService {
 
     for (let i = 0; i < operations.length; i++) {
       const op = operations[i];
-      const oldRel = this.stripHotelPrefix(op.oldRelativePath, hotelFolder);
-      const newRel = this.stripHotelPrefix(op.newRelativePath, hotelFolder);
+      const oldRel = this.stripRootPrefixes(op.oldRelativePath, [oldRootName]);
+      const newRel = this.stripRootPrefixes(
+        op.newRelativePath,
+        safeNewRoot ? [safeNewRoot, oldRootName] : [oldRootName],
+      );
 
-      const oldPath = this.resolveInside(hotelDir, oldRel);
-      const newPath = this.resolveInside(hotelDir, newRel);
+      const oldPath = this.resolveInside(baseDir, oldRel);
+      const newPath = this.resolveInside(baseDir, newRel);
 
       if (!fs.existsSync(oldPath)) {
         throw new NotFoundException(`Không tìm thấy file nguồn: ${oldRel}`);
@@ -212,8 +322,11 @@ export class ImageToolsService {
     }
 
     // Pha 1: đổi toàn bộ sang tên tạm để tránh ghi đè chéo
-    const movedToTemp: Array<{ tmpPath: string; newPath: string; oldPath: string }> =
-      [];
+    const movedToTemp: Array<{
+      tmpPath: string;
+      newPath: string;
+      oldPath: string;
+    }> = [];
     try {
       for (const item of validOps) {
         await fs.promises.rename(item.oldPath, item.tmpPath);
@@ -222,29 +335,73 @@ export class ImageToolsService {
 
       // Pha 2: đổi từ tên tạm sang tên đích
       for (const item of movedToTemp) {
-        await fs.promises.mkdir(path.dirname(item.newPath), { recursive: true });
+        await fs.promises.mkdir(path.dirname(item.newPath), {
+          recursive: true,
+        });
         await fs.promises.rename(item.tmpPath, item.newPath);
       }
     } catch (err) {
       // Khôi phục tên cũ nếu có lỗi giữa chừng
       for (const item of movedToTemp) {
         if (fs.existsSync(item.tmpPath) && !fs.existsSync(item.oldPath)) {
-          await fs.promises.rename(item.tmpPath, item.oldPath).catch(() => undefined);
+          await fs.promises
+            .rename(item.tmpPath, item.oldPath)
+            .catch(() => undefined);
         }
       }
       throw err;
     }
 
+    let removedEmptyDirs = 0;
+    if (req.cleanupEmptyDirs !== false) {
+      removedEmptyDirs = await this.removeEmptySubdirs(baseDir);
+    }
+
+    // Đổi tên thư mục gốc nếu có yêu cầu và khác tên cũ
+    let finalBaseDir = baseDir;
+    if (safeNewRoot && safeNewRoot !== oldRootName) {
+      const parentDir = path.dirname(baseDir);
+      if (safeNewRoot.toLowerCase() === oldRootName.toLowerCase()) {
+        const tmpRoot = path.join(
+          parentDir,
+          `.__tmp_root_${Date.now()}_${oldRootName}`,
+        );
+        const targetRoot = path.join(parentDir, safeNewRoot);
+        await fs.promises.rename(baseDir, tmpRoot);
+        await fs.promises.rename(tmpRoot, targetRoot);
+        finalBaseDir = targetRoot;
+      } else {
+        let candidateName = safeNewRoot;
+        let targetRoot = path.join(parentDir, candidateName);
+        let counter = 2;
+        while (fs.existsSync(targetRoot)) {
+          candidateName = `${safeNewRoot}_${counter}`;
+          targetRoot = path.join(parentDir, candidateName);
+          counter += 1;
+        }
+        await fs.promises.rename(baseDir, targetRoot);
+        finalBaseDir = targetRoot;
+      }
+    }
+
     return {
       renamedCount: validOps.length,
       skippedCount,
-      outputPath: hotelDir,
+      removedEmptyDirs,
+      outputPath: finalBaseDir,
+      newRootFolderName: path.basename(finalBaseDir),
+      isInsideDownloads: this.isDirectlyInsideDownloads(finalBaseDir),
     };
   }
 
   private resolveHotelDir(hotelFolder: string): string {
     const clean = (hotelFolder || '').trim();
-    if (!clean || clean.includes('/') || clean.includes('\\') || clean.includes('..')) {
+    if (
+      !clean ||
+      clean.includes('/') ||
+      clean.includes('\\') ||
+      clean.includes('..')
+    ) {
       throw new BadRequestException('Tên thư mục khách sạn không hợp lệ.');
     }
     const resolved = path.resolve(this.downloadsRoot, clean);
@@ -257,30 +414,109 @@ export class ImageToolsService {
     return resolved;
   }
 
-  private stripHotelPrefix(relPath: string, hotelFolder: string): string {
-    const normalized = (relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
-    const prefix = `${hotelFolder}/`;
-    return normalized.startsWith(prefix)
-      ? normalized.slice(prefix.length)
-      : normalized;
+  private resolveArbitraryFolderDir(folderPath: string): string {
+    const raw = (folderPath || '').trim().replace(/^["']|["']$/g, '');
+    if (!raw || !path.isAbsolute(raw)) {
+      throw new BadRequestException(
+        'Vui lòng nhập đường dẫn thư mục tuyệt đối hợp lệ (VD: D:\\ThuMucAnh\\...).',
+      );
+    }
+    const resolved = path.resolve(raw);
+    if (!fs.existsSync(resolved)) {
+      throw new NotFoundException(`Không tìm thấy thư mục: ${resolved}`);
+    }
+    const stat = fs.statSync(resolved);
+    if (!stat.isDirectory()) {
+      throw new BadRequestException('Đường dẫn được chọn không phải thư mục.');
+    }
+    return resolved;
   }
 
-  private resolveInside(baseDir: string, relPath: string): string {
+  public resolveTargetDir(hotelFolder?: string, localFolderPath?: string): string {
+    return localFolderPath
+      ? this.resolveArbitraryFolderDir(localFolderPath)
+      : this.resolveHotelDir(hotelFolder || '');
+  }
+
+  public isDirectlyInsideDownloads(resolvedDir: string): boolean {
+    return (
+      path.dirname(path.resolve(resolvedDir)) === path.resolve(this.downloadsRoot)
+    );
+  }
+
+  public async walkImageFiles(dir: string): Promise<string[]> {
+    const all = await this.walkFiles(dir);
+    return all.filter((f) =>
+      this.imageExtensions.has(path.extname(f).toLowerCase()),
+    );
+  }
+
+  private sanitizeFolderBaseName(raw: string): string {
+    return (raw || '')
+      .normalize('NFC')
+      .replace(/[<>:"/\\|?*]+/g, '-')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^[.\s-]+|[.\s-]+$/g, '');
+  }
+
+  private stripRootPrefixes(relPath: string, rootNames: string[]): string {
+    const normalized = (relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    for (const rootName of rootNames) {
+      if (!rootName) continue;
+      const prefix = `${rootName}/`;
+      if (normalized.startsWith(prefix)) {
+        return normalized.slice(prefix.length);
+      }
+    }
+    return normalized;
+  }
+
+  public resolveInside(baseDir: string, relPath: string): string {
     if (!relPath || relPath.includes('..')) {
       throw new BadRequestException(`Đường dẫn không hợp lệ: ${relPath}`);
     }
     const resolved = path.resolve(baseDir, relPath);
     if (!resolved.startsWith(baseDir + path.sep)) {
-      throw new BadRequestException(`Đường dẫn vượt ngoài thư mục cho phép: ${relPath}`);
+      throw new BadRequestException(
+        `Đường dẫn vượt ngoài thư mục cho phép: ${relPath}`,
+      );
     }
     return resolved;
+  }
+
+  private async removeEmptySubdirs(dir: string, isRoot = true): Promise<number> {
+    let removed = 0;
+    const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (
+        !entry.isDirectory() ||
+        entry.name.startsWith('.') ||
+        entry.name === '_Duplicates_Backup'
+      ) {
+        continue;
+      }
+      const subPath = path.join(dir, entry.name);
+      removed += await this.removeEmptySubdirs(subPath, false);
+    }
+
+    if (!isRoot) {
+      const remaining = await fs.promises.readdir(dir);
+      if (remaining.length === 0) {
+        await fs.promises.rmdir(dir).catch(() => undefined);
+        removed += 1;
+      }
+    }
+    return removed;
   }
 
   private async walkFiles(dir: string): Promise<string[]> {
     const entries = await fs.promises.readdir(dir, { withFileTypes: true });
     const results: string[] = [];
     for (const entry of entries) {
-      if (entry.name.startsWith('.')) continue;
+      if (entry.name.startsWith('.') || entry.name === '_Duplicates_Backup') {
+        continue;
+      }
       const fullPath = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         const nested = await this.walkFiles(fullPath);

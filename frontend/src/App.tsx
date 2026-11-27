@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Building2,
+  CopyCheck,
   FileImage,
   FolderClock,
   Sparkles,
@@ -10,6 +11,7 @@ import {
 } from 'lucide-react';
 import { BatchImageRenamer } from './components/BatchImageRenamer';
 import { ControlPanel } from './components/ControlPanel';
+import { DuplicateImageFinder } from './components/DuplicateImageFinder';
 import { GalleryPreview } from './components/GalleryPreview';
 import { GoogleFlowAutomation } from './components/GoogleFlowAutomation';
 import { ImageToJpgConverter } from './components/ImageToJpgConverter';
@@ -319,6 +321,12 @@ export function App() {
       subtitle: 'File gốc nguyên bản • Theo nhóm Hàn NFC',
       icon: <Building2 className="h-4 w-4" />,
     },
+    {
+      id: 'deduplicator',
+      label: 'Tab 6: Lọc Ảnh Trùng',
+      subtitle: 'SHA-256 + dHash 256-bit • Dọn sạch lặp',
+      icon: <CopyCheck className="h-4 w-4" />,
+    },
   ];
 
   return (
@@ -362,10 +370,10 @@ export function App() {
             </div>
           </div>
 
-          {/* 5 Navigation Tabs */}
+          {/* 6 Navigation Tabs */}
           <nav
             aria-label="Công cụ xử lý ảnh"
-            className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5"
+            className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6"
           >
             {navTabs.map((tab) => {
               const active = activeTab === tab.id;
@@ -494,6 +502,7 @@ export function App() {
           <BatchImageRenamer
             incomingBatch={renamerBatch}
             onNotify={pushToast}
+            onDiskRenamed={refreshDownloadedHotels}
           />
         </div>
 
@@ -507,6 +516,14 @@ export function App() {
             onOpenInConverter={handleOpenHotelInConverter}
             onOpenInRenamer={handleOpenHotelInRenamer}
             onNotify={pushToast}
+          />
+        </div>
+
+        <div className={activeTab === 'deduplicator' ? 'block' : 'hidden'}>
+          <DuplicateImageFinder
+            onSendToRenamer={handleConverterSendToRenamer}
+            onNotify={pushToast}
+            onDiskCleaned={refreshDownloadedHotels}
           />
         </div>
       </main>
