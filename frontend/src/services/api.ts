@@ -12,8 +12,11 @@ import {
   FlowTask2Config,
   FlowTaskState,
   JobState,
+  NaverMapCdpStatus,
+  NaverMapJobState,
   ReplyResolutionFallbackPayload,
   ScanDuplicatesResponse,
+  StartNaverMapPayload,
   Task2DownloadMode,
   TranslateFoldersResponse,
   WorkspaceImageFile,
@@ -501,4 +504,108 @@ export async function openYanoljaFolder(jobId?: string): Promise<void> {
 
 export function getYanoljaZipUrl(jobId: string): string {
   return `/api/yanolja/download-zip/${encodeURIComponent(jobId)}`;
+}
+
+// ==================== NAVER MAP NEARBY API ====================
+
+export function createNaverMapSocket(): Socket {
+  return io('/naver-map', {
+    path: '/socket.io',
+    transports: ['websocket', 'polling'],
+  });
+}
+
+export async function getNaverMapStatus(): Promise<{
+  job: NaverMapJobState;
+  cdp: NaverMapCdpStatus;
+}> {
+  const res = await fetch('/api/naver-map/status');
+  if (!res.ok) {
+    throw new Error('Không lấy được trạng thái Naver Map.');
+  }
+  return res.json();
+}
+
+export async function checkNaverMapCdp(
+  cdpUrl?: string,
+): Promise<NaverMapCdpStatus> {
+  const params = new URLSearchParams();
+  if (cdpUrl) params.set('cdpUrl', cdpUrl);
+  const res = await fetch(`/api/naver-map/cdp-status?${params.toString()}`);
+  if (!res.ok) {
+    throw new Error('Không kiểm tra được cổng Chrome 9222.');
+  }
+  return res.json();
+}
+
+export async function openNaverMapChrome(
+  cdpUrl?: string,
+): Promise<NaverMapCdpStatus> {
+  const res = await fetch('/api/naver-map/open-chrome', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cdpUrl }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(
+      err.message || 'Không mở được Naver Map trên Chrome 9222.',
+    );
+  }
+  return res.json();
+}
+
+export async function startNaverMapJob(
+  payload: StartNaverMapPayload,
+): Promise<NaverMapJobState> {
+  const res = await fetch('/api/naver-map/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(
+      err.message || 'Không bắt đầu được tiến trình quét Naver Map.',
+    );
+  }
+  return res.json();
+}
+
+export async function stopNaverMapJob(): Promise<{ stopped: boolean }> {
+  const res = await fetch('/api/naver-map/stop', { method: 'POST' });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.message || 'Không thể gửi lệnh dừng.');
+  }
+  return res.json();
+}
+
+export async function deleteNaverMapPhoto(params: {
+  jobId?: string;
+  placeId: string;
+  photoId: string;
+}): Promise<NaverMapJobState> {
+  const res = await fetch('/api/naver-map/delete-photo', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.message || 'Không thể xóa ảnh.');
+  }
+  return res.json();
+}
+
+export async function openNaverMapFolder(jobId?: string): Promise<void> {
+  await fetch('/api/naver-map/open-folder', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jobId }),
+  });
+}
+
+export function getNaverMapZipUrl(jobId: string): string {
+  return `/api/naver-map/download-zip/${encodeURIComponent(jobId)}`;
 }

@@ -5,6 +5,7 @@ import {
   Download,
   FileImage,
   FolderClock,
+  MapPin,
   Sparkles,
   Wand2,
   Wifi,
@@ -18,6 +19,7 @@ import { GalleryPreview } from './components/GalleryPreview';
 import { GoogleFlowAutomation } from './components/GoogleFlowAutomation';
 import { ImageToJpgConverter } from './components/ImageToJpgConverter';
 import { LiveMonitor } from './components/LiveMonitor';
+import { NaverMapScraper } from './components/NaverMapScraper';
 import { ProgressPanel } from './components/ProgressPanel';
 import { ToastContainer } from './components/ToastContainer';
 import { YanoljaDownloader } from './components/YanoljaDownloader';
@@ -334,6 +336,13 @@ export function App() {
       subtitle: 'Chỉnh sửa & Tải 2K/4K',
       icon: <Wand2 className="h-4 w-4" />,
     },
+    {
+      id: 'naver-map',
+      badge: 'Công cụ',
+      label: 'Naver Map Nearby',
+      subtitle: 'Quét quán & ảnh quanh tòa nhà',
+      icon: <MapPin className="h-4 w-4" />,
+    },
   ];
 
   return (
@@ -380,7 +389,7 @@ export function App() {
           {/* 3 Main Workspaces */}
           <nav
             aria-label="Không gian làm việc 3 bước"
-            className="mt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-3"
+            className="mt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4"
           >
             {mainWorkspaces.map((step) => {
               const active = activeStep === step.id;
@@ -636,6 +645,11 @@ export function App() {
         {/* BƯỚC 3: Tự động hóa Google Flow */}
         <div className={activeStep === 'step3-flow' ? 'block' : 'hidden'}>
           <GoogleFlowAutomation onNotify={pushToast} />
+        </div>
+
+        {/* CÔNG CỤ: Naver Map Nearby Scraper */}
+        <div className={activeStep === 'naver-map' ? 'block' : 'hidden'}>
+          <NaverMapScraper onNotify={pushToast} />
         </div>
       </main>
 

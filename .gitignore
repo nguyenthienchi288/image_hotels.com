@@ -1,9 +1,33 @@
+# 1. Chặn node_modules ở tất cả thư mục gốc và thư mục con
 **/node_modules/
+
+# 2. Chặn thư mục build / biên dịch
 **/dist/
+**/build/
 **/.vite/
 **/*.tsbuildinfo
-**/*chrome-profile*/
-**/downloads/
-**/*.zip
+
+# 3. Chặn file biến môi trường (chứa key/cấu hình riêng)
 **/.env
-**/*.log
+**/.env.*
+!**/.env.example
+
+# 4. Chặn thư mục chứa ảnh cào về, file zip xuất ra & profile Chrome
+**/downloads/
+backend/downloads/
+backend/uploads/
+backend/output/
+backend/temp/
+**/naver_places_output/
+**/chrome-profile*/
+**/.chrome-data/
+*.zip
+
+# 5. Chặn file log & file hệ thống Windows / macOS
+*.log
+npm-debug.log*
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+**/*chrome-profile*/
