@@ -14,6 +14,7 @@ import {
   FlowLogEntry,
   FlowTaskState,
   ReplyResolutionFallbackPayload,
+  Task2DownloadMode,
 } from './google-flow.types';
 
 @WebSocketGateway({
@@ -30,6 +31,9 @@ export class GoogleFlowGateway implements OnGatewayConnection {
   private replyFallbackHandler?: (
     payload: ReplyResolutionFallbackPayload,
   ) => void;
+  private setModeHandler?: (
+    mode: Task2DownloadMode,
+  ) => { downloadMode: Task2DownloadMode };
 
   registerStateProvider(provider: () => FlowGlobalState) {
     this.stateProvider = provider;
@@ -39,6 +43,12 @@ export class GoogleFlowGateway implements OnGatewayConnection {
     handler: (payload: ReplyResolutionFallbackPayload) => void,
   ) {
     this.replyFallbackHandler = handler;
+  }
+
+  registerSetModeHandler(
+    handler: (mode: Task2DownloadMode) => { downloadMode: Task2DownloadMode },
+  ) {
+    this.setModeHandler = handler;
   }
 
   handleConnection(client: Socket) {
@@ -55,6 +65,18 @@ export class GoogleFlowGateway implements OnGatewayConnection {
       this.replyFallbackHandler(payload);
     }
     return { received: true };
+  }
+
+  @SubscribeMessage('task2:set-mode')
+  handleTask2SetMode(@MessageBody() payload: { mode?: Task2DownloadMode }) {
+    if (
+      this.setModeHandler &&
+      (payload?.mode === 'fast_continue' || payload?.mode === 'wait_complete')
+    ) {
+      const res = this.setModeHandler(payload.mode);
+      return { ok: true, downloadMode: res.downloadMode };
+    }
+    return { ok: false };
   }
 
   emitCdp(cdp: CdpStatusResponse) {

@@ -24,24 +24,24 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({
     { border: string; bg: string; icon: React.ReactNode }
   > = {
     success: {
-      border: 'border-emerald-500/40',
-      bg: 'bg-slate-900/95 text-emerald-200',
-      icon: <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-400" />,
+      border: 'border-emerald-200',
+      bg: 'bg-white text-slate-800',
+      icon: <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />,
     },
     info: {
-      border: 'border-sky-500/40',
-      bg: 'bg-slate-900/95 text-sky-200',
-      icon: <Info className="h-5 w-5 shrink-0 text-sky-400" />,
+      border: 'border-blue-200',
+      bg: 'bg-white text-slate-800',
+      icon: <Info className="h-5 w-5 shrink-0 text-blue-600" />,
     },
     warning: {
-      border: 'border-amber-500/40',
-      bg: 'bg-slate-900/95 text-amber-200',
-      icon: <AlertTriangle className="h-5 w-5 shrink-0 text-amber-400" />,
+      border: 'border-amber-200',
+      bg: 'bg-white text-slate-800',
+      icon: <AlertTriangle className="h-5 w-5 shrink-0 text-amber-600" />,
     },
     error: {
-      border: 'border-rose-500/40',
-      bg: 'bg-slate-900/95 text-rose-200',
-      icon: <XCircle className="h-5 w-5 shrink-0 text-rose-400" />,
+      border: 'border-rose-200',
+      bg: 'bg-white text-slate-800',
+      icon: <XCircle className="h-5 w-5 shrink-0 text-rose-600" />,
     },
   };
 
@@ -52,14 +52,14 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({
         return (
           <div
             key={t.id}
-            className={`flex items-start gap-3 rounded-xl border ${st.border} ${st.bg} px-4 py-3 text-sm shadow-2xl backdrop-blur`}
+            className={`flex items-start gap-3 rounded-xl border ${st.border} ${st.bg} px-4 py-3 text-sm shadow-lg`}
           >
             {st.icon}
             <p className="flex-1 leading-snug">{t.text}</p>
             <button
               type="button"
               onClick={() => onDismiss(t.id)}
-              className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+              className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
             >
               <X className="h-4 w-4" />
             </button>

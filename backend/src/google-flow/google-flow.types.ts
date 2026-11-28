@@ -25,6 +25,7 @@ export interface FlowTask1Config {
   delayMs: number;
   skipAiAndExisting: boolean;
   startFromFirstInFilmstrip?: boolean;
+  smartBoundaryStop?: boolean;
 }
 
 export type FallbackResolutionPolicy =
@@ -64,6 +65,8 @@ export interface FlowFallbackRecord {
   resolvedTo2K?: boolean;
 }
 
+export type Task2DownloadMode = 'fast_continue' | 'wait_complete';
+
 export interface FlowTask2Config {
   cdpUrl: string;
   targetTabId?: string;
@@ -75,6 +78,9 @@ export interface FlowTask2Config {
   refreshOnUpscaleErrorCount?: number;
   fallbackPolicy?: FallbackResolutionPolicy;
   startFromFirstInFilmstrip?: boolean;
+  downloadMode?: Task2DownloadMode;
+  waitCompleteTimeoutSec?: number;
+  smartBoundaryStop?: boolean;
 }
 
 export type FlowTaskStatus =
@@ -104,6 +110,7 @@ export interface FlowTaskState {
   saved4KCount?: number;
   inFlightCount?: number;
   saved1KCount?: number;
+  downloadMode?: Task2DownloadMode;
   currentItemName: string;
   lockedCollectionUrl?: string;
   lockedCollectionName?: string;

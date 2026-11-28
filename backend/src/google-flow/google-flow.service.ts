@@ -20,6 +20,7 @@ import {
   FlowTask2Config,
   FlowTaskState,
   ReplyResolutionFallbackPayload,
+  Task2DownloadMode,
 } from './google-flow.types';
 
 interface TaskController {
@@ -40,6 +41,11 @@ interface GridMediaCandidate {
 
 interface FilmstripThumb {
   src: string;
+  label?: string;
+  isBusy?: boolean;
+  hasLoadedImg?: boolean;
+  inViewport?: boolean;
+  domIndex?: number;
   centerX: number;
   centerY: number;
   left: number;
@@ -52,6 +58,9 @@ interface FilmstripScanResult {
   container: {
     centerX: number;
     centerY: number;
+    left?: number;
+    right?: number;
+    width?: number;
     scrollLeft: number;
     scrollWidth: number;
     clientWidth: number;
@@ -97,8 +106,12 @@ export class GoogleFlowService {
     message: 'Chưa kiểm tra kết nối Chrome (9222)',
   };
 
+  private activeTask2DownloadMode: Task2DownloadMode = 'wait_complete';
   private task1State: FlowTaskState = DEFAULT_TASK_STATE();
-  private task2State: FlowTaskState = DEFAULT_TASK_STATE();
+  private task2State: FlowTaskState = {
+    ...DEFAULT_TASK_STATE(),
+    downloadMode: 'wait_complete',
+  };
   private logs: FlowLogEntry[] = [];
 
   private task1Ctrl: TaskController = {
@@ -130,6 +143,38 @@ export class GoogleFlowService {
     this.gateway.registerFallbackReplyHandler((payload) =>
       this.replyResolutionFallback(payload),
     );
+    this.gateway.registerSetModeHandler((mode) =>
+      this.setTask2DownloadMode(mode),
+    );
+  }
+
+  private getLiveTask2DownloadMode(): Task2DownloadMode {
+    return this.activeTask2DownloadMode;
+  }
+
+  setTask2DownloadMode(mode: Task2DownloadMode): {
+    downloadMode: Task2DownloadMode;
+    state: FlowTaskState;
+  } {
+    if (mode !== 'fast_continue' && mode !== 'wait_complete') {
+      throw new BadRequestException(
+        'Chế độ tải xuống không hợp lệ (chỉ hỗ trợ fast_continue hoặc wait_complete).',
+      );
+    }
+    this.activeTask2DownloadMode = mode;
+    this.task2State.downloadMode = mode;
+    this.gateway.emitTask2({ ...this.task2State });
+    this.addLog(
+      'task2',
+      'info',
+      mode === 'fast_continue'
+        ? '⚡ Đã chuyển trực tiếp sang Chế độ 1: Tải nối tiếp nhanh (áp dụng ngay lập tức!)'
+        : '🛡️ Đã chuyển trực tiếp sang Chế độ 2: Đợi hoàn tất từng hình (áp dụng ngay lập tức!)',
+    );
+    return {
+      downloadMode: this.activeTask2DownloadMode,
+      state: this.task2State,
+    };
   }
 
   getState(): FlowGlobalState {
@@ -565,6 +610,16 @@ export class GoogleFlowService {
     this.pendingFallbackResolver = null;
     this.gateway.emitAskResolutionFallback(null);
 
+    const initialMode: Task2DownloadMode =
+      config.downloadMode === 'fast_continue'
+        ? 'fast_continue'
+        : 'wait_complete';
+    const waitTimeoutSec = Math.min(
+      300,
+      Math.max(20, Math.round(config.waitCompleteTimeoutSec ?? 90)),
+    );
+    this.activeTask2DownloadMode = initialMode;
+
     this.task2State = {
       status: 'running',
       step: 'Đang gắn vào tab Google Flow trên Chrome...',
@@ -577,6 +632,7 @@ export class GoogleFlowService {
       saved4KCount: 0,
       inFlightCount: 0,
       saved1KCount: 0,
+      downloadMode: initialMode,
       currentItemName: '',
       startedAt: Date.now(),
     };
@@ -584,7 +640,7 @@ export class GoogleFlowService {
     this.addLog(
       'task2',
       'info',
-      `Bắt đầu Công việc 2 (Độ phân giải: ${config.resolution}, Luồng ngầm: ${config.maxConcurrent ?? 3}, Chính sách nghẽn 2K: ${config.fallbackPolicy ?? 'ask'}, Delay: ${config.delayMs}ms)`,
+      `Bắt đầu Công việc 2 (Chế độ: ${initialMode === 'fast_continue' ? 'Tải nối tiếp nhanh' : `Đợi hoàn tất từng hình, chờ tối đa ${waitTimeoutSec}s`}, Độ phân giải: ${config.resolution}, Luồng ngầm: ${config.maxConcurrent ?? 3}, Chính sách nghẽn 2K: ${config.fallbackPolicy ?? 'ask'}, Delay: ${config.delayMs}ms)`,
     );
 
     void this.runTask2AutoDownload2K(config);
@@ -740,14 +796,78 @@ export class GoogleFlowService {
   }
 
   private async closeFloatingMenusIfOpen(page: Page): Promise<void> {
+    const panelSelector =
+      '.cdk-overlay-container .flow-menu-panel, .cdk-overlay-container .mat-mdc-menu-panel, .cdk-overlay-container [role="menu"], .cdk-overlay-container .flow-model-picker-panel, .cdk-overlay-container .flow-select-panel';
     const openCount = await page
-      .locator(
-        '.cdk-overlay-container .flow-menu-panel, .cdk-overlay-container .mat-mdc-menu-panel, .cdk-overlay-container [role="menu"], .cdk-overlay-container .flow-model-picker-panel, .cdk-overlay-container .flow-select-panel',
-      )
+      .locator(panelSelector)
       .count()
       .catch(() => 0);
 
-    if (openCount > 0) {
+    if (openCount === 0) return;
+
+    // Cách 1 (An toàn 100%): Gọi JS click trực tiếp lên lớp nền mờ của Angular Material (.cdk-overlay-backdrop)
+    // TUYỆT ĐỐI KHÔNG click tọa độ mép trái (dễ bấm trúng nút Crop x=20..60) và KHÔNG nhấn Escape trong /edit/
+    await page
+      .evaluate(() => {
+        const bd = document.querySelector(
+          '.cdk-overlay-backdrop-showing, .cdk-overlay-backdrop',
+        ) as HTMLElement | null;
+        if (bd) bd.click();
+      })
+      .catch(() => undefined);
+    await page.waitForTimeout(350);
+
+    let remaining = await page
+      .locator(panelSelector)
+      .count()
+      .catch(() => 0);
+    if (remaining === 0) return;
+
+    // Cách 2 (Dự phòng): Click lại vào nút pill Nano Banana đang mở (aria-expanded="true") bằng JS
+    if (/\/edit\//i.test(page.url())) {
+      await page
+        .evaluate(() => {
+          const expandedBtn = document.querySelector(
+            'flow-edit-image-prompt-box button[aria-expanded="true"]',
+          ) as HTMLElement | null;
+          if (expandedBtn) {
+            expandedBtn.click();
+            return;
+          }
+          const picker = document.querySelector(
+            '.cdk-overlay-container .flow-model-picker-panel',
+          );
+          if (picker) {
+            const boxBtns = Array.from(
+              document.querySelectorAll(
+                'flow-edit-image-prompt-box button, flow-edit-image-prompt-box [role="button"]',
+              ),
+            ) as HTMLElement[];
+            const pill = boxBtns.find((b) =>
+              /Nano Banana|Imagen/i.test((b.innerText || b.textContent || '').trim()),
+            );
+            if (pill) pill.click();
+          }
+        })
+        .catch(() => undefined);
+      await page.waitForTimeout(300);
+
+      await page
+        .locator(
+          '.cdk-overlay-container .flow-model-picker-panel, .cdk-overlay-container .flow-select-panel',
+        )
+        .first()
+        .waitFor({ state: 'hidden', timeout: 2500 })
+        .catch(() => undefined);
+      return;
+    }
+
+    // Chỉ fallback Escape khi KHÔNG ở trong /edit/
+    remaining = await page
+      .locator(panelSelector)
+      .count()
+      .catch(() => 0);
+    if (remaining > 0) {
       await page.keyboard.press('Escape').catch(() => undefined);
       await page.waitForTimeout(200);
     }
@@ -779,59 +899,100 @@ export class GoogleFlowService {
     return m ? m[1] : url;
   }
 
-  private async scrollGridWithWheel(page: Page): Promise<{
+  private async scrollGridWithWheel(
+    page: Page,
+    stepY = 650,
+  ): Promise<{
     canScrollMore: boolean;
     scrollHeight: number;
     scrollTop: number;
   }> {
-    const pos = await page.evaluate(() => ({
-      x: Math.round(window.innerWidth * 0.55),
-      y: Math.round(window.innerHeight * 0.45),
-    }));
-    await page.mouse.move(pos.x, pos.y).catch(() => undefined);
-    await page.mouse.wheel(0, 700).catch(() => undefined);
-
-    return page.evaluate(() => {
-      const candidates = [
-        document.scrollingElement,
-        ...Array.from(document.querySelectorAll('main, [role="main"], div')).filter(
-          (el) => {
-            const st = getComputedStyle(el);
-            return (
-              (st.overflowY === 'auto' || st.overflowY === 'scroll') &&
-              el.scrollHeight > el.clientHeight + 40
-            );
-          },
+    return page.evaluate((dy) => {
+      const candidates: Element[] = [];
+      // Ưu tiên thẻ cuộn thực tế đo được trên /collection/: div.cdk-virtual-scrollable.page-container
+      const pageContainers = Array.from(
+        document.querySelectorAll(
+          'div.cdk-virtual-scrollable.page-container, .cdk-virtual-scrollable, mat-sidenav-content, .mat-drawer-content',
         ),
-      ].filter(Boolean) as Element[];
+      );
+      for (const sc of pageContainers) {
+        if (sc.scrollHeight > sc.clientHeight + 20) {
+          candidates.push(sc);
+        }
+        const inner = Array.from(sc.querySelectorAll('*')).filter((el) => {
+          const st = getComputedStyle(el);
+          return (
+            (st.overflowY === 'auto' || st.overflowY === 'scroll') &&
+            el.scrollHeight > el.clientHeight + 20
+          );
+        });
+        candidates.push(...inner);
+      }
+
+      if (candidates.length === 0) {
+        const generic = Array.from(
+          document.querySelectorAll('main, [role="main"], div'),
+        ).filter((el) => {
+          const st = getComputedStyle(el);
+          return (
+            (st.overflowY === 'auto' || st.overflowY === 'scroll') &&
+            el.scrollHeight > el.clientHeight + 20
+          );
+        });
+        candidates.push(...generic);
+      }
+      if (document.scrollingElement) {
+        candidates.push(document.scrollingElement);
+      }
 
       candidates.sort((a, b) => b.scrollHeight - a.scrollHeight);
       const target = candidates[0] || document.documentElement;
       const before = target.scrollTop;
-      target.scrollBy({ top: 550, behavior: 'instant' as ScrollBehavior });
+      target.scrollBy({ top: dy, behavior: 'instant' as ScrollBehavior });
       return {
         canScrollMore: before + target.clientHeight < target.scrollHeight - 10,
         scrollHeight: target.scrollHeight,
         scrollTop: target.scrollTop,
       };
-    });
+    }, stepY);
   }
 
   private async scrollGridBackToTop(page: Page): Promise<void> {
-    const pos = await page.evaluate(() => ({
-      x: Math.round(window.innerWidth * 0.55),
-      y: Math.round(window.innerHeight * 0.45),
-    }));
-    await page.mouse.move(pos.x, pos.y).catch(() => undefined);
-    await page.mouse.wheel(0, -15000).catch(() => undefined);
-
     await page.evaluate(() => {
       window.scrollTo(0, 0);
-      const all = Array.from(document.querySelectorAll('main, [role="main"], div'));
-      for (const el of all) {
+      const containers = Array.from(
+        document.querySelectorAll(
+          'div.cdk-virtual-scrollable.page-container, .cdk-virtual-scrollable, mat-sidenav-content, .mat-drawer-content, main, [role="main"], div',
+        ),
+      );
+      for (const el of containers) {
         if (el.scrollTop > 0) el.scrollTop = 0;
       }
     });
+  }
+
+  private async getFloatingPromptBoxTop(page: Page): Promise<number> {
+    return page
+      .evaluate(() => {
+        const vh = window.innerHeight;
+        const floatingHintRe =
+          /Chào\s+|Mô tả mục tiêu|What are we making/i;
+        let minTop = vh;
+        const all = Array.from(document.querySelectorAll('div, form, section'));
+        for (const el of all) {
+          const r = el.getBoundingClientRect();
+          if (r.height <= 30 || r.height >= 300 || r.bottom < vh - 120) {
+            continue;
+          }
+          if (!el.querySelector('textarea, [contenteditable="true"]')) continue;
+          const txt = (el.textContent || '').trim();
+          if (floatingHintRe.test(txt)) {
+            minTop = Math.min(minTop, r.top);
+          }
+        }
+        return minTop;
+      })
+      .catch(() => 720);
   }
 
   private async scanGridMediaCandidates(
@@ -874,21 +1035,28 @@ export class GoogleFlowService {
       };
 
       const allNodes = queryAllDeep(document);
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
 
-      // Đo động mép phải của .sidenav và mép dưới của header (thích ứng Windows DPI 125%/150%)
-      let minLeft = 8;
+      // KHÔNG BAO GIỜ loại trừ `.sidenav` (thẻ mat-sidenav-container.sidenav bọc 100% trang web)
+      let minLeft = 0;
       for (const node of allNodes) {
-        if (node.matches('.sidenav, mat-sidenav')) {
+        if (node.matches('mat-sidenav, .mat-drawer, mat-nav-list')) {
           const sr = node.getBoundingClientRect();
-          if (sr.width > 20 && sr.height > 100 && sr.left < 100) {
-            minLeft = Math.max(minLeft, sr.right - 10);
+          if (
+            sr.width > 20 &&
+            sr.height > 100 &&
+            sr.left < 100 &&
+            sr.right <= vw * 0.45
+          ) {
+            minLeft = Math.max(minLeft, sr.right - 8);
           }
         }
       }
 
       let minTop = 55;
       for (const node of allNodes) {
-        if (node.matches('flow-app-header, flow-tile-view-header, header')) {
+        if (node.matches('flow-app-header, flow-tile-view-header')) {
           const hr = node.getBoundingClientRect();
           if (hr.height > 20 && hr.top >= 0 && hr.top < 150) {
             minTop = Math.max(minTop, hr.bottom - 5);
@@ -896,9 +1064,31 @@ export class GoogleFlowService {
         }
       }
 
+      // Xác định chính xác hộp chat nổi dưới đáy để bỏ qua phần tử bên trong nó
+      const floatingHintRe = /Chào\s+|Mô tả mục tiêu|What are we making/i;
+      const floatingPromptBoxes: Element[] = [];
+      for (const node of allNodes) {
+        if (!node.matches('div, form, section')) continue;
+        const r = node.getBoundingClientRect();
+        if (r.height <= 30 || r.height >= 300 || r.bottom < vh - 120) {
+          continue;
+        }
+        if (!node.querySelector('textarea, [contenteditable="true"]')) continue;
+        const txt = (node.textContent || '').trim();
+        if (floatingHintRe.test(txt)) {
+          floatingPromptBoxes.push(node);
+        }
+      }
+
+      const isInsideFloatingBox = (el: Element): boolean => {
+        for (const box of floatingPromptBoxes) {
+          if (el === box || box.contains(el)) return true;
+        }
+        return false;
+      };
+
       const excludedSelector =
-        '.sidenav, mat-sidenav, nav, flow-app-header, flow-tile-view-header, header, .cdk-overlay-container, #gb, [class*="prompt" i], a[href*="/collection/"]';
-      const vh = window.innerHeight;
+        'mat-sidenav, .mat-drawer, mat-nav-list, [flow-sidenav-top], [flow-sidenav-bottom], flow-app-header, flow-tile-view-header, .cdk-overlay-container, #gb, a[href*="/collection/"]';
       const raw: GridMediaCandidate[] = [];
 
       for (const el of allNodes) {
@@ -910,6 +1100,7 @@ export class GoogleFlowService {
           continue;
         }
         if (closestDeep(el, excludedSelector)) continue;
+        if (isInsideFloatingBox(el)) continue;
         if (el.querySelector('textarea, [contenteditable="true"]')) continue;
 
         const r = el.getBoundingClientRect();
@@ -994,7 +1185,7 @@ export class GoogleFlowService {
     for (let i = 0; i < 40; i++) {
       await this.checkPauseOrStop(ctrl);
       const currentVisible = await this.scanGridMediaCandidates(page);
-      const scrollRes = await this.scrollGridWithWheel(page);
+      const scrollRes = await this.scrollGridWithWheel(page, 650);
       await this.interruptibleSleep(ctrl, 500);
 
       if (
@@ -1031,21 +1222,55 @@ export class GoogleFlowService {
     };
 
     if (/\/edit\//i.test(page.url())) {
-      this.addLog(
-        task,
-        'info',
-        `Đang đứng sẵn ở giao diện chi tiết ảnh (${page.url()}), bắt đầu xử lý...`,
-      );
-      return;
+      const headerOk = await this.waitForEditorHeaderReady(page, ctrl, 3000);
+      if (headerOk) {
+        this.addLog(
+          task,
+          'info',
+          `Đang đứng sẵn ở giao diện chi tiết ảnh (${page.url()}), giữ nguyên trong /edit/...`,
+        );
+        return;
+      }
     }
 
     await this.preloadCollectionGrid(page, task, ctrl);
 
+    const vh = page.viewportSize()?.height || 720;
+    let floatingTop = await this.getFloatingPromptBoxTop(page);
+    let safeMaxY = Math.min(vh * 0.55, floatingTop - 20);
+
+    const pickSafeCandidate = (
+      list: GridMediaCandidate[],
+      limitY: number,
+    ): GridMediaCandidate | undefined =>
+      list.find((c) => c.clickY < limitY) || list[0];
+
     let candidates = await this.scanGridMediaCandidates(page);
     if (candidates.length === 0) {
-      await this.scrollGridWithWheel(page);
+      await this.scrollGridWithWheel(page, 650);
       await this.interruptibleSleep(ctrl, 800);
       candidates = await this.scanGridMediaCandidates(page);
+    }
+
+    if (
+      candidates.length > 0 &&
+      !candidates.some((c) => c.clickY < safeMaxY)
+    ) {
+      await this.scrollGridBackToTop(page);
+      await this.interruptibleSleep(ctrl, 600);
+      candidates = await this.scanGridMediaCandidates(page);
+      floatingTop = await this.getFloatingPromptBoxTop(page);
+      safeMaxY = Math.min(vh * 0.55, floatingTop - 20);
+      if (
+        candidates.length > 0 &&
+        !candidates.some((c) => c.clickY < safeMaxY)
+      ) {
+        await this.scrollGridWithWheel(page, 220);
+        await this.interruptibleSleep(ctrl, 500);
+        candidates = await this.scanGridMediaCandidates(page);
+        floatingTop = await this.getFloatingPromptBoxTop(page);
+        safeMaxY = Math.min(vh * 0.55, floatingTop - 20);
+      }
     }
 
     if (candidates.length === 0) {
@@ -1054,19 +1279,20 @@ export class GoogleFlowService {
       );
     }
 
-    const first = candidates[0];
-    const detectMsg = `🔍 Phát hiện ${candidates.length} ô ảnh trên màn hình hiện tại, đang mở ảnh đầu tiên (${first.label})...`;
+    const first = pickSafeCandidate(candidates, safeMaxY)!;
+    const safeClickY = Math.min(first.clickY, Math.max(85, safeMaxY));
+    const detectMsg = `🔍 Phát hiện ${candidates.length} ô ảnh trên lưới, đang mở ảnh đầu tiên (${first.label}) tại y=${Math.round(safeClickY)}...`;
     updateStep(detectMsg);
     this.addLog(task, 'info', detectMsg);
 
-    await page.mouse.click(first.clickX, first.clickY);
+    await page.mouse.click(first.clickX, safeClickY);
     let entered = await page
       .waitForURL(/\/edit\//i, { timeout: 10000 })
       .then(() => true)
       .catch(() => false);
 
     if (!entered) {
-      await page.mouse.dblclick(first.clickX, first.clickY);
+      await page.mouse.dblclick(first.clickX, safeClickY);
       entered = await page
         .waitForURL(/\/edit\//i, { timeout: 8000 })
         .then(() => true)
@@ -1075,14 +1301,117 @@ export class GoogleFlowService {
 
     if (!entered && !/\/edit\//i.test(page.url())) {
       throw new Error(
-        `Đã click vào ảnh đầu tiên tại (${Math.round(first.clickX)}, ${Math.round(first.clickY)}) nhưng trang không chuyển sang /edit/... (URL hiện tại: ${page.url()}).`,
+        `Đã click vào ảnh đầu tiên tại (${Math.round(first.clickX)}, ${Math.round(safeClickY)}) nhưng trang không chuyển sang /edit/... (URL hiện tại: ${page.url()}).`,
       );
     }
 
-    await this.interruptibleSleep(ctrl, 1200);
+    await this.waitForEditorHeaderReady(page, ctrl, 8000);
+    await this.interruptibleSleep(ctrl, 800);
   }
 
   // ==================== HELPERS TRONG MÀN HÌNH CHI TIẾT (/edit/...) ====================
+
+  private async exitCropModeIfActive(
+    page: Page,
+    ctrl: TaskController,
+  ): Promise<boolean> {
+    const isCropActive = await page
+      .evaluate(() => {
+        const vh = window.innerHeight;
+        const btns = Array.from(
+          document.querySelectorAll('button, [role="button"]'),
+        ) as HTMLElement[];
+        let hasCancel = false;
+        let hasCropAction = false;
+        for (const b of btns) {
+          const r = b.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0 || r.top < vh * 0.45) continue;
+          if (b.closest('.cdk-overlay-container, flow-editor-header')) continue;
+          const txt = (b.innerText || b.textContent || '').trim();
+          const aria = (b.getAttribute('aria-label') || '').trim();
+          if (/^(Huỷ|Hủy|Cancel)$/i.test(txt) || /^(Huỷ|Hủy|Cancel)$/i.test(aria)) {
+            hasCancel = true;
+          }
+          if (/^(Cắt|Crop)$/i.test(txt) || /^(Cắt|Crop)$/i.test(aria)) {
+            hasCropAction = true;
+          }
+        }
+        const promptVisible = Array.from(
+          document.querySelectorAll(
+            'flow-edit-image-prompt-box div.ProseMirror[contenteditable="true"]',
+          ),
+        ).some((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 40 && r.height > 10;
+        });
+        return hasCancel && (hasCropAction || !promptVisible);
+      })
+      .catch(() => false);
+
+    if (!isCropActive) return false;
+
+    this.addLog(
+      'system',
+      'warn',
+      '⚠️ Phát hiện đang ở chế độ Cắt ảnh (Huỷ / Cắt), đang tự động bấm Huỷ để trở lại khung nhập lệnh...',
+    );
+
+    await page
+      .evaluate(() => {
+        const vh = window.innerHeight;
+        const btns = Array.from(
+          document.querySelectorAll('button, [role="button"]'),
+        ) as HTMLElement[];
+        const cancelBtn = btns.find((b) => {
+          const r = b.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0 || r.top < vh * 0.45) return false;
+          if (b.closest('.cdk-overlay-container, flow-editor-header')) return false;
+          const txt = (b.innerText || b.textContent || '').trim();
+          const aria = (b.getAttribute('aria-label') || '').trim();
+          return /^(Huỷ|Hủy|Cancel)$/i.test(txt) || /^(Huỷ|Hủy|Cancel)$/i.test(aria);
+        });
+        if (cancelBtn) cancelBtn.click();
+      })
+      .catch(() => undefined);
+
+    await page
+      .locator(
+        'flow-edit-image-prompt-box div.ProseMirror[contenteditable="true"]',
+      )
+      .first()
+      .waitFor({ state: 'visible', timeout: 3000 })
+      .catch(() => undefined);
+    await this.interruptibleSleep(ctrl, 350);
+    return true;
+  }
+
+  private async ensureHistoryPanelOpen(
+    page: Page,
+    ctrl: TaskController,
+  ): Promise<void> {
+    const clickedOpen = await page
+      .evaluate(() => {
+        const buttons = Array.from(
+          document.querySelectorAll('flow-editor-header button, header button'),
+        ) as HTMLElement[];
+        for (const btn of buttons) {
+          const r = btn.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) continue;
+          const txt = (btn.innerText || btn.textContent || '').trim();
+          const aria = (btn.getAttribute('aria-label') || '').trim();
+          if (/Hiện nhật ký|Show history|Show log/i.test(`${txt} ${aria}`)) {
+            btn.click();
+            return true;
+          }
+        }
+        return false;
+      })
+      .catch(() => false);
+
+    if (clickedOpen) {
+      await this.interruptibleSleep(ctrl, 600);
+    }
+  }
 
   private async readEditorImageInfo(page: Page): Promise<EditorImageInfo> {
     return page.evaluate(() => {
@@ -1100,29 +1429,48 @@ export class GoogleFlowService {
         return line;
       };
 
-      // 1. Đọc tên ảnh hiển thị ở góc trên bên trái (ưu tiên thẻ lá để tránh lặp đôi text)
+      // 1. Đọc tên ảnh hiển thị ở flow-navigation-header hoặc góc trên trái
       let imageName = '';
-      const headerEls = Array.from(
-        document.querySelectorAll('h1, h2, span, p, a, div'),
+      const titleHeading = document.querySelector(
+        'flow-navigation-header .header-title-heading',
       );
-      for (const el of headerEls) {
-        if (el.closest('button, [role="button"], .cdk-overlay-container')) {
-          continue;
-        }
-        if (el.childElementCount > 0) continue;
-        const r = el.getBoundingClientRect();
-        if (r.top < 0 || r.bottom > 90 || r.left < 35 || r.left > 450) continue;
-        if (r.width === 0 || r.height === 0) continue;
+      if (titleHeading) {
+        imageName = deduplicateName((titleHeading.textContent || '').trim());
+      }
 
-        const txt = deduplicateName((el.textContent || '').trim());
-        if (!txt || txt.length > 90) continue;
-        if (/^(flow|google flow|ultra|search)$/i.test(txt)) continue;
-        if (/\.(jpe?g|png|webp|avif)$/i.test(txt) || /_ai/i.test(txt)) {
-          imageName = txt;
-          break;
-        }
-        if (!imageName && txt.length >= 2) {
-          imageName = txt;
+      if (!imageName) {
+        const activeRailBtn = document.querySelector(
+          'flow-navigation-rail button.thumbnail-button.active, flow-navigation-rail button[aria-current="true"]',
+        );
+        const railLabel = (activeRailBtn?.getAttribute('aria-label') || '').trim();
+        if (railLabel) imageName = railLabel;
+      }
+
+      if (!imageName) {
+        const headerEls = Array.from(
+          document.querySelectorAll('h1, h2, span, p, a, div'),
+        );
+        for (const el of headerEls) {
+          if (el.closest('button, [role="button"], .cdk-overlay-container')) {
+            continue;
+          }
+          if (el.childElementCount > 0) continue;
+          const r = el.getBoundingClientRect();
+          if (r.top < 0 || r.bottom > 90 || r.left < 35 || r.left > 450) {
+            continue;
+          }
+          if (r.width === 0 || r.height === 0) continue;
+
+          const txt = deduplicateName((el.textContent || '').trim());
+          if (!txt || txt.length > 90) continue;
+          if (/^(flow|google flow|ultra|search)$/i.test(txt)) continue;
+          if (/\.(jpe?g|png|webp|avif)$/i.test(txt) || /_ai/i.test(txt)) {
+            imageName = txt;
+            break;
+          }
+          if (!imageName && txt.length >= 2) {
+            imageName = txt;
+          }
         }
       }
 
@@ -1158,53 +1506,134 @@ export class GoogleFlowService {
         }
       }
 
-      // 3. Kiểm tra cột lịch sử dọc bên phải
+      // 3. Kiểm tra cột lịch sử Nhật ký bên phải (flow-editor-history-panel)
+      const histPanel = document.querySelector('flow-editor-history-panel');
       let rightSidebarThumbs = 0;
-      const rightMedia = Array.from(
-        document.querySelectorAll('img, canvas, [role="img"], div'),
-      );
-      const seenRightY: number[] = [];
-      for (const el of rightMedia) {
-        if (el.closest('.cdk-overlay-container')) continue;
-        const r = el.getBoundingClientRect();
-        if (r.left < vw - 380 || r.top < 85 || r.bottom > vh - 40) continue;
-        if (r.width < 36 || r.height < 36 || r.width > 240 || r.height > 240) {
-          continue;
+      let hasRightHistoryPromptText = false;
+      let hasHistoryLoading = false;
+
+      if (histPanel) {
+        const steps = Array.from(
+          histPanel.querySelectorAll('flow-editor-history-step-image'),
+        ).filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width >= 90 && r.height >= 55;
+        });
+        if (steps.length > 0) {
+          rightSidebarThumbs = steps.length;
+        } else {
+          const tiles = Array.from(
+            histPanel.querySelectorAll('flow-tile-container, flow-image-tile'),
+          ).filter((el) => {
+            const r = el.getBoundingClientRect();
+            return r.width >= 90 && r.height >= 55;
+          });
+          rightSidebarThumbs = tiles.length;
         }
-        const tag = el.tagName.toLowerCase();
-        const isImg =
-          tag === 'img' ||
-          tag === 'canvas' ||
-          (getComputedStyle(el).backgroundImage || '').includes('url(');
-        if (!isImg) continue;
-        const cy = r.top + r.height / 2;
-        if (seenRightY.some((y) => Math.abs(y - cy) < 25)) continue;
-        seenRightY.push(cy);
-        rightSidebarThumbs += 1;
+
+        const histBusy = Array.from(
+          histPanel.querySelectorAll(
+            '[role="progressbar"], mat-spinner, mat-progress-bar, [class*="shimmer" i], [class*="loading" i]',
+          ),
+        ).some((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        });
+        const histRawTxt = ((histPanel as HTMLElement).innerText || '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (
+          histBusy ||
+          /\b\d{1,3}%\b|đang tạo|generating|đang xử lý|processing/i.test(
+            histRawTxt,
+          )
+        ) {
+          hasHistoryLoading = true;
+        }
+
+        const textNodes = Array.from(histPanel.querySelectorAll('p, span, div'));
+        for (const el of textNodes) {
+          if (
+            el.closest(
+              'button, [role="button"], mat-icon, flow-image-edit-history-hotbar, flow-hotbar-container, flow-footer-disclaimer',
+            )
+          ) {
+            continue;
+          }
+          if (el.childElementCount > 0) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) continue;
+          const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+          if (txt.length < 6) continue;
+          if (
+            /\.(jpe?g|png|webp|avif)$/i.test(txt) ||
+            /^(library_add|download|lịch sử|history|nhật ký|bản gốc|original|\d{1,2}:\d{2}|\d{1,3}%)$/i.test(
+              txt,
+            ) ||
+            /Google Flow có thể mắc sai sót|chưa có|no history|hãy nhập|tạo bản chỉnh sửa/i.test(
+              txt,
+            )
+          ) {
+            continue;
+          }
+          hasRightHistoryPromptText = true;
+          break;
+        }
+      } else {
+        // Fallback nếu không thấy tag flow-editor-history-panel: quét vùng cột phải (left > 68% vw)
+        const rightMedia = Array.from(
+          document.querySelectorAll('flow-tile-container, img, canvas'),
+        );
+        const seenRightY: number[] = [];
+        for (const el of rightMedia) {
+          if (el.closest('.cdk-overlay-container, flow-footer-disclaimer')) {
+            continue;
+          }
+          const r = el.getBoundingClientRect();
+          if (r.left < vw * 0.68 || r.top < 75 || r.bottom > vh - 30) continue;
+          if (r.width < 90 || r.height < 55) continue;
+          const cy = r.top + r.height / 2;
+          if (seenRightY.some((y) => Math.abs(y - cy) < 25)) continue;
+          seenRightY.push(cy);
+          rightSidebarThumbs += 1;
+        }
       }
 
-      // 4. Kiểm tra đang loading / đang tạo dở
+      // 4. Kiểm tra trạng thái đang tạo dở (aria-busy trên thumbnail active, spinner, 0%..99%)
+      const activeRailBtn = document.querySelector(
+        'flow-navigation-rail button.thumbnail-button.active, flow-navigation-rail button[aria-current="true"]',
+      );
+      const isBusyThumb = activeRailBtn?.getAttribute('aria-busy') === 'true';
+
       const bodyIndicators = Array.from(
         document.querySelectorAll(
           '[role="progressbar"], mat-spinner, mat-progress-bar',
         ),
       ).some((el) => {
         const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0 && r.top >= 80;
+        return r.width > 0 && r.height > 0 && r.top >= 75;
       });
       const centerText = Array.from(document.querySelectorAll('span, div, p'))
         .filter((el) => {
+          if (el.closest('flow-footer-disclaimer, flow-editor-header')) {
+            return false;
+          }
           const r = el.getBoundingClientRect();
-          return r.top >= 85 && r.left >= 200 && r.width > 0 && r.height > 0;
+          return r.top >= 85 && r.left >= 180 && r.width > 0 && r.height > 0;
         })
         .slice(0, 60)
         .map((el) => el.textContent || '')
         .join(' ');
       const isLoading =
+        isBusyThumb ||
+        hasHistoryLoading ||
         bodyIndicators ||
-        /đang tạo|generating|đang xử lý|processing/i.test(centerText);
+        /\b\d{1,3}%\b|đang tạo|generating|đang xử lý|processing/i.test(
+          centerText,
+        );
 
-      const isAiGenerated = hasShareButton || rightSidebarThumbs >= 2;
+      const isAiGenerated =
+        hasShareButton || rightSidebarThumbs >= 2 || hasRightHistoryPromptText;
 
       return {
         imageName,
@@ -1299,23 +1728,79 @@ export class GoogleFlowService {
 
   private async scanFilmstrip(page: Page): Promise<FilmstripScanResult> {
     return page.evaluate(() => {
-      const queryAllDeep = (root: ParentNode): Element[] => {
-        const out: Element[] = [];
-        const walk = (node: ParentNode) => {
-          const children = node.children;
-          for (let i = 0; i < children.length; i++) {
-            const el = children[i];
-            out.push(el);
-            if ((el as HTMLElement).shadowRoot) {
-              walk((el as HTMLElement).shadowRoot!);
-            }
-            walk(el);
-          }
-        };
-        walk(root);
-        return out;
-      };
+      const vw = window.innerWidth;
+      const rail = document.querySelector('flow-navigation-rail');
+      const vp =
+        rail?.querySelector('cdk-virtual-scroll-viewport') ||
+        document.querySelector(
+          'flow-editor-header cdk-virtual-scroll-viewport',
+        );
 
+      if (rail) {
+        const vpRect = vp ? vp.getBoundingClientRect() : null;
+        const buttons = Array.from(
+          rail.querySelectorAll(
+            'flow-navigation-rail-thumbnail button.thumbnail-button',
+          ),
+        ) as HTMLElement[];
+
+        const slotThumbs: FilmstripThumb[] = [];
+        for (let i = 0; i < buttons.length; i++) {
+          const b = buttons[i];
+          const r = b.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) continue;
+
+          const label = (b.getAttribute('aria-label') || '').trim();
+          const img = b.querySelector('img') as HTMLImageElement | null;
+          const imgSrc = img ? img.currentSrc || img.src || '' : '';
+          const hasLoadedImg = Boolean(img && img.naturalWidth > 0 && imgSrc);
+          const src = imgSrc || label || `slot_${i}`;
+          const isBusy = b.getAttribute('aria-busy') === 'true';
+          const inViewport = vpRect
+            ? r.left >= vpRect.left - 2 && r.right <= vpRect.right + 2
+            : true;
+          const hasActiveAttr =
+            b.classList.contains('active') ||
+            b.getAttribute('aria-current') === 'true' ||
+            b.getAttribute('aria-selected') === 'true';
+
+          slotThumbs.push({
+            src,
+            label,
+            isBusy,
+            hasLoadedImg,
+            inViewport,
+            domIndex: i,
+            centerX: r.left + r.width / 2,
+            centerY: r.top + r.height / 2,
+            left: r.left,
+            area: r.width * r.height,
+            hasActiveAttr,
+          });
+        }
+
+        slotThumbs.sort((a, b) => a.left - b.left);
+
+        const container: FilmstripScanResult['container'] = vp
+          ? (() => {
+              const cr = vp.getBoundingClientRect();
+              return {
+                centerX: cr.left + cr.width / 2,
+                centerY: cr.top + cr.height / 2,
+                left: cr.left,
+                right: cr.right,
+                width: cr.width,
+                scrollLeft: vp.scrollLeft,
+                scrollWidth: vp.scrollWidth,
+                clientWidth: vp.clientWidth,
+              };
+            })()
+          : null;
+
+        return { thumbs: slotThumbs, container };
+      }
+
+      // Fallback nếu không tìm thấy flow-navigation-rail
       const closestDeep = (el: Element | null, selector: string): boolean => {
         let curr: Element | null = el;
         while (curr) {
@@ -1333,107 +1818,43 @@ export class GoogleFlowService {
         return false;
       };
 
-      const allNodes = queryAllDeep(document);
+      const filmstripMinX = 180;
+      const filmstripMaxX = Math.max(260, vw - 180);
       const excluded =
-        '#gb, .boqOnegoogleliteOgbOneGoogleBar, .cdk-overlay-container';
-
+        '#gb, .boqOnegoogleliteOgbOneGoogleBar, flow-header-user-icon, .cdk-overlay-container';
       const thumbs: FilmstripThumb[] = [];
       let sampleThumbEl: Element | null = null;
 
-      for (const el of allNodes) {
+      const imgs = Array.from(document.querySelectorAll('img'));
+      for (const el of imgs) {
         if (closestDeep(el, excluded)) continue;
-        const r = el.getBoundingClientRect();
-        if (r.top < 0 || r.bottom > 105) continue;
-        if (r.width < 12 || r.width > 95 || r.height < 12 || r.height > 95) {
+        const img = el as HTMLImageElement;
+        const src = img.currentSrc || img.src || '';
+        if (!/^(https?:|blob:|data:image\/)/i.test(src)) continue;
+        const r = img.getBoundingClientRect();
+        if (r.top < 0 || r.bottom > 100) continue;
+        if (r.width < 12 || r.width > 90 || r.height < 12 || r.height > 90) {
           continue;
         }
-
-        const tag = el.tagName.toLowerCase();
-        let src = '';
-        if (tag === 'img') {
-          const img = el as HTMLImageElement;
-          src = img.currentSrc || img.src || '';
-        } else {
-          const bg = getComputedStyle(el).backgroundImage || '';
-          const match = bg.match(/url\(["']?([^"')]+)["']?\)/i);
-          if (match) src = match[1];
-        }
-        if (!src) continue;
-
         const cx = r.left + r.width / 2;
         const cy = r.top + r.height / 2;
-        if (thumbs.some((t) => Math.hypot(t.centerX - cx, t.centerY - cy) < 10)) {
+        if (cx < filmstripMinX || cx > filmstripMaxX) continue;
+        if (thumbs.some((t) => Math.hypot(t.centerX - cx, t.centerY - cy) < 14)) {
           continue;
         }
-
         if (!sampleThumbEl) sampleThumbEl = el;
-
-        let hasActiveAttr = false;
-        let curr: Element | null = el;
-        for (let d = 0; d < 4 && curr; d++) {
-          const cls = (curr.className || '').toString().toLowerCase();
-          const ariaSel = curr.getAttribute('aria-selected');
-          const ariaCur = curr.getAttribute('aria-current');
-          if (
-            ariaSel === 'true' ||
-            (ariaCur && ariaCur !== 'false') ||
-            /\b(selected|active|current)\b/.test(cls)
-          ) {
-            hasActiveAttr = true;
-            break;
-          }
-          curr = curr.parentElement;
-        }
-
         thumbs.push({
           src,
+          hasLoadedImg: true,
           centerX: cx,
           centerY: cy,
           left: r.left,
           area: r.width * r.height,
-          hasActiveAttr,
+          hasActiveAttr: false,
         });
       }
-
       thumbs.sort((a, b) => a.left - b.left);
-
-      // Tìm stripContainer bằng cách đi ngược lên từ 1 thumbnail tối đa 7 cấp
-      let container: FilmstripScanResult['container'] = null;
-      let curr: Element | null = sampleThumbEl?.parentElement || null;
-      for (let d = 0; d < 7 && curr; d++) {
-        const st = getComputedStyle(curr);
-        const isScrollable =
-          curr.scrollWidth > curr.clientWidth + 2 ||
-          st.overflowX === 'auto' ||
-          st.overflowX === 'scroll' ||
-          curr.tagName.toLowerCase() === 'cdk-virtual-scroll-viewport';
-
-        if (isScrollable && curr.clientWidth > 60) {
-          const cr = curr.getBoundingClientRect();
-          container = {
-            centerX: cr.left + cr.width / 2,
-            centerY: cr.top + cr.height / 2,
-            scrollLeft: curr.scrollLeft,
-            scrollWidth: curr.scrollWidth,
-            clientWidth: curr.clientWidth,
-          };
-          break;
-        }
-        curr = curr.parentElement;
-      }
-
-      if (!container && thumbs.length > 0) {
-        const mid = thumbs[Math.floor(thumbs.length / 2)];
-        container = {
-          centerX: mid.centerX,
-          centerY: mid.centerY,
-          scrollLeft: 0,
-          scrollWidth: 0,
-          clientWidth: 0,
-        };
-      }
-
-      return { thumbs, container };
+      return { thumbs, container: null };
     });
   }
 
@@ -1443,11 +1864,11 @@ export class GoogleFlowService {
   ): number {
     if (thumbs.length === 0) return -1;
 
-    // Tầng 1: thuộc tính aria-selected / aria-current / class active|selected|current
+    // Tầng 1: thuộc tính aria-current="true" / class="active" / aria-selected="true"
     const byAttr = thumbs.findIndex((t) => t.hasActiveAttr);
     if (byAttr >= 0) return byAttr;
 
-    // Tầng 2: Đặc điểm thực tế của Google Flow — thumbnail đang active phóng to rõ rệt (>= 12% so với trung vị)
+    // Tầng 2: thumbnail đang active phóng to rõ rệt (30x30 vs 25x25)
     const areas = thumbs.map((t) => t.area).sort((a, b) => a - b);
     const medianArea = areas[Math.floor(areas.length / 2)] || 0;
     let maxIdx = 0;
@@ -1458,9 +1879,11 @@ export class GoogleFlowService {
       return maxIdx;
     }
 
-    // Tầng 3: đối chiếu lastClickedThumbSrc
+    // Tầng 3: đối chiếu label hoặc src
     if (lastClickedThumbSrc) {
-      const bySrc = thumbs.findIndex((t) => t.src === lastClickedThumbSrc);
+      const bySrc = thumbs.findIndex(
+        (t) => t.label === lastClickedThumbSrc || t.src === lastClickedThumbSrc,
+      );
       if (bySrc >= 0) return bySrc;
     }
 
@@ -1470,63 +1893,231 @@ export class GoogleFlowService {
   private async scrollFilmstripContainer(
     page: Page,
     deltaX: number,
-    containerCenter?: { centerX: number; centerY: number } | null,
   ): Promise<{ before: number; after: number; atRightEnd: boolean }> {
-    if (containerCenter) {
-      await page.mouse
-        .move(containerCenter.centerX, containerCenter.centerY)
-        .catch(() => undefined);
-      await page.mouse.wheel(deltaX, 0).catch(() => undefined);
-    }
+    // TUYỆT ĐỐI KHÔNG dùng page.mouse.wheel với giá trị âm
+    return page.evaluate((dx) => {
+      const vp =
+        document.querySelector(
+          'flow-navigation-rail cdk-virtual-scroll-viewport',
+        ) ||
+        document.querySelector(
+          'flow-editor-header cdk-virtual-scroll-viewport',
+        );
+      if (!vp) return { before: 0, after: 0, atRightEnd: true };
 
-    const res = await page.evaluate((dx) => {
-      const findStrip = (): Element | null => {
-        const imgs = Array.from(document.querySelectorAll('img')).filter((el) => {
-          if (
-            el.closest('#gb, .boqOnegoogleliteOgbOneGoogleBar, .cdk-overlay-container')
-          ) {
-            return false;
-          }
-          const r = el.getBoundingClientRect();
-          return (
-            r.top >= 0 &&
-            r.bottom <= 105 &&
-            r.width >= 12 &&
-            r.width <= 95 &&
-            r.height >= 12 &&
-            r.height <= 95
-          );
-        });
-        let curr: Element | null = imgs[0]?.parentElement || null;
-        for (let d = 0; d < 7 && curr; d++) {
-          const st = getComputedStyle(curr);
-          if (
-            curr.scrollWidth > curr.clientWidth + 2 ||
-            st.overflowX === 'auto' ||
-            st.overflowX === 'scroll' ||
-            curr.tagName.toLowerCase() === 'cdk-virtual-scroll-viewport'
-          ) {
-            return curr;
-          }
-          curr = curr.parentElement;
-        }
-        return null;
-      };
-
-      const el = findStrip();
-      if (!el) return { before: 0, after: 0, atRightEnd: true };
-      const before = el.scrollLeft;
-      if (dx <= -2000) {
-        el.scrollLeft = 0;
+      const before = vp.scrollLeft;
+      if (dx < 0) {
+        vp.scrollLeft = 0;
       } else {
-        el.scrollBy({ left: dx, behavior: 'instant' as ScrollBehavior });
+        const maxLeft = Math.max(0, vp.scrollWidth - vp.clientWidth);
+        vp.scrollLeft = Math.min(maxLeft, vp.scrollLeft + dx);
       }
-      const after = el.scrollLeft;
-      const atRightEnd = after + el.clientWidth >= el.scrollWidth - 2;
+      vp.dispatchEvent(new Event('scroll', { bubbles: true }));
+      const after = vp.scrollLeft;
+      const atRightEnd = after + vp.clientWidth >= vp.scrollWidth - 4;
       return { before, after, atRightEnd };
     }, deltaX);
+  }
 
-    return res;
+  private async setFilmstripScrollLeft(
+    page: Page,
+    targetLeft: number,
+  ): Promise<{
+    before: number;
+    after: number;
+    atLeftStart: boolean;
+    atRightEnd: boolean;
+  }> {
+    return page.evaluate((leftVal) => {
+      const vp =
+        document.querySelector(
+          'flow-navigation-rail cdk-virtual-scroll-viewport',
+        ) ||
+        document.querySelector(
+          'flow-editor-header cdk-virtual-scroll-viewport',
+        );
+      if (!vp) {
+        return { before: 0, after: 0, atLeftStart: true, atRightEnd: true };
+      }
+      const before = vp.scrollLeft;
+      const maxLeft = Math.max(0, vp.scrollWidth - vp.clientWidth);
+      vp.scrollLeft = Math.max(0, Math.min(maxLeft, leftVal));
+      vp.dispatchEvent(new Event('scroll', { bubbles: true }));
+      const after = vp.scrollLeft;
+      return {
+        before,
+        after,
+        atLeftStart: after <= 1,
+        atRightEnd: after + vp.clientWidth >= vp.scrollWidth - 4,
+      };
+    }, targetLeft);
+  }
+
+  private async scrollFilmstripToRightEnd(
+    page: Page,
+    ctrl: TaskController,
+  ): Promise<{ scrollLeft: number; scrollWidth: number; clientWidth: number }> {
+    let lastRes = { scrollLeft: 0, scrollWidth: 0, clientWidth: 0 };
+    let unchangedTicks = 0;
+
+    for (let tick = 0; tick < 8; tick++) {
+      await this.checkPauseOrStop(ctrl);
+      const step = await page.evaluate(() => {
+        const vp =
+          document.querySelector(
+            'flow-navigation-rail cdk-virtual-scroll-viewport',
+          ) ||
+          document.querySelector(
+            'flow-editor-header cdk-virtual-scroll-viewport',
+          );
+        if (!vp) {
+          return { before: 0, after: 0, scrollWidth: 0, clientWidth: 0 };
+        }
+        const before = vp.scrollLeft;
+        vp.scrollLeft = vp.scrollWidth;
+        vp.scrollBy({ left: 2000, behavior: 'instant' as ScrollBehavior });
+        vp.dispatchEvent(new Event('scroll', { bubbles: true }));
+        return {
+          before,
+          after: vp.scrollLeft,
+          scrollWidth: vp.scrollWidth,
+          clientWidth: vp.clientWidth,
+        };
+      });
+
+      lastRes = {
+        scrollLeft: step.after,
+        scrollWidth: step.scrollWidth,
+        clientWidth: step.clientWidth,
+      };
+
+      if (step.after <= step.before + 1) {
+        unchangedTicks += 1;
+        if (unchangedTicks >= 2) break;
+      } else {
+        unchangedTicks = 0;
+      }
+
+      await this.interruptibleSleep(ctrl, 150);
+    }
+
+    return lastRes;
+  }
+
+  private async openFilmstripSlotAndWait(
+    page: Page,
+    slot: FilmstripThumb,
+    ctrl: TaskController,
+  ): Promise<boolean> {
+    if (slot.hasActiveAttr) {
+      return true;
+    }
+
+    const prevId = this.extractEditId(page.url());
+    const prevName = await page
+      .evaluate(() => {
+        const el = document.querySelector(
+          'flow-navigation-header .header-title-heading',
+        );
+        return (el?.textContent || '').trim();
+      })
+      .catch(() => '');
+
+    const clicked = await this.clickFilmstripSlot(page, slot);
+    if (!clicked) return false;
+
+    const deadline = Date.now() + 6000;
+    while (Date.now() < deadline) {
+      await this.checkPauseOrStop(ctrl);
+      const nowUrl = page.url();
+      const nowId = this.extractEditId(nowUrl);
+      if (/\/edit\//i.test(nowUrl) && nowId !== prevId) {
+        const nameDeadline = Date.now() + 1500;
+        while (prevName && Date.now() < nameDeadline) {
+          const curName = await page
+            .evaluate(() => {
+              const el = document.querySelector(
+                'flow-navigation-header .header-title-heading',
+              );
+              return (el?.textContent || '').trim();
+            })
+            .catch(() => '');
+          if (curName && curName !== prevName) break;
+          await this.interruptibleSleep(ctrl, 150);
+        }
+        return true;
+      }
+      await this.interruptibleSleep(ctrl, 200);
+    }
+
+    return false;
+  }
+
+  private async clickFilmstripSlot(
+    page: Page,
+    slot: FilmstripThumb,
+  ): Promise<boolean> {
+    const clickedViaDom = await page
+      .evaluate(
+        (target: { label: string; left: number; domIndex: number }) => {
+          const buttons = Array.from(
+            document.querySelectorAll(
+              'flow-navigation-rail flow-navigation-rail-thumbnail button.thumbnail-button',
+            ),
+          ) as HTMLElement[];
+          if (buttons.length === 0) return false;
+
+          let best: HTMLElement | null = null;
+          if (target.label) {
+            const byLabel = buttons.filter(
+              (b) => (b.getAttribute('aria-label') || '').trim() === target.label,
+            );
+            if (byLabel.length === 1) {
+              best = byLabel[0];
+            } else if (byLabel.length > 1) {
+              byLabel.sort(
+                (a, b) =>
+                  Math.abs(a.getBoundingClientRect().left - target.left) -
+                  Math.abs(b.getBoundingClientRect().left - target.left),
+              );
+              best = byLabel[0];
+            }
+          }
+
+          if (!best) {
+            let minDist = Infinity;
+            for (const b of buttons) {
+              const d = Math.abs(b.getBoundingClientRect().left - target.left);
+              if (d < minDist) {
+                minDist = d;
+                best = b;
+              }
+            }
+            if (minDist > 16 && target.domIndex >= 0 && buttons[target.domIndex]) {
+              best = buttons[target.domIndex];
+            }
+          }
+
+          if (!best) return false;
+          best.click();
+          return true;
+        },
+        {
+          label: slot.label || '',
+          left: slot.left,
+          domIndex: slot.domIndex ?? -1,
+        },
+      )
+      .catch(() => false);
+
+    if (clickedViaDom) return true;
+    if (slot.inViewport !== false) {
+      await page.mouse
+        .click(slot.centerX, slot.centerY)
+        .catch(() => undefined);
+      return true;
+    }
+    return false;
   }
 
   private async rewindFilmstripToStart(
@@ -1539,39 +2130,48 @@ export class GoogleFlowService {
     this.addLog(
       task,
       'info',
-      `🎞️ Đang thấy ${initial.thumbs.length} thumbnails trên dải Filmstrip`,
+      `🎞️ Đang thấy ${initial.thumbs.length} ô slots trên dải Filmstrip (tổng chiều rộng cuộn: ${initial.container?.scrollWidth ?? 0}px)`,
     );
 
     if (!startFromFirst || initial.thumbs.length === 0) {
       const activeIdx = this.resolveActiveThumbIndex(initial.thumbs, '');
-      return activeIdx >= 0 ? initial.thumbs[activeIdx].src : '';
+      const act = activeIdx >= 0 ? initial.thumbs[activeIdx] : undefined;
+      return act ? act.label || act.src : '';
     }
 
-    await this.scrollFilmstripContainer(page, -3000, initial.container);
-    await this.interruptibleSleep(ctrl, 500);
+    for (let s = 0; s < 4; s++) {
+      await this.checkPauseOrStop(ctrl);
+      const res = await this.scrollFilmstripContainer(page, -3000);
+      await this.interruptibleSleep(ctrl, 300);
+      if (res.after <= 1) break;
+    }
+    await this.interruptibleSleep(ctrl, 400);
 
     const atStart = await this.scanFilmstrip(page);
     if (atStart.thumbs.length === 0) return '';
 
     const activeIdx = this.resolveActiveThumbIndex(atStart.thumbs, '');
     if (activeIdx === 0) {
-      return atStart.thumbs[0].src;
+      return atStart.thumbs[0].label || atStart.thumbs[0].src;
     }
 
     const first = atStart.thumbs[0];
     const currentId = this.extractEditId(page.url());
-    await page.mouse.click(first.centerX, first.centerY);
+    await this.clickFilmstripSlot(page, first);
 
     const deadline = Date.now() + 4000;
     while (Date.now() < deadline) {
       await this.checkPauseOrStop(ctrl);
+      if (!/\/edit\//i.test(page.url())) {
+        break;
+      }
       if (this.extractEditId(page.url()) !== currentId) {
         await this.interruptibleSleep(ctrl, 500);
         break;
       }
       await this.interruptibleSleep(ctrl, 200);
     }
-    return first.src;
+    return first.label || first.src;
   }
 
   private async advanceToNextFilmstripImage(
@@ -1581,6 +2181,14 @@ export class GoogleFlowService {
     lastClickedThumbSrc: string,
     ctrl: TaskController,
   ): Promise<{ moved: boolean; clickedSrc: string }> {
+    const prevName = await page
+      .evaluate(() => {
+        const el = document.querySelector(
+          'flow-navigation-header .header-title-heading',
+        );
+        return (el?.textContent || '').trim();
+      })
+      .catch(() => '');
     const currentId = this.extractEditId(page.url());
 
     const waitForNewEditId = async (timeoutMs: number): Promise<boolean> => {
@@ -1594,11 +2202,41 @@ export class GoogleFlowService {
           nowId !== currentId &&
           !visitedEditIds.has(nowId)
         ) {
+          // Chờ tên file góc trên trái cập nhật (tối đa 1500ms)
+          const nameDeadline = Date.now() + 1500;
+          while (prevName && Date.now() < nameDeadline) {
+            const curName = await page
+              .evaluate(() => {
+                const el = document.querySelector(
+                  'flow-navigation-header .header-title-heading',
+                );
+                return (el?.textContent || '').trim();
+              })
+              .catch(() => '');
+            if (curName && curName !== prevName) break;
+            await this.interruptibleSleep(ctrl, 150);
+          }
           return true;
         }
         await this.interruptibleSleep(ctrl, 200);
       }
       return false;
+    };
+
+    const pickNextCandidate = (
+      thumbs: FilmstripThumb[],
+      actIdx: number,
+    ): FilmstripThumb | null => {
+      if (actIdx >= 0 && actIdx + 1 < thumbs.length) {
+        return thumbs[actIdx + 1];
+      }
+      const unvisitedRight = thumbs.find(
+        (t, i) =>
+          i > actIdx &&
+          (t.label || t.src) &&
+          !visitedThumbSrcs.has(t.label || t.src),
+      );
+      return unvisitedRight || null;
     };
 
     let scan = await this.scanFilmstrip(page);
@@ -1608,10 +2246,25 @@ export class GoogleFlowService {
         lastClickedThumbSrc,
       );
 
-      // Quy tắc cuộn ngang Filmstrip TRƯỚC khi click khi activeIndex tiến gần mép phải (vượt mốc 10 -> 97 ảnh)
-      if (activeIdx >= scan.thumbs.length - 4) {
-        await this.scrollFilmstripContainer(page, 160, scan.container);
-        await this.interruptibleSleep(ctrl, 600);
+      // Cuộn cuốn chiếu giữ ô active ở vùng giữa dải Filmstrip để vượt mượt Virtual Scroll 119+ ảnh
+      const vp = scan.container;
+      const pastCenterByIndex =
+        activeIdx >= 0 && activeIdx >= Math.floor(scan.thumbs.length * 0.55);
+      const pastCenterByCoord =
+        activeIdx >= 0 &&
+        vp &&
+        vp.left !== undefined &&
+        vp.width !== undefined &&
+        vp.width > 0 &&
+        scan.thumbs[activeIdx].centerX > vp.left + vp.width * 0.55;
+      const atRightEnd =
+        !!vp &&
+        vp.scrollWidth > 0 &&
+        vp.scrollLeft + vp.clientWidth >= vp.scrollWidth - 4;
+
+      if ((pastCenterByIndex || pastCenterByCoord) && !atRightEnd) {
+        await this.scrollFilmstripContainer(page, 120);
+        await this.interruptibleSleep(ctrl, 400);
         scan = await this.scanFilmstrip(page);
         activeIdx = this.resolveActiveThumbIndex(
           scan.thumbs,
@@ -1619,36 +2272,37 @@ export class GoogleFlowService {
         );
       }
 
-      const pickNextCandidate = (
-        thumbs: FilmstripThumb[],
-        actIdx: number,
-      ): FilmstripThumb | null => {
-        if (actIdx >= 0 && actIdx + 1 < thumbs.length) {
-          return thumbs[actIdx + 1];
-        }
-        const unvisitedRight = thumbs.find(
-          (t, i) => i > actIdx && t.src && !visitedThumbSrcs.has(t.src),
-        );
-        return unvisitedRight || null;
-      };
-
       let candidate = pickNextCandidate(scan.thumbs, activeIdx);
       if (candidate) {
-        await page.mouse.click(candidate.centerX, candidate.centerY);
+        if (
+          scan.container?.right !== undefined &&
+          candidate.left + 25 > scan.container.right
+        ) {
+          await this.scrollFilmstripContainer(page, 120);
+          await this.interruptibleSleep(ctrl, 350);
+          scan = await this.scanFilmstrip(page);
+          activeIdx = this.resolveActiveThumbIndex(
+            scan.thumbs,
+            lastClickedThumbSrc,
+          );
+          candidate = pickNextCandidate(scan.thumbs, activeIdx) || candidate;
+        }
+
+        await this.clickFilmstripSlot(page, candidate);
         if (await waitForNewEditId(6000)) {
-          return { moved: true, clickedSrc: candidate.src };
+          return {
+            moved: true,
+            clickedSrc: candidate.label || candidate.src,
+          };
         }
       }
 
-      // Cơ chế chống kẹt: tối đa 4 lần thử cuộn ngang 140px & tìm lại trước khi kết luận hết ảnh
+      // Chỉ kết thúc khi ĐỒNG THỜI activeIndex ở cuối mảng VÀ scrollLeft kịch phải 2 lần liên tiếp
+      let consecutiveStuckAtEnd = 0;
       for (let retry = 0; retry < 4; retry++) {
         await this.checkPauseOrStop(ctrl);
-        const scrollState = await this.scrollFilmstripContainer(
-          page,
-          140,
-          scan.container,
-        );
-        await this.interruptibleSleep(ctrl, 600);
+        const scrollState = await this.scrollFilmstripContainer(page, 150);
+        await this.interruptibleSleep(ctrl, 400);
 
         scan = await this.scanFilmstrip(page);
         activeIdx = this.resolveActiveThumbIndex(
@@ -1658,23 +2312,66 @@ export class GoogleFlowService {
         candidate = pickNextCandidate(scan.thumbs, activeIdx);
 
         if (candidate) {
-          await page.mouse.click(candidate.centerX, candidate.centerY);
+          await this.clickFilmstripSlot(page, candidate);
           if (await waitForNewEditId(4500)) {
-            return { moved: true, clickedSrc: candidate.src };
+            return {
+              moved: true,
+              clickedSrc: candidate.label || candidate.src,
+            };
           }
         }
 
         if (
+          activeIdx >= 0 &&
+          activeIdx === scan.thumbs.length - 1 &&
           scrollState.after === scrollState.before &&
           scrollState.atRightEnd &&
           !candidate
         ) {
-          break;
+          consecutiveStuckAtEnd += 1;
+          if (consecutiveStuckAtEnd >= 2) {
+            break;
+          }
+        } else {
+          consecutiveStuckAtEnd = 0;
         }
       }
     }
 
-    // Fallback dự phòng: Blur input rồi nhấn ArrowRight
+    // Fallback 1: Click JS trực tiếp nút arrow_right trên flow-navigation-rail (vì rail-container chặn pointer Playwright)
+    const clickedNextRailBtn = await page
+      .evaluate(() => {
+        const rail = document.querySelector('flow-navigation-rail');
+        if (!rail) return false;
+        const btns = Array.from(
+          rail.querySelectorAll('button, [role="button"]'),
+        ) as HTMLElement[];
+        const nextBtn = btns.find((b) => {
+          const icons = Array.from(b.querySelectorAll('mat-icon'))
+            .map((m) => (m.textContent || '').trim().toLowerCase())
+            .join(' ');
+          const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+          return (
+            icons.includes('arrow_right') || /tiếp theo|next/i.test(aria)
+          );
+        });
+        if (
+          nextBtn &&
+          !(nextBtn as HTMLButtonElement).disabled &&
+          nextBtn.getAttribute('aria-disabled') !== 'true'
+        ) {
+          nextBtn.click();
+          return true;
+        }
+        return false;
+      })
+      .catch(() => false);
+
+    if (clickedNextRailBtn && (await waitForNewEditId(3500))) {
+      return { moved: true, clickedSrc: '' };
+    }
+
+    // Fallback 2: Blur input rồi nhấn ArrowRight
     await page
       .evaluate(() => {
         (document.activeElement as HTMLElement | null)?.blur?.();
@@ -1765,7 +2462,7 @@ export class GoogleFlowService {
 
   private async readFlowSnackbarState(
     page: Page,
-  ): Promise<{ text: string; hasErrorIcon: boolean }> {
+  ): Promise<{ text: string; hasErrorIcon: boolean; hasSpinner: boolean }> {
     return page
       .evaluate(() => {
         const nodes = Array.from(
@@ -1775,6 +2472,7 @@ export class GoogleFlowService {
         );
         const parts: string[] = [];
         let hasErrorIcon = false;
+        let hasSpinner = false;
 
         for (const node of nodes) {
           const el = node as HTMLElement;
@@ -1806,6 +2504,23 @@ export class GoogleFlowService {
             if (cls.includes('error')) {
               hasErrorIcon = true;
             }
+            const spinners = Array.from(
+              el.querySelectorAll(
+                'mat-spinner, mat-progress-spinner, [role="progressbar"], .mdc-circular-progress, .mat-mdc-progress-spinner',
+              ),
+            );
+            for (const sp of spinners) {
+              const spSt = window.getComputedStyle(sp);
+              const spRect = sp.getBoundingClientRect();
+              if (
+                spSt.display !== 'none' &&
+                spSt.visibility !== 'hidden' &&
+                spRect.width > 0 &&
+                spRect.height > 0
+              ) {
+                hasSpinner = true;
+              }
+            }
             const icons = Array.from(el.querySelectorAll('mat-icon, svg'));
             for (const ic of icons) {
               const icTxt = (ic.textContent || '').trim().toLowerCase();
@@ -1828,9 +2543,9 @@ export class GoogleFlowService {
           }
         }
 
-        return { text: parts.join(' | '), hasErrorIcon };
+        return { text: parts.join(' | '), hasErrorIcon, hasSpinner };
       })
-      .catch(() => ({ text: '', hasErrorIcon: false }));
+      .catch(() => ({ text: '', hasErrorIcon: false, hasSpinner: false }));
   }
 
   private async waitForEditorHeaderReady(
@@ -1884,29 +2599,245 @@ export class GoogleFlowService {
     return info;
   }
 
-  // ==================== CÔNG VIỆC 1: AUTO PROMPT (EDITOR + FILMSTRIP) ====================
+  // ==================== CÔNG VIỆC 1: AUTO PROMPT (STRICT /edit/ + FILMSTRIP) ====================
+
+  private async isInEditorView(page: Page): Promise<boolean> {
+    if (!/\/edit\//i.test(page.url())) return false;
+    return page
+      .locator('flow-editor-header')
+      .first()
+      .isVisible()
+      .catch(() => false);
+  }
+
+  private async ensureInEditPageOrRecover(
+    page: Page,
+    lockedCollectionUrl: string | null,
+    lastValidEditUrl: string,
+    task: 'task1' | 'task2',
+    ctrl: TaskController,
+  ): Promise<{ inEditor: boolean; restoredLastEdit: boolean }> {
+    if (await this.isInEditorView(page)) {
+      return { inEditor: true, restoredLastEdit: false };
+    }
+
+    const currentUrl = page.url();
+    const warnMsg = `⚠️ Phát hiện trang thoát khỏi /edit/... (${currentUrl}), đang tự động quay lại trình chỉnh sửa...`;
+    if (task === 'task1') {
+      this.task1State.step = warnMsg;
+      this.gateway.emitTask1({ ...this.task1State });
+    } else {
+      this.task2State.step = warnMsg;
+      this.gateway.emitTask2({ ...this.task2State });
+    }
+    this.addLog(task, 'warn', warnMsg);
+
+    await this.ensureInsideLockedCollection(page, lockedCollectionUrl, task, ctrl);
+
+    if (lastValidEditUrl && /\/edit\//i.test(lastValidEditUrl)) {
+      await page
+        .goto(lastValidEditUrl, {
+          waitUntil: 'domcontentloaded',
+          timeout: 30000,
+        })
+        .catch(() => undefined);
+      await this.interruptibleSleep(ctrl, 1500);
+      await this.waitForEditorHeaderReady(page, ctrl, 8000);
+      if (await this.isInEditorView(page)) {
+        return { inEditor: true, restoredLastEdit: true };
+      }
+    }
+
+    await this.enterEditorFromGridOrCurrent(page, task, ctrl);
+    await this.waitForEditorHeaderReady(page, ctrl, 8000);
+    return {
+      inEditor: await this.isInEditorView(page),
+      restoredLastEdit: false,
+    };
+  }
 
   private async findVisiblePromptInput(page: Page): Promise<Locator | null> {
-    const byPlaceholder = page.getByPlaceholder(
-      /Bạn muốn thay đổi điều gì|Mô tả mục tiêu|What/i,
-    );
-    const phCount = await byPlaceholder.count().catch(() => 0);
-    for (let i = 0; i < phCount; i++) {
-      const candidate = byPlaceholder.nth(i);
-      if (await candidate.isVisible().catch(() => false)) {
-        return candidate;
-      }
+    if (!(await this.isInEditorView(page))) {
+      return null;
     }
 
-    const fallback = page.locator('textarea, [contenteditable="true"]');
-    const count = await fallback.count().catch(() => 0);
-    for (let i = 0; i < count; i++) {
-      const candidate = fallback.nth(i);
-      if (await candidate.isVisible().catch(() => false)) {
-        return candidate;
-      }
+    const inputSelector =
+      'div.ProseMirror[contenteditable="true"], [role="textbox"][contenteditable="true"], textarea';
+
+    // CHỈ dùng CSS selector chuẩn + lọc JS thuần bên trong evaluate (tránh tuyệt đối khung "Chào..." / "Mô tả mục tiêu")
+    const targetIdx = await page
+      .evaluate((sel) => {
+        const inputs = Array.from(document.querySelectorAll(sel));
+        const excludedRe = /Chào\s+|Mô tả mục tiêu|What are we making/i;
+        const editorRe =
+          /Bạn muốn thay đổi điều gì|What would you like to change|Describe changes|Describe/i;
+
+        let fallbackIdx = -1;
+
+        for (let i = 0; i < inputs.length; i++) {
+          const el = inputs[i] as HTMLElement;
+          if (el.closest('.cdk-overlay-container')) continue;
+          const st = window.getComputedStyle(el);
+          const r = el.getBoundingClientRect();
+          if (
+            st.display === 'none' ||
+            st.visibility === 'hidden' ||
+            r.width < 60 ||
+            r.height < 16
+          ) {
+            continue;
+          }
+
+          const placeholder = (
+            el.getAttribute('placeholder') ||
+            el.getAttribute('aria-label') ||
+            el.getAttribute('data-placeholder') ||
+            ''
+          ).trim();
+
+          let hasExcludedAncestor = excludedRe.test(placeholder);
+          let hasEditorHint =
+            editorRe.test(placeholder) || el.classList.contains('ProseMirror');
+          let parent: HTMLElement | null = el.parentElement;
+          for (let d = 0; d < 6 && parent; d++) {
+            const pTxt = (parent.innerText || parent.textContent || '').trim();
+            if (excludedRe.test(pTxt)) {
+              hasExcludedAncestor = true;
+              break;
+            }
+            if (!hasEditorHint && editorRe.test(pTxt)) {
+              hasEditorHint = true;
+            }
+            parent = parent.parentElement;
+          }
+
+          if (hasExcludedAncestor) continue;
+          if (hasEditorHint) return i;
+          if (fallbackIdx < 0) fallbackIdx = i;
+        }
+
+        return fallbackIdx;
+      }, inputSelector)
+      .catch(() => -1);
+
+    if (targetIdx < 0) {
+      return null;
     }
-    return null;
+    return page.locator(inputSelector).nth(targetIdx);
+  }
+
+  private async findEditorSendButton(page: Page): Promise<Locator | null> {
+    const btnIdx = await page
+      .evaluate(() => {
+        const excludedRe = /Chào\s+|Mô tả mục tiêu|What are we making/i;
+        const forbiddenCropRe = /\b(cắt|crop|huỷ|hủy|cancel)\b/i;
+        const vh = window.innerHeight;
+        const btns = Array.from(
+          document.querySelectorAll('button, [role="button"]'),
+        );
+
+        let pillRight = 0;
+        let pillCy = 0;
+        for (const el of btns) {
+          const b = el as HTMLElement;
+          if (b.closest('.cdk-overlay-container, flow-editor-header')) continue;
+          const r = b.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) continue;
+          const txt = (b.innerText || b.textContent || '').trim();
+          if (/Nano Banana|Imagen/i.test(txt)) {
+            pillRight = Math.max(pillRight, r.right);
+            pillCy = r.top + r.height / 2;
+          }
+        }
+
+        let arrowFallback = -1;
+        let rightOfPillFallback = -1;
+        let maxRightX = 0;
+
+        for (let i = 0; i < btns.length; i++) {
+          const b = btns[i] as HTMLElement;
+          if (b.closest('.cdk-overlay-container, flow-editor-header')) continue;
+          const st = window.getComputedStyle(b);
+          const r = b.getBoundingClientRect();
+          if (
+            st.display === 'none' ||
+            st.visibility === 'hidden' ||
+            r.width <= 0 ||
+            r.height <= 0 ||
+            r.top < vh * 0.4
+          ) {
+            continue;
+          }
+          if (
+            (b as HTMLButtonElement).disabled ||
+            b.getAttribute('aria-disabled') === 'true'
+          ) {
+            continue;
+          }
+
+          const btnTxt = (b.innerText || b.textContent || '').trim();
+          const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+          const tooltip = (b.getAttribute('mattooltip') || '').toLowerCase();
+          const iconTxt = Array.from(b.querySelectorAll('mat-icon'))
+            .map((m) => (m.textContent || '').trim().toLowerCase())
+            .join(' ');
+
+          // CẤM TUYỆT ĐỐI click nhầm nút Cắt / Crop / Huỷ / Close
+          if (
+            forbiddenCropRe.test(`${btnTxt} ${aria} ${tooltip}`) ||
+            /\b(crop|close)\b/.test(iconTxt)
+          ) {
+            continue;
+          }
+
+          let excluded = false;
+          let parent: HTMLElement | null = b.parentElement;
+          for (let d = 0; d < 6 && parent; d++) {
+            const pTxt = (parent.innerText || parent.textContent || '').trim();
+            if (excludedRe.test(pTxt)) {
+              excluded = true;
+              break;
+            }
+            parent = parent.parentElement;
+          }
+          if (excluded) continue;
+
+          if (
+            b.closest('flow-generate-icon-button') ||
+            (b.closest('flow-edit-image-prompt-box') &&
+              /\b(arrow_forward|arrow_upward|send)\b/.test(iconTxt))
+          ) {
+            return i;
+          }
+
+          if (/\b(arrow_forward|arrow_upward|send)\b/.test(iconTxt)) {
+            arrowFallback = i;
+          }
+          if (
+            b.closest('flow-edit-image-prompt-box') &&
+            /gửi|send|tạo|generate/i.test(`${aria} ${tooltip}`)
+          ) {
+            return i;
+          }
+
+          const cy = r.top + r.height / 2;
+          if (
+            pillRight > 0 &&
+            r.left >= pillRight - 5 &&
+            Math.abs(cy - pillCy) < 42 &&
+            r.right > maxRightX
+          ) {
+            maxRightX = r.right;
+            rightOfPillFallback = i;
+          }
+        }
+
+        return arrowFallback >= 0 ? arrowFallback : rightOfPillFallback;
+      })
+      .catch(() => -1);
+
+    if (btnIdx < 0) return null;
+    return page.locator('button, [role="button"]').nth(btnIdx);
   }
 
   private async configureModelAndRatioInEditor(
@@ -1914,69 +2845,161 @@ export class GoogleFlowService {
     model: string,
     aspectRatio: string,
     ctrl: TaskController,
-  ) {
-    const pillBtn = page
-      .locator('button, [role="button"]')
-      .filter({ hasText: /Nano Banana/i })
-      .first();
-
-    if (!(await pillBtn.isVisible().catch(() => false))) {
+  ): Promise<void> {
+    if (!(await this.isInEditorView(page))) {
       return;
     }
 
-    const pillText = (await pillBtn.innerText().catch(() => '')).trim();
-    const needsRatio =
-      aspectRatio !== 'Gốc' && !pillText.includes(aspectRatio);
-    const needsModel = !pillText.toLowerCase().includes(model.toLowerCase());
+    try {
+      const pillBtnIdx = await page
+        .evaluate(() => {
+          const excludedRe = /Chào\s+|Mô tả mục tiêu|What are we making/i;
+          const btns = Array.from(
+            document.querySelectorAll('button, [role="button"]'),
+          );
+          for (let i = 0; i < btns.length; i++) {
+            const b = btns[i] as HTMLElement;
+            if (b.closest('.cdk-overlay-container, flow-editor-header')) {
+              continue;
+            }
+            const r = b.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) continue;
+            const txt = (b.innerText || b.textContent || '').trim();
+            if (!/Nano Banana|Imagen/i.test(txt)) continue;
 
-    if (!needsRatio && !needsModel) {
-      return;
-    }
+            let excluded = false;
+            let parent: HTMLElement | null = b.parentElement;
+            for (let d = 0; d < 6 && parent; d++) {
+              const pTxt = (parent.innerText || parent.textContent || '').trim();
+              if (excludedRe.test(pTxt)) {
+                excluded = true;
+                break;
+              }
+              parent = parent.parentElement;
+            }
+            if (!excluded) return i;
+          }
+          return -1;
+        })
+        .catch(() => -1);
 
-    await pillBtn.click({ timeout: 4000 }).catch(() => undefined);
-    await this.interruptibleSleep(ctrl, 450);
-
-    const panel = page
-      .locator(
-        '.flow-model-picker-panel, .cdk-overlay-container .cdk-overlay-pane',
-      )
-      .last();
-
-    if (needsRatio) {
-      const ratioBtn = panel
-        .locator('button, [role="radio"], [role="button"]')
-        .filter({ hasText: new RegExp(`\\b${aspectRatio}\\b`, 'i') })
-        .first();
-      if (await ratioBtn.isVisible().catch(() => false)) {
-        await ratioBtn.click({ timeout: 3000 }).catch(() => undefined);
-        await this.interruptibleSleep(ctrl, 250);
+      if (pillBtnIdx < 0) {
+        return;
       }
-    }
 
-    if (needsModel) {
-      const modelDropdown = panel
+      const pillBtn = page.locator('button, [role="button"]').nth(pillBtnIdx);
+      await pillBtn.click({ force: true, timeout: 4000 }).catch(() => undefined);
+      await this.interruptibleSleep(ctrl, 450);
+
+      const pickerPanel = page
+        .locator('.cdk-overlay-container .flow-model-picker-panel')
+        .first();
+      await pickerPanel
+        .waitFor({ state: 'visible', timeout: 3000 })
+        .catch(() => undefined);
+
+      // 1. Chọn tỷ lệ khung hình (VD: "16:9") — dùng filter có chữ trực tiếp, không dùng \b vì có icon dính trước
+      if (aspectRatio && aspectRatio !== 'Gốc') {
+        const ratioBtn = page
+          .locator(
+            '.cdk-overlay-container button, .cdk-overlay-container mat-button-toggle, .cdk-overlay-container [role="radio"], .cdk-overlay-container [role="button"]',
+          )
+          .filter({ hasText: aspectRatio })
+          .last();
+
+        if (await ratioBtn.isVisible().catch(() => false)) {
+          try {
+            await ratioBtn.click({ force: true, timeout: 3000 });
+          } catch {
+            await ratioBtn
+              .evaluate((el) => (el as HTMLElement).click())
+              .catch(() => undefined);
+          }
+          await this.interruptibleSleep(ctrl, 300);
+        }
+      }
+
+      // 2. Kiểm tra Model bên trong .flow-model-picker-panel; chỉ mở dropdown khi chưa khớp model đích
+      const panelContainer = page
+        .locator(
+          '.flow-model-picker-panel, .cdk-overlay-container .cdk-overlay-pane',
+        )
+        .last();
+      const modelDropdown = panelContainer
         .locator('mat-select, [role="combobox"], button')
         .filter({ hasText: /Nano|Imagen/i })
         .first();
-      if (await modelDropdown.isVisible().catch(() => false)) {
-        await modelDropdown.click({ timeout: 3000 }).catch(() => undefined);
-        await this.interruptibleSleep(ctrl, 350);
 
-        const option = page
-          .locator(
-            '.flow-select-panel [role="option"], .cdk-overlay-container mat-option, .cdk-overlay-container [role="option"], .cdk-overlay-container [role="menuitem"]',
-          )
-          .filter({ hasText: new RegExp(model, 'i') })
-          .first();
-        if (await option.isVisible().catch(() => false)) {
-          await option.click({ timeout: 3000 }).catch(() => undefined);
-          await this.interruptibleSleep(ctrl, 250);
+      if (await modelDropdown.isVisible().catch(() => false)) {
+        const currentDropTxt = (
+          await modelDropdown.innerText().catch(() => '')
+        ).trim();
+        if (!currentDropTxt.toLowerCase().includes(model.toLowerCase())) {
+          await modelDropdown
+            .click({ force: true, timeout: 3000 })
+            .catch(() => undefined);
+          await this.interruptibleSleep(ctrl, 350);
+
+          const option = page
+            .locator(
+              '.flow-select-panel [role="option"], .cdk-overlay-container mat-option, .cdk-overlay-container [role="option"], .cdk-overlay-container [role="menuitem"]',
+            )
+            .filter({ hasText: new RegExp(model, 'i') })
+            .first();
+          if (await option.isVisible().catch(() => false)) {
+            await option
+              .click({ force: true, timeout: 3000 })
+              .catch(() => undefined);
+            await this.interruptibleSleep(ctrl, 250);
+          }
         }
       }
-    }
 
-    await this.closeFloatingMenusIfOpen(page);
-    await this.interruptibleSleep(ctrl, 250);
+      // 3. Đóng bảng .flow-model-picker-panel AN TOÀN 100% (KHÔNG click tọa độ mép trái tránh bấm nhầm Crop)
+      await page
+        .evaluate(() => {
+          const bd = document.querySelector(
+            '.cdk-overlay-backdrop-showing, .cdk-overlay-backdrop',
+          ) as HTMLElement | null;
+          if (bd) bd.click();
+        })
+        .catch(() => undefined);
+      await this.interruptibleSleep(ctrl, 350);
+
+      if (await pickerPanel.isVisible().catch(() => false)) {
+        await page
+          .evaluate(() => {
+            const expandedBtn = document.querySelector(
+              'flow-edit-image-prompt-box button[aria-expanded="true"]',
+            ) as HTMLElement | null;
+            if (expandedBtn) expandedBtn.click();
+          })
+          .catch(() => undefined);
+        await this.interruptibleSleep(ctrl, 200);
+        if (await pickerPanel.isVisible().catch(() => false)) {
+          await pillBtn
+            .evaluate((el) => (el as HTMLElement).click())
+            .catch(() => undefined);
+        }
+      }
+
+      await pickerPanel
+        .waitFor({ state: 'hidden', timeout: 2500 })
+        .catch(() => undefined);
+      await this.interruptibleSleep(ctrl, 250);
+    } catch (err) {
+      if (ctrl.stopped || (err instanceof Error && err.message === '__STOPPED__')) {
+        throw err;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      this.addLog(
+        'task1',
+        'warn',
+        `⚠️ Bỏ qua cảnh báo lúc cấu hình Model/Tỷ lệ (vẫn tiếp tục điền Prompt): ${msg}`,
+      );
+    } finally {
+      await this.closeFloatingMenusIfOpen(page);
+    }
   }
 
   private async submitPromptForOpenEditor(
@@ -1984,81 +3007,106 @@ export class GoogleFlowService {
     config: FlowTask1Config,
     ctrl: TaskController,
     imageName: string,
-  ): Promise<boolean> {
+    shouldConfigureModel: boolean,
+  ): Promise<{ ok: boolean; driftedOut?: boolean }> {
+    if (!(await this.isInEditorView(page))) {
+      return { ok: false, driftedOut: true };
+    }
+
     let promptInput: Locator | null = null;
     for (let i = 0; i < 16; i++) {
+      if (!(await this.isInEditorView(page))) {
+        return { ok: false, driftedOut: true };
+      }
       promptInput = await this.findVisiblePromptInput(page);
       if (promptInput) break;
       await this.interruptibleSleep(ctrl, 400);
     }
 
     if (!promptInput) {
-      throw new Error('Không tìm thấy ô nhập câu lệnh Prompt trong màn hình /edit/');
+      throw new Error(
+        `Không tìm thấy ô "Bạn muốn thay đổi điều gì?" trong màn hình /edit/ (${page.url()}).`,
+      );
     }
 
-    await this.configureModelAndRatioInEditor(
-      page,
-      config.model || 'Nano Banana Pro',
-      config.aspectRatio || '16:9',
-      ctrl,
-    );
+    // CHỈ cấu hình Model & Khung hình 1 lần duy nhất ở ảnh đầu tiên (nếu chưa cấu hình)
+    if (shouldConfigureModel) {
+      await this.configureModelAndRatioInEditor(
+        page,
+        config.model || 'Nano Banana Pro',
+        config.aspectRatio || '16:9',
+        ctrl,
+      );
+      if (!(await this.isInEditorView(page))) {
+        return { ok: false, driftedOut: true };
+      }
+    }
+
+    // Đảm bảo không còn overlay nào đè lên trước khi focus vào div.ProseMirror
+    await this.closeFloatingMenusIfOpen(page);
 
     const maxAttempts = 4;
-    const backoffMs = [12000, 15000, 20000, 20000];
+    const backoffMs = [12000, 15000, 15000, 15000];
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       await this.checkPauseOrStop(ctrl);
-
-      await promptInput.click({ timeout: 4000 });
-      const tagName = await promptInput
-        .evaluate((el) => el.tagName.toLowerCase())
-        .catch(() => 'textarea');
-      if (tagName === 'textarea' || tagName === 'input') {
-        await promptInput.fill(config.prompt);
-      } else {
-        await page.keyboard.press('Control+A').catch(() => undefined);
-        await page.keyboard.type(config.prompt, { delay: 10 });
+      if (!(await this.isInEditorView(page))) {
+        return { ok: false, driftedOut: true };
       }
-      await this.interruptibleSleep(ctrl, 400);
+      await this.dismissFlowSnackbarViaJs(page, ctrl);
+      await this.closeFloatingMenusIfOpen(page);
 
-      const arrowSendBtn = page
-        .locator('button:not([disabled])')
-        .filter({
-          has: page.locator('mat-icon', { hasText: /arrow_forward|send/i }),
-        })
-        .last();
+      try {
+        await promptInput.click({
+          position: { x: 30, y: 16 },
+          force: true,
+          timeout: 4000,
+        });
+      } catch {
+        await promptInput
+          .evaluate((el) => (el as HTMLElement).focus())
+          .catch(() => undefined);
+      }
 
-      const ariaSendBtn = page
-        .locator(
-          'button[aria-label*="Gửi" i]:not([disabled]), button[aria-label*="Send" i]:not([disabled]), button[aria-label*="Tạo" i]:not([disabled]), button[aria-label*="Generate" i]:not([disabled]), button[type="submit"]:not([disabled])',
-        )
-        .last();
+      await page.keyboard.press('Control+A').catch(() => undefined);
+      await page.keyboard.press('Backspace').catch(() => undefined);
+      await page.keyboard.insertText(config.prompt);
+      await this.interruptibleSleep(ctrl, 300);
 
-      if (await arrowSendBtn.isVisible().catch(() => false)) {
-        await arrowSendBtn.click({ timeout: 4000 });
-      } else if (await ariaSendBtn.isVisible().catch(() => false)) {
-        await ariaSendBtn.click({ timeout: 4000 });
+      // Chờ nút mũi tên gửi (-> / ↑ / send) hết disabled rồi mới click
+      let sendBtn: Locator | null = null;
+      for (let w = 0; w < 10; w++) {
+        sendBtn = await this.findEditorSendButton(page);
+        if (sendBtn) break;
+        await this.interruptibleSleep(ctrl, 300);
+      }
+
+      if (sendBtn && (await sendBtn.isVisible().catch(() => false))) {
+        await sendBtn.click({ timeout: 4000 });
       } else {
         await page.keyboard.press('Enter').catch(() => undefined);
       }
 
-      // Chờ 2.5s xác nhận nhận lệnh & không báo quá tải
-      await this.interruptibleSleep(ctrl, 2500);
+      // Chờ 2000ms xác nhận Google Flow đã nhận lệnh & kiểm tra lỗi quá tải
+      await this.interruptibleSleep(ctrl, 2000);
 
       const errText = await this.hasFlowErrorSnackbar(page);
-      if (!errText) {
-        return true;
+      const sbState = await this.readFlowSnackbarState(page);
+      if (!errText && !sbState.hasErrorIcon) {
+        return { ok: true };
       }
 
+      const reason = errText || sbState.text || 'Google Flow báo lỗi / quá tải';
       const waitSec = Math.round(backoffMs[attempt] / 1000);
       this.task1State.step = `⚠️ Quá tải khi gửi "${imageName}", chờ ${waitSec}s thử lại (${attempt + 1}/${maxAttempts})...`;
       this.gateway.emitTask1({ ...this.task1State });
       this.addLog(
         'task1',
         'warn',
-        `Phát hiện cảnh báo (${errText}) trên "${imageName}". Tạm chờ ${waitSec}s rồi gửi lại...`,
+        `Phát hiện cảnh báo (${reason}) trên "${imageName}". Tạm chờ ${waitSec}s rồi gửi lại trên trang /edit/...`,
       );
 
+      await this.dismissFlowSnackbarViaJs(page, ctrl);
       await this.interruptibleSleep(ctrl, backoffMs[attempt]);
       const retryBtn = page
         .locator('button, [role="button"]')
@@ -2066,20 +3114,32 @@ export class GoogleFlowService {
         .first();
       if (await retryBtn.isVisible().catch(() => false)) {
         await retryBtn.click().catch(() => undefined);
-        await this.interruptibleSleep(ctrl, 2500);
-        if (!(await this.hasFlowErrorSnackbar(page))) {
-          return true;
+        await this.interruptibleSleep(ctrl, 2000);
+        const afterErr = await this.hasFlowErrorSnackbar(page);
+        const afterSb = await this.readFlowSnackbarState(page);
+        if (!afterErr && !afterSb.hasErrorIcon) {
+          return { ok: true };
         }
       }
     }
 
-    return false;
+    return { ok: false };
   }
 
   private async runTask1AutoPrompt(config: FlowTask1Config) {
     let browser: Browser | null = null;
     const visitedEditIds = new Set<string>();
-    const visitedThumbSrcs = new Set<string>();
+    const submittedIds = new Set<string>();
+    const checkedEditedIds = new Set<string>();
+    const checkedTailKeys = new Set<string>();
+    const justSubmittedSeenCount = new Map<string, number>();
+    let lastValidEditUrl = '';
+    let isModelConfigured = false;
+    const smartBoundaryStop = config.smartBoundaryStop ?? true;
+    const EARLY_STOP_THRESHOLD = 3;
+
+    const isGreyGeneratingSlot = (slot: FilmstripThumb): boolean =>
+      Boolean(slot.isBusy || !slot.hasLoadedImg);
 
     try {
       const conn = await this.connectToFlowPage(
@@ -2106,104 +3166,376 @@ export class GoogleFlowService {
       }
 
       await this.enterEditorFromGridOrCurrent(page, 'task1', this.task1Ctrl);
-
-      let lastClickedThumbSrc = await this.rewindFilmstripToStart(
+      const initialCheck = await this.ensureInEditPageOrRecover(
         page,
-        config.startFromFirstInFilmstrip ?? true,
+        lockedCollectionUrl,
+        lastValidEditUrl,
         'task1',
         this.task1Ctrl,
       );
-      if (lastClickedThumbSrc) visitedThumbSrcs.add(lastClickedThumbSrc);
+      if (!initialCheck.inEditor) {
+        throw new Error(
+          `Không thể mở vào màn hình chỉnh sửa /edit/... (URL hiện tại: ${page.url()}).`,
+        );
+      }
+      lastValidEditUrl = page.url();
 
-      let configuredOnce = false;
+      // ==================== PHA A: KIỂM TRA CHỚP NHOÁNG ĐẦU DANH SÁCH (CHÈN MỚI TINH) ====================
+      if (config.startFromFirstInFilmstrip ?? true) {
+        for (let r = 0; r < 4; r++) {
+          await this.checkPauseOrStop(this.task1Ctrl);
+          const rew = await this.scrollFilmstripContainer(page, -3000);
+          await this.interruptibleSleep(this.task1Ctrl, 200);
+          if (rew.after <= 1) break;
+        }
+
+        const initialScan = await this.scanFilmstrip(page);
+        this.addLog(
+          'task1',
+          'info',
+          `🎞️ [Pha A] Kiểm tra nhanh đầu dải Filmstrip (${initialScan.thumbs.length} ô hiển thị, dừng ngay khi gặp 2 ô đã sửa/đang tạo liên tiếp)...`,
+        );
+
+        let headConsecutiveDone = 0;
+        const checkedHeadKeys = new Set<string>();
+
+        for (let step = 0; step < 25; step++) {
+          await this.checkPauseOrStop(this.task1Ctrl);
+          const recA = await this.ensureInEditPageOrRecover(
+            page,
+            lockedCollectionUrl,
+            lastValidEditUrl,
+            'task1',
+            this.task1Ctrl,
+          );
+          if (!recA.inEditor) break;
+
+          await this.setFilmstripScrollLeft(page, 0);
+          await this.interruptibleSleep(this.task1Ctrl, 200);
+          const headScan = await this.scanFilmstrip(page);
+          if (headScan.thumbs.length === 0) break;
+
+          const headLimit = Math.min(headScan.thumbs.length, 10);
+          let nextHeadSlot: FilmstripThumb | null = null;
+          for (let i = 0; i < headLimit; i++) {
+            const s = headScan.thumbs[i];
+            const k = s.label || s.src;
+            if (!checkedHeadKeys.has(k)) {
+              nextHeadSlot = s;
+              checkedHeadKeys.add(k);
+              break;
+            }
+          }
+          if (!nextHeadSlot) break;
+
+          if (isGreyGeneratingSlot(nextHeadSlot)) {
+            headConsecutiveDone += 1;
+            this.task1State.skipped += 1;
+            this.addLog(
+              'task1',
+              'info',
+              `⚡ [Pha A] Bỏ qua ô xám đang tạo ở đầu dải (${headConsecutiveDone}/2): "${nextHeadSlot.label || 'slot'}"`,
+            );
+            this.gateway.emitTask1({ ...this.task1State });
+            if (headConsecutiveDone >= 2) break;
+            continue;
+          }
+
+          const openedHead = await this.openFilmstripSlotAndWait(
+            page,
+            nextHeadSlot,
+            this.task1Ctrl,
+          );
+          if (!openedHead) continue;
+
+          lastValidEditUrl = page.url();
+          const editId = this.extractEditId(lastValidEditUrl);
+          visitedEditIds.add(editId);
+          this.task1State.total = Math.max(
+            this.task1State.total,
+            visitedEditIds.size,
+          );
+
+          await this.exitCropModeIfActive(page, this.task1Ctrl);
+          await this.ensureHistoryPanelOpen(page, this.task1Ctrl);
+          await this.interruptibleSleep(this.task1Ctrl, 500);
+          const info = await this.readEditorImageInfo(page);
+          this.task1State.currentItemName = info.imageName;
+
+          if (
+            submittedIds.has(editId) ||
+            checkedEditedIds.has(editId) ||
+            info.isLoading ||
+            (config.skipAiAndExisting && info.isAiGenerated)
+          ) {
+            checkedEditedIds.add(editId);
+            this.task1State.skipped += 1;
+            headConsecutiveDone += 1;
+            this.task1State.step = `⏭️ [Pha A] Đã có bản AI / đang tạo (${headConsecutiveDone}/2): "${info.imageName}"`;
+            this.gateway.emitTask1({ ...this.task1State });
+            this.addLog('task1', 'info', this.task1State.step);
+            if (headConsecutiveDone >= 2) break;
+          } else {
+            headConsecutiveDone = 0;
+            this.task1State.step = `⚡ [Pha A] Đang nhập Prompt cho ảnh đầu chưa sửa "${info.imageName}"...`;
+            this.gateway.emitTask1({ ...this.task1State });
+
+            const submitRes = await this.submitPromptForOpenEditor(
+              page,
+              {
+                ...config,
+                model: config.model || 'Nano Banana Pro',
+                aspectRatio: config.aspectRatio || '16:9',
+              },
+              this.task1Ctrl,
+              info.imageName,
+              !isModelConfigured,
+            );
+
+            if (submitRes.driftedOut) continue;
+            isModelConfigured = true;
+
+            if (submitRes.ok) {
+              submittedIds.add(editId);
+              this.task1State.processed += 1;
+              this.addLog(
+                'task1',
+                'success',
+                `✅ [Pha A] Đã gửi Prompt cho "${info.imageName}" (${this.task1State.processed} ảnh).`,
+              );
+            } else {
+              this.task1State.failed += 1;
+              this.addLog(
+                'task1',
+                'error',
+                `❌ Không gửi được Prompt cho "${info.imageName}" sau 4 lần thử lại.`,
+              );
+            }
+            this.gateway.emitTask1({ ...this.task1State });
+            await this.interruptibleSleep(
+              this.task1Ctrl,
+              Math.max(1500, config.delayMs ?? 1500),
+            );
+          }
+        }
+      }
+
+      // ==================== PHA B: NHẢY THẲNG ĐUÔI PHẢI & RÚT NGƯỢC LÊN (TAIL-POP + EARLY-STOP) ====================
+      this.addLog(
+        'task1',
+        'info',
+        `🚀 [Pha B] Nhảy xuống đuôi phải Filmstrip để rút ngược từng ảnh chưa sửa (${smartBoundaryStop ? 'Dừng sớm khi chạm 3 ảnh đã sửa' : 'Quét toàn bộ từ cuối về đầu'})...`,
+      );
+
+      let skippedAtTailCount = 0;
+      let consecutiveEditedCount = 0;
 
       while (true) {
         await this.checkPauseOrStop(this.task1Ctrl);
-        await this.ensureInsideLockedCollection(
+
+        const recB = await this.ensureInEditPageOrRecover(
           page,
           lockedCollectionUrl,
+          lastValidEditUrl,
           'task1',
           this.task1Ctrl,
         );
+        if (!recB.inEditor) {
+          throw new Error(
+            `Không thể tự hồi phục vào màn hình /edit/... (URL hiện tại: ${page.url()}).`,
+          );
+        }
+        await this.exitCropModeIfActive(page, this.task1Ctrl);
 
-        const editId = this.extractEditId(page.url());
+        // 1. Nhảy nhanh kịch về đuôi phải Filmstrip
+        const rightEnd = await this.scrollFilmstripToRightEnd(
+          page,
+          this.task1Ctrl,
+        );
+        if (skippedAtTailCount > 0 && rightEnd.scrollLeft > 0) {
+          const estBackPx = Math.max(0, (skippedAtTailCount - 3) * 30);
+          if (estBackPx > 0) {
+            await this.setFilmstripScrollLeft(
+              page,
+              Math.max(0, rightEnd.scrollLeft - estBackPx),
+            );
+            await this.interruptibleSleep(this.task1Ctrl, 250);
+          }
+        }
+
+        // 2. Chọn ô mục tiêu từ phải sang trái (bỏ qua ô xám & ô vừa gửi chưa kịp nhảy lên đầu)
+        let targetSlot: FilmstripThumb | null = null;
+        for (let backStep = 0; backStep < 30; backStep++) {
+          await this.checkPauseOrStop(this.task1Ctrl);
+          const scan = await this.scanFilmstrip(page);
+          const currentEditId = this.extractEditId(page.url());
+
+          for (let i = scan.thumbs.length - 1; i >= 0; i--) {
+            const s = scan.thumbs[i];
+            const key = s.label || s.src;
+            if (isGreyGeneratingSlot(s)) {
+              continue;
+            }
+            if (checkedTailKeys.has(key)) {
+              continue;
+            }
+            if (
+              s.hasActiveAttr &&
+              (submittedIds.has(currentEditId) ||
+                checkedEditedIds.has(currentEditId))
+            ) {
+              continue;
+            }
+            targetSlot = s;
+            break;
+          }
+
+          if (targetSlot) break;
+          if (!scan.container || scan.container.scrollLeft <= 1) {
+            break;
+          }
+          await this.setFilmstripScrollLeft(
+            page,
+            Math.max(0, scan.container.scrollLeft - 180),
+          );
+          await this.interruptibleSleep(this.task1Ctrl, 250);
+        }
+
+        if (!targetSlot) {
+          this.addLog(
+            'task1',
+            'info',
+            '🏁 Đã duyệt hết các ô hợp lệ trên dải Filmstrip từ cuối về đầu.',
+          );
+          break;
+        }
+
+        // 3. Mở ô mục tiêu và chờ URL/tên file cập nhật ổn định
+        const openedTail = await this.openFilmstripSlotAndWait(
+          page,
+          targetSlot,
+          this.task1Ctrl,
+        );
+        const slotKey = targetSlot.label || targetSlot.src;
+        if (!openedTail) {
+          checkedTailKeys.add(slotKey);
+          skippedAtTailCount += 1;
+          continue;
+        }
+
+        const recAfterClick = await this.ensureInEditPageOrRecover(
+          page,
+          lockedCollectionUrl,
+          lastValidEditUrl,
+          'task1',
+          this.task1Ctrl,
+        );
+        if (!recAfterClick.inEditor) break;
+
+        lastValidEditUrl = page.url();
+        const editId = this.extractEditId(lastValidEditUrl);
         visitedEditIds.add(editId);
         this.task1State.total = Math.max(
           this.task1State.total,
           visitedEditIds.size,
         );
 
-        await this.interruptibleSleep(this.task1Ctrl, 1000);
+        // Nếu mở trúng ảnh vừa gửi prompt (Flow mất 1s chưa kịp đẩy lên đầu): chờ ngắn hoặc đánh dấu bỏ qua
+        if (submittedIds.has(editId)) {
+          const seen = (justSubmittedSeenCount.get(editId) ?? 0) + 1;
+          justSubmittedSeenCount.set(editId, seen);
+          if (seen <= 1) {
+            await this.interruptibleSleep(this.task1Ctrl, 1000);
+          } else {
+            checkedTailKeys.add(slotKey);
+            skippedAtTailCount += 1;
+          }
+          continue;
+        }
+
+        await this.exitCropModeIfActive(page, this.task1Ctrl);
+        await this.ensureHistoryPanelOpen(page, this.task1Ctrl);
+        await this.interruptibleSleep(this.task1Ctrl, 500);
         const info = await this.readEditorImageInfo(page);
         this.task1State.currentItemName = info.imageName;
 
+        // 4. Kiểm tra trạng thái chỉnh sửa qua cột Nhật ký bên phải
         if (
+          checkedEditedIds.has(editId) ||
           info.isLoading ||
           (config.skipAiAndExisting && info.isAiGenerated)
         ) {
+          checkedEditedIds.add(editId);
+          checkedTailKeys.add(slotKey);
+          skippedAtTailCount += 1;
+          consecutiveEditedCount += 1;
           this.task1State.skipped += 1;
-          this.task1State.step = `⏭️ Bỏ qua "${info.imageName}" (${info.isLoading ? 'đang tạo' : 'đã tạo AI'}).`;
+          this.task1State.step = `⏭️ Đã có bản AI (${consecutiveEditedCount}/${EARLY_STOP_THRESHOLD} chạm ranh giới): "${info.imageName}"`;
           this.gateway.emitTask1({ ...this.task1State });
           this.addLog('task1', 'info', this.task1State.step);
+
+          if (
+            smartBoundaryStop &&
+            consecutiveEditedCount >= EARLY_STOP_THRESHOLD
+          ) {
+            this.addLog(
+              'task1',
+              'success',
+              `🎯 Đã chạm ranh giới khối ảnh đã chỉnh sửa ở phía trên (${EARLY_STOP_THRESHOLD} ảnh liên tiếp đã có AI) ➔ Dừng sớm tối ưu, không cần duyệt lại phần đầu!`,
+            );
+            break;
+          }
         } else {
+          consecutiveEditedCount = 0;
           this.task1State.step = `Đang nhập Prompt cho "${info.imageName}"...`;
           this.gateway.emitTask1({ ...this.task1State });
 
-          const ok = await this.submitPromptForOpenEditor(
+          const submitRes = await this.submitPromptForOpenEditor(
             page,
-            configuredOnce
-              ? config
-              : {
-                  ...config,
-                  model: config.model || 'Nano Banana Pro',
-                  aspectRatio: config.aspectRatio || '16:9',
-                },
+            {
+              ...config,
+              model: config.model || 'Nano Banana Pro',
+              aspectRatio: config.aspectRatio || '16:9',
+            },
             this.task1Ctrl,
             info.imageName,
+            !isModelConfigured,
           );
-          configuredOnce = true;
 
-          if (ok) {
+          if (submitRes.driftedOut) {
+            continue;
+          }
+
+          isModelConfigured = true;
+
+          if (submitRes.ok) {
+            submittedIds.add(editId);
             this.task1State.processed += 1;
             this.addLog(
               'task1',
               'success',
-              `Đã gửi Prompt cho "${info.imageName}" (${this.task1State.processed} ảnh).`,
+              `✅ Đã gửi Prompt cho "${info.imageName}" (${this.task1State.processed} ảnh) ➔ Google Flow tự đẩy lên đầu trái!`,
             );
           } else {
+            checkedTailKeys.add(slotKey);
+            skippedAtTailCount += 1;
             this.task1State.failed += 1;
             this.addLog(
               'task1',
               'error',
-              `Không gửi được Prompt cho "${info.imageName}" sau 4 lần thử lại.`,
+              `❌ Không gửi được Prompt cho "${info.imageName}" sau 4 lần thử lại.`,
             );
           }
 
           this.gateway.emitTask1({ ...this.task1State });
           await this.interruptibleSleep(
             this.task1Ctrl,
-            config.delayMs ?? 3000,
+            Math.max(1500, config.delayMs ?? 1500),
           );
-        }
-
-        const nextStep = await this.advanceToNextFilmstripImage(
-          page,
-          visitedEditIds,
-          visitedThumbSrcs,
-          lastClickedThumbSrc,
-          this.task1Ctrl,
-        );
-        if (!nextStep.moved) {
-          break;
-        }
-        if (nextStep.clickedSrc) {
-          lastClickedThumbSrc = nextStep.clickedSrc;
-          visitedThumbSrcs.add(nextStep.clickedSrc);
         }
       }
 
-      await this.clickDoneToExitEditor(page);
-
+      // Giữ nguyên màn hình /edit/... hiện tại sau khi đi hết dải Filmstrip (KHÔNG bấm Xong)
       this.task1State.status = 'completed';
       this.task1State.completedAt = Date.now();
       this.task1State.step = `Hoàn thành Công việc 1! Đã gửi Prompt cho ${this.task1State.processed} ảnh (bỏ qua ${this.task1State.skipped}, lỗi ${this.task1State.failed}).`;
@@ -2269,6 +3601,18 @@ export class GoogleFlowService {
       // Bỏ qua lỗi đọc thư mục tạm thời
     }
     return map;
+  }
+
+  private hasActiveTempDownloads(dir: string): boolean {
+    try {
+      if (!dir || !fs.existsSync(dir)) return false;
+      const entries = fs.readdirSync(dir, { withFileTypes: true });
+      return entries.some(
+        (e) => e.isFile() && /\.(crdownload|part|tmp)$/i.test(e.name),
+      );
+    } catch {
+      return false;
+    }
   }
 
   private detectNewCompletedImageInDir(
@@ -3179,6 +4523,19 @@ export class GoogleFlowService {
       5,
       Math.max(1, Math.round(config.refreshOnUpscaleErrorCount ?? 2)),
     );
+    const waitCompleteTimeoutSec = Math.min(
+      300,
+      Math.max(20, Math.round(config.waitCompleteTimeoutSec ?? 90)),
+    );
+    const waitCompleteTimeoutMs = waitCompleteTimeoutSec * 1000;
+    this.activeTask2DownloadMode =
+      config.downloadMode === 'fast_continue'
+        ? 'fast_continue'
+        : 'wait_complete';
+    this.task2State.downloadMode = this.activeTask2DownloadMode;
+    const smartBoundaryStop = config.smartBoundaryStop ?? true;
+    const TASK2_EARLY_STOP_THRESHOLD = 3;
+    let consecutiveUnedited = 0;
     let fallbackPolicy: FallbackResolutionPolicy =
       config.fallbackPolicy || 'ask';
 
@@ -3215,6 +4572,10 @@ export class GoogleFlowService {
 
     const UPSCALE_ERR_TEXT_RE =
       /Không tăng được độ phân giải|không thể tăng độ phân giải|không thể tải|đã xảy ra lỗi|sự cố|quá tải|unable to upscale|couldn't upscale|failed to upscale|cannot upscale|failed to download|too many/i;
+    const UPSCALE_IN_PROGRESS_RE =
+      /Đang tăng độ phân giải|tải xuống sẽ tự động bắt đầu|tự động bắt đầu|Upscaling your image|download will start automatically|starting download/i;
+    const UPSCALE_DONE_RE =
+      /hoàn tất|đã tải|bắt đầu tải|complete|completed|downloaded|saved/i;
 
     const emitCounters = () => {
       this.task2State.triggeredCount = triggeredEditIds.size;
@@ -3223,6 +4584,7 @@ export class GoogleFlowService {
       this.task2State.processed = saved2KIds.size;
       this.task2State.inFlightCount = inFlightMap.size;
       this.task2State.saved1KCount = saved1KIds.size;
+      this.task2State.downloadMode = this.activeTask2DownloadMode;
       this.gateway.emitTask2({ ...this.task2State });
     };
 
@@ -3935,6 +5297,7 @@ export class GoogleFlowService {
       }
 
       await this.enterEditorFromGridOrCurrent(page, 'task2', this.task2Ctrl);
+      let lastValidEditUrl = /\/edit\//i.test(page.url()) ? page.url() : '';
 
       let lastClickedThumbSrc = await this.rewindFilmstripToStart(
         page,
@@ -3948,15 +5311,41 @@ export class GoogleFlowService {
 
       while (true) {
         await this.checkPauseOrStop(this.task2Ctrl);
-        await this.ensureInsideLockedCollection(
+        const rec2 = await this.ensureInEditPageOrRecover(
           page,
           lockedCollectionUrl,
+          lastValidEditUrl,
           'task2',
           this.task2Ctrl,
         );
+        if (!rec2.inEditor) {
+          throw new Error(
+            `Không thể tự hồi phục vào màn hình /edit/... cho Công việc 2 (URL: ${page.url()}).`,
+          );
+        }
+        if (
+          rec2.restoredLastEdit &&
+          visitedEditIds.has(this.extractEditId(page.url()))
+        ) {
+          const skipBack2 = await this.advanceToNextFilmstripImage(
+            page,
+            visitedEditIds,
+            visitedThumbSrcs,
+            lastClickedThumbSrc,
+            this.task2Ctrl,
+          );
+          if (!skipBack2.moved) break;
+          if (skipBack2.clickedSrc) {
+            lastClickedThumbSrc = skipBack2.clickedSrc;
+            visitedThumbSrcs.add(skipBack2.clickedSrc);
+          }
+          continue;
+        }
         syncInFlightWithDisk();
+        await this.exitCropModeIfActive(page, this.task2Ctrl);
 
         const editUrl = page.url();
+        lastValidEditUrl = editUrl;
         const editId = this.extractEditId(editUrl);
         visitedEditIds.add(editId);
         this.task2State.total = Math.max(
@@ -3989,7 +5378,10 @@ export class GoogleFlowService {
             : findSavedFileForRes(info.imageName, '2K') ||
               findSavedFileForRes(info.imageName, '4K');
 
+        let hitBoundaryStop = false;
+
         if (preExistingFile) {
+          consecutiveUnedited = 0;
           this.task2State.skipped += 1;
           if (
             resolution !== '1K' &&
@@ -4016,17 +5408,26 @@ export class GoogleFlowService {
           !info.isAiGenerated
         ) {
           this.task2State.skipped += 1;
-          this.task2State.step = `⏭️ Bỏ qua "${info.imageName}" (ảnh gốc chưa tạo AI)`;
-          this.addLog(
-            'task2',
-            'info',
-            `⏭️ Bỏ qua "${info.imageName}" (ảnh gốc chưa tạo AI)`,
-          );
+          consecutiveUnedited += 1;
+          this.task2State.step = `⏭️ Bỏ qua "${info.imageName}" (ảnh gốc chưa tạo AI — ${consecutiveUnedited}/${TASK2_EARLY_STOP_THRESHOLD} chạm ranh giới đuôi)`;
+          this.addLog('task2', 'info', this.task2State.step);
           emitCounters();
-        } else {
+          if (
+            smartBoundaryStop &&
+            consecutiveUnedited >= TASK2_EARLY_STOP_THRESHOLD
+          ) {
+            this.addLog(
+              'task2',
+              'success',
+              `🎯 Đã đi hết vùng ảnh AI và chạm vùng ảnh gốc chưa sửa (${TASK2_EARLY_STOP_THRESHOLD} ảnh gốc liên tiếp) ➔ Dừng sớm tối ưu Công việc 2!`,
+            );
+            hitBoundaryStop = true;
+          }
+        } else if (this.activeTask2DownloadMode === 'fast_continue') {
+          // CHẾ ĐỘ 1: Tải nối tiếp nhanh (vào hàng đợi ngầm -> chuyển ảnh ngay)
           await waitForConcurrencySlot(page);
 
-          this.task2State.step = `⚡ Đang nâng ${resolution} cho "${info.imageName}" (${inFlightMap.size}/${maxConcurrent} đang chạy)...`;
+          this.task2State.step = `⚡ [Chế độ nhanh] Đang kích hoạt nâng ${resolution} cho "${info.imageName}" (${inFlightMap.size}/${maxConcurrent} đang chạy)...`;
           emitCounters();
 
           const outcome = await this.triggerEditorDownloadWithRetry(
@@ -4039,6 +5440,7 @@ export class GoogleFlowService {
             config.onlyAiGenerated,
             () => drainInFlightBeforeReload(20000),
             2,
+            { keepSnackbarOpen: false, phase2WindowMs: 1800 },
           );
 
           if (outcome.reloaded) {
@@ -4047,14 +5449,32 @@ export class GoogleFlowService {
 
           if (outcome.status === 'skipped_no_2k') {
             this.task2State.skipped += 1;
-            this.task2State.step = `⏭️ Bỏ qua "${info.imageName}" (ảnh chưa có bản AI hỗ trợ ${resolution})`;
-            this.addLog(
-              'task2',
-              'info',
-              `⏭️ Bỏ qua (ảnh chưa có bản AI hỗ trợ ${resolution}): ${info.imageName}`,
-            );
+            if (config.onlyAiGenerated) {
+              consecutiveUnedited += 1;
+              this.task2State.step = `⏭️ Bỏ qua "${info.imageName}" (ảnh gốc chưa có bản AI ${resolution} — ${consecutiveUnedited}/${TASK2_EARLY_STOP_THRESHOLD} chạm ranh giới đuôi)`;
+              this.addLog('task2', 'info', this.task2State.step);
+              if (
+                smartBoundaryStop &&
+                consecutiveUnedited >= TASK2_EARLY_STOP_THRESHOLD
+              ) {
+                this.addLog(
+                  'task2',
+                  'success',
+                  `🎯 Đã đi hết vùng ảnh AI và chạm vùng ảnh gốc chưa sửa (${TASK2_EARLY_STOP_THRESHOLD} ảnh gốc liên tiếp) ➔ Dừng sớm tối ưu Công việc 2!`,
+                );
+                hitBoundaryStop = true;
+              }
+            } else {
+              this.task2State.step = `⏭️ Bỏ qua "${info.imageName}" (ảnh chưa có bản AI hỗ trợ ${resolution})`;
+              this.addLog(
+                'task2',
+                'info',
+                `⏭️ Bỏ qua (ảnh chưa có bản AI hỗ trợ ${resolution}): ${info.imageName}`,
+              );
+            }
             emitCounters();
           } else if (outcome.status === 'triggered') {
+            consecutiveUnedited = 0;
             attemptedMap.set(editId, {
               editId,
               imageName: info.imageName,
@@ -4063,8 +5483,11 @@ export class GoogleFlowService {
             });
             triggeredEditIds.add(editId);
 
-            const savedNowFile = findSavedFileForRes(info.imageName, resolution);
-            if (outcome.alreadySaved || savedNowFile) {
+            const hasTemp = this.hasActiveTempDownloads(watchDir);
+            const savedNowFile = !hasTemp
+              ? findSavedFileForRes(info.imageName, resolution)
+              : null;
+            if ((outcome.alreadySaved && !hasTemp) || savedNowFile) {
               saved2KIds.add(editId);
               inFlightMap.delete(editId);
               retryQueue.delete(editId);
@@ -4081,11 +5504,11 @@ export class GoogleFlowService {
                   this.flowFallbackStore.getAll(),
                 );
               }
-              this.task2State.step = `✅ Đã tải xong ngay ${resolution}: ${info.imageName}`;
+              this.task2State.step = `✅ [Chế độ nhanh] Đã tải xong ngay ${resolution}: ${info.imageName}`;
               this.addLog(
                 'task2',
                 'success',
-                `✅ Đã lưu xong file ${resolution} về máy: ${info.imageName}`,
+                `✅ [Chế độ nhanh] Đã lưu xong file ${resolution} về máy: ${info.imageName}`,
               );
             } else {
               inFlightMap.set(editId, {
@@ -4095,11 +5518,11 @@ export class GoogleFlowService {
                 targetRes: resolution,
                 startedAt: Date.now(),
               });
-              this.task2State.step = `⚡ Đã vào hàng đợi nâng ${resolution} (${inFlightMap.size}/${maxConcurrent}): ${info.imageName}`;
+              this.task2State.step = `⚡ [Chế độ nhanh] Đã kích hoạt nâng ${resolution} (${inFlightMap.size}/${maxConcurrent}): ${info.imageName}`;
               this.addLog(
                 'task2',
                 'success',
-                `⚡ Đã vào hàng đợi nâng ${resolution} (${inFlightMap.size}/${maxConcurrent}): ${info.imageName} ➔ Chuyển sang hình tiếp theo!`,
+                `⚡ [Chế độ nhanh] Đã kích hoạt nâng ${resolution} cho "${info.imageName}" (${inFlightMap.size}/${maxConcurrent}) ➔ Chuyển hình tiếp theo!`,
               );
             }
 
@@ -4107,6 +5530,7 @@ export class GoogleFlowService {
             emitCounters();
             await this.interruptibleSleep(this.task2Ctrl, delayMs);
           } else {
+            consecutiveUnedited = 0;
             const fbRes = await handleHard2KFailure(
               page,
               cdp,
@@ -4125,6 +5549,298 @@ export class GoogleFlowService {
               await this.interruptibleSleep(this.task2Ctrl, delayMs);
             }
           }
+        } else {
+          // CHẾ ĐỘ 2 (MẶC ĐỊNH): Đợi hoàn tất từng hình (UI + File trên đĩa 100%) rồi mới qua hình tiếp theo
+          if (inFlightMap.size >= maxConcurrent) {
+            await waitForConcurrencySlot(page);
+          }
+
+          const maxWaitRetries = 2;
+          for (
+            let waitAttempt = 0;
+            waitAttempt <= maxWaitRetries;
+            waitAttempt++
+          ) {
+            await this.checkPauseOrStop(this.task2Ctrl);
+
+            const beforeSnap = this.snapshotDirectory(watchDir);
+            const pwCountBefore = pwCompletedFiles.size;
+
+            this.task2State.step = `⏳ [Chờ hoàn tất] Đang bấm nâng ${resolution} cho "${info.imageName}"...`;
+            emitCounters();
+
+            const outcome = await this.triggerEditorDownloadWithRetry(
+              page,
+              cdp,
+              info.imageName,
+              resolution,
+              watchDir,
+              refreshCount,
+              config.onlyAiGenerated,
+              () => drainInFlightBeforeReload(20000),
+              2,
+              { keepSnackbarOpen: true, phase2WindowMs: 0 },
+            );
+
+            if (outcome.reloaded) {
+              lastClickedThumbSrc = '';
+            }
+
+            if (outcome.status === 'skipped_no_2k') {
+              this.task2State.skipped += 1;
+              if (config.onlyAiGenerated) {
+                consecutiveUnedited += 1;
+                this.task2State.step = `⏭️ Bỏ qua "${info.imageName}" (ảnh gốc chưa có bản AI ${resolution} — ${consecutiveUnedited}/${TASK2_EARLY_STOP_THRESHOLD} chạm ranh giới đuôi)`;
+                this.addLog('task2', 'info', this.task2State.step);
+                if (
+                  smartBoundaryStop &&
+                  consecutiveUnedited >= TASK2_EARLY_STOP_THRESHOLD
+                ) {
+                  this.addLog(
+                    'task2',
+                    'success',
+                    `🎯 Đã đi hết vùng ảnh AI và chạm vùng ảnh gốc chưa sửa (${TASK2_EARLY_STOP_THRESHOLD} ảnh gốc liên tiếp) ➔ Dừng sớm tối ưu Công việc 2!`,
+                  );
+                  hitBoundaryStop = true;
+                }
+              } else {
+                this.task2State.step = `⏭️ Bỏ qua "${info.imageName}" (ảnh chưa có bản AI hỗ trợ ${resolution})`;
+                this.addLog(
+                  'task2',
+                  'info',
+                  `⏭️ Bỏ qua (ảnh chưa có bản AI hỗ trợ ${resolution}): ${info.imageName}`,
+                );
+              }
+              emitCounters();
+              break;
+            }
+
+            consecutiveUnedited = 0;
+            if (outcome.status === 'failed') {
+              const fbRes = await handleHard2KFailure(
+                page,
+                cdp,
+                editId,
+                info.imageName,
+                outcome.reason,
+                2,
+                false,
+              );
+              lastClickedThumbSrc = '';
+              if (
+                fbRes === 'upgraded_2k' ||
+                fbRes === 'fallback_4k' ||
+                fbRes === 'saved_1k'
+              ) {
+                await this.interruptibleSleep(
+                  this.task2Ctrl,
+                  Math.max(1000, delayMs),
+                );
+              }
+              break;
+            }
+
+            attemptedMap.set(editId, {
+              editId,
+              imageName: info.imageName,
+              editUrl: page.url(),
+              targetRes: resolution,
+            });
+            triggeredEditIds.add(editId);
+
+            this.task2State.step = `⏳ [Chờ hoàn tất] Đang đợi nâng phân giải & tải xong "${info.imageName}"...`;
+            this.addLog(
+              'task2',
+              'info',
+              `⏳ [Chờ hoàn tất] Đang đợi nâng phân giải & tải xong "${info.imageName}"...`,
+            );
+            emitCounters();
+
+            let completedFile: string | null = null;
+            let lateError = '';
+            let switchedToFast = false;
+            let diskStableSince = 0;
+
+            const waitDeadline = Date.now() + waitCompleteTimeoutMs;
+            while (Date.now() < waitDeadline) {
+              await this.checkPauseOrStop(this.task2Ctrl);
+              syncInFlightWithDisk();
+
+              // Hỗ trợ chuyển nóng ngay lập tức sang Chế độ 1 trong lúc đang đợi
+              if (this.getLiveTask2DownloadMode() === 'fast_continue') {
+                const alreadyDone = !this.hasActiveTempDownloads(watchDir)
+                  ? findSavedFileForRes(info.imageName, resolution)
+                  : null;
+                if (alreadyDone) {
+                  completedFile = alreadyDone;
+                } else {
+                  await this.dismissFlowSnackbarViaJs(page, this.task2Ctrl);
+                  inFlightMap.set(editId, {
+                    editId,
+                    imageName: info.imageName,
+                    editUrl: page.url(),
+                    targetRes: resolution,
+                    startedAt: Date.now(),
+                  });
+                  this.task2State.step = `⚡ [Chế độ nhanh] Đưa "${info.imageName}" sang hàng đợi ngầm (${inFlightMap.size}/${maxConcurrent}) ➔ Chuyển hình tiếp theo!`;
+                  this.addLog(
+                    'task2',
+                    'success',
+                    `⚡ [Chuyển nóng -> Chế độ nhanh] Đưa "${info.imageName}" sang hàng đợi ngầm (${inFlightMap.size}/${maxConcurrent}) ➔ Chuyển hình tiếp theo!`,
+                  );
+                  emitCounters();
+                  switchedToFast = true;
+                }
+                break;
+              }
+
+              const snack = await this.readFlowSnackbarState(page);
+              if (
+                (snack.text && UPSCALE_ERR_TEXT_RE.test(snack.text)) ||
+                (snack.hasErrorIcon &&
+                  !UPSCALE_IN_PROGRESS_RE.test(snack.text))
+              ) {
+                lateError = snack.text || 'Không tăng được độ phân giải!';
+                break;
+              }
+
+              const hasTemp = this.hasActiveTempDownloads(watchDir);
+              let diskFile = !hasTemp
+                ? findSavedFileForRes(info.imageName, resolution)
+                : null;
+              if (!diskFile && !hasTemp) {
+                const newDirFile = this.detectNewCompletedImageInDir(
+                  watchDir,
+                  beforeSnap,
+                );
+                if (newDirFile) {
+                  const belongsToInFlight = Array.from(
+                    inFlightMap.values(),
+                  ).some((x) =>
+                    this.doesFilenameMatchImage(
+                      newDirFile,
+                      x.imageName,
+                      x.targetRes,
+                    ),
+                  );
+                  if (!belongsToInFlight) {
+                    diskFile = newDirFile;
+                  }
+                }
+              }
+
+              if (diskFile && !hasTemp) {
+                if (!diskStableSince) diskStableSince = Date.now();
+              } else {
+                diskStableSince = 0;
+              }
+
+              const uiFinished =
+                UPSCALE_DONE_RE.test(snack.text) ||
+                pwCompletedFiles.size > pwCountBefore ||
+                (!snack.hasSpinner &&
+                  !UPSCALE_IN_PROGRESS_RE.test(snack.text));
+
+              if (
+                diskFile &&
+                !hasTemp &&
+                (uiFinished || Date.now() - diskStableSince >= 2000)
+              ) {
+                completedFile = diskFile;
+                break;
+              }
+
+              await this.interruptibleSleep(this.task2Ctrl, 500);
+            }
+
+            if (switchedToFast) {
+              await this.interruptibleSleep(this.task2Ctrl, delayMs);
+              break;
+            }
+
+            if (completedFile) {
+              await this.dismissFlowSnackbarViaJs(page, this.task2Ctrl);
+              saved2KIds.add(editId);
+              inFlightMap.delete(editId);
+              retryQueue.delete(editId);
+              if (
+                resolution !== '1K' &&
+                this.flowFallbackStore.markResolvedToHigherRes(
+                  page.url(),
+                  info.imageName,
+                  '2K',
+                  completedFile,
+                )
+              ) {
+                this.gateway.emitFallbackRecords(
+                  this.flowFallbackStore.getAll(),
+                );
+              }
+              this.task2State.step = `✅ [Hoàn tất 100%] Đã nâng ${resolution} & tải xong về máy: "${info.imageName}"`;
+              this.addLog(
+                'task2',
+                'success',
+                `✅ [Hoàn tất 100%] Đã nâng ${resolution} & tải xong về máy: "${info.imageName}" (${completedFile})`,
+              );
+              syncInFlightWithDisk();
+              emitCounters();
+              await this.interruptibleSleep(
+                this.task2Ctrl,
+                Math.max(1000, delayMs),
+              );
+              break;
+            }
+
+            if (lateError && waitAttempt < maxWaitRetries) {
+              const retryIdx = waitAttempt + 1;
+              this.addLog(
+                'task2',
+                'warn',
+                `⚠️ Google Flow báo "${lateError}" khi đợi "${info.imageName}" — Đang Refresh ${refreshCount} lần (đợt ${retryIdx}/${maxWaitRetries})...`,
+              );
+              this.task2State.step = `🔄 Lỗi "${lateError}" tại "${info.imageName}" — Đang Refresh ${refreshCount} lần...`;
+              emitCounters();
+              await drainInFlightBeforeReload(15000);
+              for (let r = 1; r <= refreshCount; r++) {
+                await this.checkPauseOrStop(this.task2Ctrl);
+                await page
+                  .reload({ waitUntil: 'domcontentloaded', timeout: 30000 })
+                  .catch(() => undefined);
+                lastClickedThumbSrc = '';
+                await this.interruptibleSleep(this.task2Ctrl, 2000);
+              }
+              await this.waitForEditorHeaderReady(page, this.task2Ctrl, 10000);
+              await this.interruptibleSleep(this.task2Ctrl, 2000);
+              continue;
+            }
+
+            const fbRes = await handleHard2KFailure(
+              page,
+              cdp,
+              editId,
+              info.imageName,
+              lateError ||
+                `Quá ${waitCompleteTimeoutSec}s chưa thấy tải xong file ${resolution} về máy`,
+              2,
+              false,
+            );
+            lastClickedThumbSrc = '';
+            if (
+              fbRes === 'upgraded_2k' ||
+              fbRes === 'fallback_4k' ||
+              fbRes === 'saved_1k'
+            ) {
+              await this.interruptibleSleep(
+                this.task2Ctrl,
+                Math.max(1000, delayMs),
+              );
+            }
+            break;
+          }
+        }
+
+        if (hitBoundaryStop) {
+          break;
         }
 
         const nextStep = await this.advanceToNextFilmstripImage(
@@ -4389,11 +6105,14 @@ export class GoogleFlowService {
     onlyAiGenerated: boolean,
     onBeforeReload: () => Promise<void>,
     maxRefreshRounds = 2,
+    options?: { keepSnackbarOpen?: boolean; phase2WindowMs?: number },
   ): Promise<
     | { status: 'triggered'; reloaded: boolean; alreadySaved: boolean }
     | { status: 'skipped_no_2k'; reloaded: boolean }
     | { status: 'failed'; reloaded: boolean; reason: string }
   > {
+    const keepSnackbarOpen = Boolean(options?.keepSnackbarOpen);
+    const phase2WindowMs = options?.phase2WindowMs ?? 1800;
     const UPSCALE_START_RE =
       /Đang tăng độ phân giải|tải xuống sẽ tự động bắt đầu|tự động bắt đầu|Upscaling your image|download will start automatically|starting download/i;
     const UPSCALE_ERROR_RE =
@@ -4532,15 +6251,16 @@ export class GoogleFlowService {
               thisImageDownloadStarted ||
               this.hasDownloaded2KFile(watchDir, imageName, resolution)
             ) {
-              await this.dismissFlowSnackbarViaJs(page, this.task2Ctrl);
+              const alreadySaved =
+                this.hasDownloaded2KFile(watchDir, imageName, resolution) &&
+                !this.hasActiveTempDownloads(watchDir);
+              if (!keepSnackbarOpen || alreadySaved) {
+                await this.dismissFlowSnackbarViaJs(page, this.task2Ctrl);
+              }
               return {
                 status: 'triggered',
                 reloaded,
-                alreadySaved: this.hasDownloaded2KFile(
-                  watchDir,
-                  imageName,
-                  resolution,
-                ),
+                alreadySaved,
               };
             }
 
@@ -4562,9 +6282,18 @@ export class GoogleFlowService {
             await this.interruptibleSleep(this.task2Ctrl, 200);
           }
 
-          // Pha 2 (cửa sổ 3000ms): GIỮ snackbar để bắt dính lỗi "Không tăng được độ phân giải!"
+          // Nếu Chế độ 2 giữ snackbar: trả về ngay khi thấy "Đang tăng độ phân giải..." để vòng chờ bên ngoài tự theo dõi 100%
+          if (sawUpscaleStart && !sawError && keepSnackbarOpen) {
+            return {
+              status: 'triggered',
+              reloaded,
+              alreadySaved: false,
+            };
+          }
+
+          // Pha 2 (Chế độ 1): GIỮ snackbar thêm phase2WindowMs (1500-2000ms) để bắt dính lỗi nhanh rồi mới đóng
           if (sawUpscaleStart && !sawError) {
-            const phase2Deadline = Date.now() + 3000;
+            const phase2Deadline = Date.now() + phase2WindowMs;
             while (Date.now() < phase2Deadline) {
               await this.checkPauseOrStop(this.task2Ctrl);
 
@@ -4586,11 +6315,9 @@ export class GoogleFlowService {
                 return {
                   status: 'triggered',
                   reloaded,
-                  alreadySaved: this.hasDownloaded2KFile(
-                    watchDir,
-                    imageName,
-                    resolution,
-                  ),
+                  alreadySaved:
+                    this.hasDownloaded2KFile(watchDir, imageName, resolution) &&
+                    !this.hasActiveTempDownloads(watchDir),
                 };
               }
 
@@ -4602,11 +6329,9 @@ export class GoogleFlowService {
               return {
                 status: 'triggered',
                 reloaded,
-                alreadySaved: this.hasDownloaded2KFile(
-                  watchDir,
-                  imageName,
-                  resolution,
-                ),
+                alreadySaved:
+                  this.hasDownloaded2KFile(watchDir, imageName, resolution) &&
+                  !this.hasActiveTempDownloads(watchDir),
               };
             }
           }

@@ -2,12 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import JSZip from 'jszip';
 import {
   ArrowRight,
+  ChevronDown,
+  ChevronUp,
   Download,
   FileImage,
   FolderUp,
   Loader2,
   Play,
-  Sliders,
+  Settings2,
   Terminal,
   Trash2,
 } from 'lucide-react';
@@ -53,7 +55,8 @@ async function convertViaCanvas(file: File, quality: number): Promise<Blob> {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const image = new Image();
       image.onload = () => resolve(image);
-      image.onerror = () => reject(new Error('Trình duyệt không giải mã được ảnh'));
+      image.onerror = () =>
+        reject(new Error('Trình duyệt không giải mã được ảnh'));
       image.src = objectUrl;
     });
 
@@ -71,13 +74,16 @@ async function convertViaCanvas(file: File, quality: number): Promise<Blob> {
       throw new Error('Không khởi tạo được Canvas 2D');
     }
 
-    // Tô nền trắng #FFFFFF để xử lý vùng trong suốt của PNG/WebP/AVIF/SVG
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, width, height);
     ctx.drawImage(img, 0, 0, width, height);
 
     const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, 'image/jpeg', Math.min(1, Math.max(0.1, quality / 100))),
+      canvas.toBlob(
+        resolve,
+        'image/jpeg',
+        Math.min(1, Math.max(0.1, quality / 100)),
+      ),
     );
     if (!blob) {
       throw new Error('Không xuất được JPEG từ Canvas');
@@ -105,6 +111,7 @@ export const ImageToJpgConverter: React.FC<ImageToJpgConverterProps> = ({
   const [quality, setQuality] = useState(90);
   const [keepExistingJpg, setKeepExistingJpg] = useState(true);
   const [keepNonImageFiles, setKeepNonImageFiles] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
 
   const [isProcessing, setIsProcessing] = useState(false);
   const [progressPct, setProgressPct] = useState(0);
@@ -160,7 +167,10 @@ export const ImageToJpgConverter: React.FC<ImageToJpgConverterProps> = ({
   };
 
   useEffect(() => {
-    if (!incomingBatch || incomingBatch.batchId === lastIncomingBatchIdRef.current) {
+    if (
+      !incomingBatch ||
+      incomingBatch.batchId === lastIncomingBatchIdRef.current
+    ) {
       return;
     }
     lastIncomingBatchIdRef.current = incomingBatch.batchId;
@@ -344,7 +354,10 @@ export const ImageToJpgConverter: React.FC<ImageToJpgConverterProps> = ({
       }));
 
     if (jpgFiles.length === 0) {
-      onNotify('warning', 'Không có ảnh .jpg nào để chuyển sang Tool Đổi Tên.');
+      onNotify(
+        'warning',
+        'Không có ảnh .jpg nào để chuyển sang Tool Đổi Tên.',
+      );
       return;
     }
 
@@ -360,14 +373,14 @@ export const ImageToJpgConverter: React.FC<ImageToJpgConverterProps> = ({
   return (
     <div className="space-y-6">
       {/* Dropzone & Folder Input */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 shadow-xl">
+      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="flex items-center gap-2 text-base font-bold text-slate-100">
-              <FileImage className="h-5 w-5 text-emerald-400" />
+            <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
+              <FileImage className="h-5 w-5 text-blue-600" />
               Chuyển đổi mọi định dạng ảnh sang .JPG chuẩn
             </h2>
-            <p className="mt-0.5 text-xs text-slate-400">
+            <p className="mt-0.5 text-xs text-slate-500">
               Hỗ trợ .avif, .webp, .png, .jpeg, .jfif, .bmp, .gif, .svg, .ico, .tif/.tiff, .heic/.heif — tự xử lý nền trắng &amp; fallback Sharp Backend khi cần.
             </p>
           </div>
@@ -382,7 +395,7 @@ export const ImageToJpgConverter: React.FC<ImageToJpgConverterProps> = ({
                 setLogs([]);
                 setProgressPct(0);
               }}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-700 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
             >
               <Trash2 className="h-3.5 w-3.5" />
               Xóa danh sách
@@ -398,10 +411,10 @@ export const ImageToJpgConverter: React.FC<ImageToJpgConverterProps> = ({
           onDragLeave={() => setIsDragging(false)}
           onDrop={handleDrop}
           onClick={() => !isProcessing && fileInputRef.current?.click()}
-          className={`flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed p-8 text-center transition ${
+          className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed p-8 text-center transition ${
             isDragging
-              ? 'border-emerald-400 bg-emerald-500/10'
-              : 'border-slate-700 bg-slate-950/60 hover:border-sky-500/60 hover:bg-slate-950'
+              ? 'border-blue-500 bg-blue-50'
+              : 'border-slate-300 bg-slate-50 hover:border-blue-400 hover:bg-blue-50/40'
           }`}
         >
           <input
@@ -416,39 +429,42 @@ export const ImageToJpgConverter: React.FC<ImageToJpgConverterProps> = ({
             >)}
           />
           {isScanning ? (
-            <Loader2 className="mb-2 h-9 w-9 animate-spin text-sky-400" />
+            <Loader2 className="mb-2 h-9 w-9 animate-spin text-blue-600" />
           ) : (
-            <FolderUp className="mb-2 h-9 w-9 text-sky-400" />
+            <FolderUp className="mb-2 h-9 w-9 text-blue-600" />
           )}
-          <p className="text-sm font-semibold text-slate-200">
+          <p className="text-sm font-semibold text-slate-900">
             Kéo thả thư mục cha vào đây hoặc bấm để chọn thư mục
           </p>
-          <p className="mt-1 text-xs text-slate-400">
-            Tự động quét đệ quy mọi cấp thư mục con (vượt giới hạn 100 tệp/lần đọc) và bỏ qua file ẩn
+          <p className="mt-1 text-xs text-slate-500">
+            Quét đệ quy mọi cấp thư mục con và bỏ qua file ẩn
           </p>
         </div>
 
         {/* Thống kê định dạng phát hiện */}
         {sourceFiles.length > 0 && (
-          <div className="mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 text-xs">
-            <span className="font-semibold text-slate-300">
-              Thư mục <code className="text-sky-300">{rootFolderName}</code> (
-              {sourceFiles.length} tệp):
+          <div className="mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
+            <span className="font-semibold text-slate-700">
+              Thư mục{' '}
+              <code className="rounded bg-white px-1.5 py-0.5 text-blue-700 border border-slate-200">
+                {rootFolderName}
+              </code>{' '}
+              ({sourceFiles.length} tệp):
             </span>
             {extStats.entries.map(([ext, count]) => (
               <span
                 key={ext}
-                className={`rounded-lg px-2.5 py-1 font-medium ${
+                className={`rounded-lg border px-2.5 py-1 font-medium ${
                   ext === '.jpg'
-                    ? 'bg-slate-800 text-slate-300'
-                    : 'bg-emerald-500/15 text-emerald-300'
+                    ? 'border-slate-200 bg-white text-slate-700'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-700'
                 }`}
               >
                 {count} {ext}
               </span>
             ))}
             {extStats.otherCount > 0 && (
-              <span className="rounded-lg bg-slate-800 px-2.5 py-1 text-slate-400">
+              <span className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-slate-500">
                 {extStats.otherCount} tệp khác
               </span>
             )}
@@ -456,99 +472,113 @@ export const ImageToJpgConverter: React.FC<ImageToJpgConverterProps> = ({
         )}
       </section>
 
-      {/* Tùy chỉnh & Nút thực thi */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 shadow-xl">
-        <div className="mb-4 flex items-center gap-2 text-sm font-semibold text-slate-100">
-          <Sliders className="h-4 w-4 text-sky-400" />
-          Tùy chỉnh chuyển đổi
+      {/* Nút thực thi & Tùy chọn nâng cao */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <button
+            type="button"
+            onClick={() => setShowAdvanced((prev) => !prev)}
+            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
+          >
+            <Settings2 className="h-3.5 w-3.5 text-slate-500" />
+            <span>⚙️ Tùy chọn nâng cao</span>
+            <span className="text-slate-400">(JPEG {quality}%)</span>
+            {showAdvanced ? (
+              <ChevronUp className="h-3.5 w-3.5 text-slate-400" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            disabled={sourceFiles.length === 0 || isProcessing}
+            onClick={handleProcessAll}
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {isProcessing ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Đang xử lý ({processedCount}/{totalToProcess})
+              </>
+            ) : (
+              <>
+                <Play className="h-4 w-4 fill-current" />
+                Bắt đầu chuyển sang .JPG
+              </>
+            )}
+          </button>
         </div>
 
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-center">
-          <div className="space-y-2 lg:col-span-5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-slate-300">Chất lượng JPEG</span>
-              <span className="rounded bg-sky-500/15 px-2 py-0.5 font-semibold text-sky-300">
-                {quality}%
-              </span>
-            </div>
-            <input
-              type="range"
-              min={10}
-              max={100}
-              step={1}
-              disabled={isProcessing}
-              value={quality}
-              onChange={(e) => setQuality(Number(e.target.value))}
-              className="w-full accent-sky-500"
-            />
-            <div className="flex justify-between text-[11px] text-slate-500">
-              <span>10% (Nhẹ nhất)</span>
-              <span>90% (Khuyên dùng)</span>
-              <span>100% (Tối đa)</span>
-            </div>
-          </div>
-
-          <div className="space-y-2.5 text-sm lg:col-span-4">
-            <label className="flex cursor-pointer items-center gap-2.5 select-none text-slate-200">
+        {showAdvanced && (
+          <div className="mt-4 grid grid-cols-1 gap-5 rounded-xl border border-slate-200 bg-slate-50 p-4 lg:grid-cols-12 lg:items-center">
+            <div className="space-y-2 lg:col-span-6">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-slate-700">
+                  Chất lượng JPEG
+                </span>
+                <span className="rounded bg-blue-50 px-2 py-0.5 font-semibold text-blue-700 border border-blue-200">
+                  {quality}%
+                </span>
+              </div>
               <input
-                type="checkbox"
+                type="range"
+                min={10}
+                max={100}
+                step={1}
                 disabled={isProcessing}
-                checked={keepExistingJpg}
-                onChange={(e) => setKeepExistingJpg(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-600 bg-slate-950 text-emerald-500"
+                value={quality}
+                onChange={(e) => setQuality(Number(e.target.value))}
+                className="w-full accent-blue-600"
               />
-              Giữ lại các ảnh đã có sẵn đuôi .jpg trong thư mục xuất ra
-            </label>
+              <div className="flex justify-between text-[11px] text-slate-500">
+                <span>10% (Nhẹ nhất)</span>
+                <span>90% (Khuyên dùng)</span>
+                <span>100% (Tối đa)</span>
+              </div>
+            </div>
 
-            <label className="flex cursor-pointer items-center gap-2.5 select-none text-slate-200">
-              <input
-                type="checkbox"
-                disabled={isProcessing}
-                checked={keepNonImageFiles}
-                onChange={(e) => setKeepNonImageFiles(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-600 bg-slate-950 text-sky-500"
-              />
-              Giữ lại các tệp không phải hình ảnh khác
-            </label>
-          </div>
+            <div className="space-y-2.5 text-xs text-slate-700 lg:col-span-6">
+              <label className="flex cursor-pointer items-center gap-2.5 select-none">
+                <input
+                  type="checkbox"
+                  disabled={isProcessing}
+                  checked={keepExistingJpg}
+                  onChange={(e) => setKeepExistingJpg(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                />
+                Giữ lại các ảnh đã có sẵn đuôi .jpg trong thư mục xuất ra
+              </label>
 
-          <div className="flex justify-end lg:col-span-3">
-            <button
-              type="button"
-              disabled={sourceFiles.length === 0 || isProcessing}
-              onClick={handleProcessAll}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-5 py-3 text-sm font-semibold text-white shadow-lg shadow-emerald-500/20 transition hover:from-emerald-400 hover:to-teal-500 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {isProcessing ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Đang xử lý ({processedCount}/{totalToProcess})
-                </>
-              ) : (
-                <>
-                  <Play className="h-4 w-4 fill-current" />
-                  Bắt đầu chuyển sang .JPG
-                </>
-              )}
-            </button>
+              <label className="flex cursor-pointer items-center gap-2.5 select-none">
+                <input
+                  type="checkbox"
+                  disabled={isProcessing}
+                  checked={keepNonImageFiles}
+                  onChange={(e) => setKeepNonImageFiles(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                />
+                Giữ lại các tệp không phải hình ảnh khác
+              </label>
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Thanh tiến trình & Action sau khi xong */}
         {(isProcessing || totalToProcess > 0) && (
-          <div className="mt-5 space-y-4 border-t border-slate-800 pt-4">
+          <div className="mt-5 space-y-4 border-t border-slate-100 pt-4">
             <div>
-              <div className="mb-1.5 flex justify-between text-xs text-slate-400">
+              <div className="mb-1.5 flex justify-between text-xs text-slate-500">
                 <span>
                   Tiến trình xử lý ({processedCount}/{totalToProcess})
                 </span>
-                <span className="font-semibold text-slate-200">
+                <span className="font-semibold text-slate-900">
                   {progressPct}%
                 </span>
               </div>
-              <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
+              <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
                 <div
-                  className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-sky-500 transition-all duration-200"
+                  className="h-full rounded-full bg-blue-600 transition-all duration-200"
                   style={{ width: `${progressPct}%` }}
                 />
               </div>
@@ -560,12 +590,12 @@ export const ImageToJpgConverter: React.FC<ImageToJpgConverterProps> = ({
                   type="button"
                   disabled={isZipping}
                   onClick={handleDownloadZip}
-                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-emerald-600/20 transition hover:bg-emerald-500 disabled:opacity-50"
+                  className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:opacity-50"
                 >
                   {isZipping ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
                   ) : (
-                    <Download className="h-4 w-4" />
+                    <Download className="h-4 w-4 text-blue-600" />
                   )}
                   Tải về file .ZIP ({rootFolderName}_JPG.zip)
                 </button>
@@ -573,9 +603,9 @@ export const ImageToJpgConverter: React.FC<ImageToJpgConverterProps> = ({
                 <button
                   type="button"
                   onClick={handleSendToRenamer}
-                  className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-violet-500 to-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-violet-500/25 transition hover:from-violet-400 hover:to-indigo-500"
+                  className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700"
                 >
-                  Chuyển thẳng sang Tool Đổi Tên (_ai.jpg) ({jpgOutputCount} ảnh)
+                  Chuyển thẳng sang Đổi Tên (_ai.jpg) ({jpgOutputCount} ảnh)
                   <ArrowRight className="h-4 w-4" />
                 </button>
               </div>
@@ -584,39 +614,48 @@ export const ImageToJpgConverter: React.FC<ImageToJpgConverterProps> = ({
         )}
       </section>
 
-      {/* Console Log nền tối */}
-      <section className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/80 shadow-xl">
-        <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
-          <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-            <Terminal className="h-4 w-4 text-emerald-400" />
-            Console Log Chuyển Đổi
+      {/* Console Log nền sáng */}
+      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+        <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+            <Terminal className="h-4 w-4 text-blue-600" />
+            Nhật ký chuyển đổi
           </div>
-          <span className="text-xs text-slate-400">{logs.length} mục</span>
+          <span className="text-xs text-slate-500">{logs.length} mục</span>
         </div>
 
         <div
           ref={logBoxRef}
-          className="h-64 overflow-y-auto bg-slate-950 p-4 font-mono text-xs leading-relaxed"
+          className="h-56 overflow-y-auto bg-slate-50 p-4 font-mono text-xs leading-relaxed text-slate-700"
         >
           {logs.length === 0 ? (
-            <div className="text-slate-600">
+            <div className="text-slate-400">
               Chọn thư mục và nhấn &quot;Bắt đầu chuyển sang .JPG&quot; để theo dõi nhật ký...
             </div>
           ) : (
             logs.map((entry, idx) => (
-              <div key={idx} className="mb-1 break-words">
+              <div key={idx} className="mb-1 flex items-start gap-2 break-words">
                 <span
-                  className={`font-semibold ${
+                  className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
                     entry.tag === 'OK'
-                      ? 'text-emerald-400'
+                      ? 'bg-emerald-500'
                       : entry.tag === 'GIỮ NGUYÊN'
-                        ? 'text-sky-400'
-                        : 'text-rose-400'
+                        ? 'bg-blue-500'
+                        : 'bg-rose-500'
+                  }`}
+                />
+                <span
+                  className={`shrink-0 font-semibold ${
+                    entry.tag === 'OK'
+                      ? 'text-emerald-700'
+                      : entry.tag === 'GIỮ NGUYÊN'
+                        ? 'text-blue-700'
+                        : 'text-rose-700'
                   }`}
                 >
                   [{entry.tag}]
-                </span>{' '}
-                <span className="text-slate-300">{entry.message}</span>
+                </span>
+                <span className="text-slate-700">{entry.message}</span>
               </div>
             ))
           )}

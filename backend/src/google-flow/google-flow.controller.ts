@@ -4,6 +4,7 @@ import {
   FlowTask1Config,
   FlowTask2Config,
   ReplyResolutionFallbackPayload,
+  Task2DownloadMode,
 } from './google-flow.types';
 
 @Controller('api/google-flow')
@@ -71,6 +72,11 @@ export class GoogleFlowController {
   @Post('task2/stop')
   stopTask2() {
     return this.googleFlowService.stopTask2();
+  }
+
+  @Post('task2/set-mode')
+  setTask2Mode(@Body() body: { mode: Task2DownloadMode }) {
+    return this.googleFlowService.setTask2DownloadMode(body?.mode);
   }
 
   @Post('task2/reply-resolution-fallback')

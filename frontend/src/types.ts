@@ -6,6 +6,10 @@ export type ActiveToolTab =
   | 'yanolja'
   | 'deduplicator';
 
+export type WorkspaceStep = 'step1-download' | 'step2-process' | 'step3-flow';
+export type DownloadSourceTab = 'hotels' | 'yanolja';
+export type ProcessSubTab = 'converter' | 'deduplicator' | 'renamer';
+
 export interface AutoRenameConfig {
   enabled: boolean;
   separator: '' | '_' | '-' | ' ';
@@ -100,6 +104,7 @@ export interface ApplyRenameDiskResult {
 }
 
 export type DeduplicateScope = 'all' | 'per_folder';
+export type ClusterSortOrder = 'asc' | 'desc';
 
 export interface ImageFingerprint {
   id: string;
@@ -111,8 +116,11 @@ export interface ImageFingerprint {
   width: number;
   height: number;
   sha256: string;
-  dHashHex: string;
-  rgbGrid: number[];
+  pHashHex: string;
+  zncc24B64: string;
+  hsv60: number[];
+  edge32: number[];
+  sharpnessScore: number;
   localUrl?: string;
 }
 
@@ -122,13 +130,15 @@ export interface DuplicateClusterItem {
   isRecommendedKeep: boolean;
   matchType: 'keep' | 'exact' | 'visual';
   similarity: number;
-  hammingDistance: number;
-  avgRgbDiff: number;
+  pHashSim?: number;
+  znccSim?: number;
 }
 
 export interface DuplicateCluster {
   clusterId: string;
   matchType: 'exact' | 'visual';
+  minSimilarity: number;
+  avgSimilarity: number;
   maxSimilarity: number;
   items: DuplicateClusterItem[];
 }
@@ -212,6 +222,7 @@ export interface FlowTask1Config {
   delayMs: number;
   skipAiAndExisting: boolean;
   startFromFirstInFilmstrip?: boolean;
+  smartBoundaryStop?: boolean;
 }
 
 export type FallbackResolutionPolicy =
@@ -251,6 +262,8 @@ export interface FlowFallbackRecord {
   resolvedTo2K?: boolean;
 }
 
+export type Task2DownloadMode = 'fast_continue' | 'wait_complete';
+
 export interface FlowTask2Config {
   cdpUrl: string;
   targetTabId?: string;
@@ -262,6 +275,9 @@ export interface FlowTask2Config {
   refreshOnUpscaleErrorCount?: number;
   fallbackPolicy?: FallbackResolutionPolicy;
   startFromFirstInFilmstrip?: boolean;
+  downloadMode?: Task2DownloadMode;
+  waitCompleteTimeoutSec?: number;
+  smartBoundaryStop?: boolean;
 }
 
 export type FlowTaskStatus =
@@ -291,6 +307,7 @@ export interface FlowTaskState {
   saved4KCount?: number;
   inFlightCount?: number;
   saved1KCount?: number;
+  downloadMode?: Task2DownloadMode;
   currentItemName: string;
   lockedCollectionUrl?: string;
   lockedCollectionName?: string;

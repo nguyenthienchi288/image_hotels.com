@@ -14,6 +14,7 @@ import {
   JobState,
   ReplyResolutionFallbackPayload,
   ScanDuplicatesResponse,
+  Task2DownloadMode,
   TranslateFoldersResponse,
   WorkspaceImageFile,
   YanoljaJobState,
@@ -251,6 +252,7 @@ export async function scanDuplicatesOnDisk(params: {
   localFolderPath?: string;
   scope?: DeduplicateScope;
   similarityThreshold?: number;
+  forceRescan?: boolean;
 }): Promise<ScanDuplicatesResponse> {
   const res = await fetch('/api/image-tools/scan-duplicates', {
     method: 'POST',
@@ -364,6 +366,24 @@ export async function replyTask2ResolutionFallback(
   });
   if (!res.ok) {
     throw new Error('Không gửi được phản hồi chọn độ phân giải thay thế.');
+  }
+  return res.json();
+}
+
+export async function setTask2DownloadMode(mode: Task2DownloadMode): Promise<{
+  downloadMode: Task2DownloadMode;
+  state: FlowTaskState;
+}> {
+  const res = await fetch('/api/google-flow/task2/set-mode', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(
+      err.message || 'Không đổi được chế độ tải xuống Công việc 2.',
+    );
   }
   return res.json();
 }

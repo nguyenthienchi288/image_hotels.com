@@ -4,6 +4,8 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   CopyCheck,
   Download,
   Folder,
@@ -14,6 +16,7 @@ import {
   Loader2,
   RefreshCw,
   RotateCcw,
+  Settings2,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -26,6 +29,7 @@ import {
   scanDuplicatesOnDisk,
 } from '../services/api';
 import {
+  ClusterSortOrder,
   DeduplicateScope,
   DownloadedHotelSummary,
   DuplicateCluster,
@@ -90,7 +94,7 @@ const FingerThumb: React.FC<{
       <div
         className={
           className ||
-          'flex h-36 w-full items-center justify-center rounded-lg bg-slate-900 text-xs text-slate-600'
+          'flex h-36 w-full items-center justify-center rounded-lg bg-slate-100 text-xs text-slate-400'
         }
       >
         Đang tải...
@@ -105,7 +109,7 @@ const FingerThumb: React.FC<{
       loading="lazy"
       className={
         className ||
-        'h-36 w-full rounded-lg border border-slate-800 bg-slate-950 object-cover'
+        'h-36 w-full rounded-lg border border-slate-200 bg-slate-100 object-cover'
       }
     />
   );
@@ -129,39 +133,35 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
     undefined,
   );
 
-  // Dữ liệu nguồn (Browser files + fingerprints)
   const [browserFilesById, setBrowserFilesById] = useState<
     Map<string, WorkspaceImageFile>
   >(new Map());
   const [fingerprints, setFingerprints] = useState<ImageFingerprint[]>([]);
   const [scanDurationMs, setScanDurationMs] = useState<number>(0);
 
-  // Danh sách downloads nhanh
   const [downloadedFolders, setDownloadedFolders] = useState<
     DownloadedHotelSummary[]
   >([]);
   const [isLoadingDownloadsList, setIsLoadingDownloadsList] = useState(false);
   const [diskPathInput, setDiskPathInput] = useState('');
 
-  // Trạng thái quét
   const [isDragging, setIsDragging] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState({ done: 0, total: 0 });
 
-  // Cấu hình thuật toán
   const [scope, setScope] = useState<DeduplicateScope>('all');
-  const [similarityThreshold, setSimilarityThreshold] = useState<number>(97);
+  const [similarityThreshold, setSimilarityThreshold] = useState<number>(82);
+  const [clusterSortOrder, setClusterSortOrder] =
+    useState<ClusterSortOrder>('asc');
+  const [showAdvanced, setShowAdvanced] = useState(false);
 
-  // Tùy chọn loại bỏ thủ công của người dùng
   const [removedIds, setRemovedIds] = useState<Set<string>>(new Set());
 
-  // Lightbox phóng to đối chiếu
   const [lightboxState, setLightboxState] = useState<{
     cluster: DuplicateCluster;
     itemIdx: number;
   } | null>(null);
 
-  // Hành động xuất & dọn dẹp
   const [isExportingZip, setIsExportingZip] = useState(false);
   const [exportPct, setExportPct] = useState(0);
   const [diskCleanAction, setDiskCleanAction] = useState<'backup' | 'delete'>(
@@ -176,7 +176,7 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
       const list = await listDownloadedHotels();
       setDownloadedFolders(list);
     } catch {
-      // Bỏ qua lỗi im lặng khi khởi tạo
+      // Bỏ qua lỗi im lặng
     } finally {
       setIsLoadingDownloadsList(false);
     }
@@ -194,7 +194,6 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
     [fingerprints],
   );
 
-  // Gom cụm tức thì ở client mỗi khi chỉnh slider hoặc phạm vi (0ms lag)
   const clustering = useMemo(() => {
     return clusterDuplicateFingerprints(fingerprints, {
       scope,
@@ -202,7 +201,23 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
     });
   }, [fingerprints, scope, similarityThreshold]);
 
-  // Đồng bộ lựa chọn mặc định khi cụm thay đổi
+  const sortedClusters = useMemo(() => {
+    const list = [...clustering.clusters];
+    list.sort((a, b) => {
+      if (clusterSortOrder === 'asc') {
+        if (a.minSimilarity !== b.minSimilarity) {
+          return a.minSimilarity - b.minSimilarity;
+        }
+        return a.avgSimilarity - b.avgSimilarity;
+      }
+      if (b.maxSimilarity !== a.maxSimilarity) {
+        return b.maxSimilarity - a.maxSimilarity;
+      }
+      return b.avgSimilarity - a.avgSimilarity;
+    });
+    return list;
+  }, [clustering.clusters, clusterSortOrder]);
+
   useEffect(() => {
     setRemovedIds(new Set(clustering.recommendedRemoveIds));
   }, [clustering]);
@@ -233,7 +248,10 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
       );
     });
     if (validImages.length === 0) {
-      onNotify('warning', 'Không tìm thấy file ảnh hợp lệ trong thư mục đã chọn.');
+      onNotify(
+        'warning',
+        'Không tìm thấy file ảnh hợp lệ trong thư mục đã chọn.',
+      );
       return;
     }
 
@@ -306,7 +324,7 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
       setScanDurationMs(res.durationMs);
       onNotify(
         'success',
-        `Backend quét xong ${res.totalScanned} ảnh trong ${(res.durationMs / 1000).toFixed(2)}s — phát hiện ${res.duplicateCount} ảnh trùng.`,
+        `Backend quét xong ${res.totalScanned} ảnh trong ${(res.durationMs / 1000).toFixed(2)}s — phát hiện ${res.duplicateCount} ảnh trùng/na ná.`,
       );
     } catch (err) {
       onNotify(
@@ -513,7 +531,6 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
 
       refreshDownloadsList();
       onDiskCleaned?.();
-      // Quét lại để cập nhật giao diện theo trạng thái ổ cứng mới
       await runDiskScan({
         hotelFolder: sourceLocalPath ? undefined : sourceHotelFolder,
         localFolderPath: sourceLocalPath,
@@ -521,7 +538,9 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
     } catch (err) {
       onNotify(
         'error',
-        err instanceof Error ? err.message : 'Lỗi dọn dẹp ảnh trùng trên ổ cứng.',
+        err instanceof Error
+          ? err.message
+          : 'Lỗi dọn dẹp ảnh trùng trên ổ cứng.',
       );
     } finally {
       setIsCleaningDisk(false);
@@ -538,17 +557,17 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
   return (
     <div className="space-y-6">
       {/* Input Section */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 shadow-xl">
+      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="flex items-center gap-2 text-base font-bold text-slate-100">
-              <CopyCheck className="h-5 w-5 text-emerald-400" />
-              Nhận diện &amp; Lọc bỏ Hình Ảnh Trùng Nhau (2 tầng SHA-256 + dHash 256-bit)
+            <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
+              <CopyCheck className="h-5 w-5 text-blue-600" />
+              Nhận diện &amp; Lọc Ảnh Trùng / Na Ná (Thị Giác Lai 4 Tầng + Anti-Chaining)
             </h2>
-            <p className="mt-0.5 text-xs text-slate-400">
-              Phát hiện chính xác ảnh trùng byte, trùng sau chuyển đổi/nén hoặc lặp giữa các hạng phòng mà không gom nhầm góc chụp khác.
+            <p className="mt-0.5 text-xs text-slate-500">
+              Kết hợp SHA-256 + DCT pHash + ZNCC trượt góc + HSV + Sobel. Kéo thanh trượt 55%–100% cập nhật tức thì.
               {sourceLabel && (
-                <span className="ml-2 rounded bg-emerald-500/15 px-2 py-0.5 text-emerald-300">
+                <span className="ml-2 rounded bg-blue-50 px-2 py-0.5 font-medium text-blue-700 border border-blue-200">
                   {sourceLabel}
                 </span>
               )}
@@ -568,7 +587,7 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
                 setSourceHotelFolder(undefined);
                 setSourceLocalPath(undefined);
               }}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-700"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
             >
               <Trash2 className="h-3.5 w-3.5" />
               Làm mới
@@ -585,10 +604,10 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
           onDragLeave={() => setIsDragging(false)}
           onDrop={handleDrop}
           onClick={() => fileInputRef.current?.click()}
-          className={`flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed p-6 text-center transition ${
+          className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed p-6 text-center transition ${
             isDragging
-              ? 'border-emerald-400 bg-emerald-500/10'
-              : 'border-slate-700 bg-slate-950/60 hover:border-emerald-500/60 hover:bg-slate-950'
+              ? 'border-blue-500 bg-blue-50'
+              : 'border-slate-300 bg-slate-50 hover:border-blue-400 hover:bg-blue-50/40'
           }`}
         >
           <input
@@ -603,30 +622,30 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
             >)}
           />
           {isScanning && mode === 'browser' ? (
-            <Loader2 className="mb-2 h-8 w-8 animate-spin text-emerald-400" />
+            <Loader2 className="mb-2 h-8 w-8 animate-spin text-blue-600" />
           ) : (
-            <FolderUp className="mb-2 h-8 w-8 text-emerald-400" />
+            <FolderUp className="mb-2 h-8 w-8 text-blue-600" />
           )}
-          <p className="text-sm font-semibold text-slate-200">
-            Chế độ 1: Kéo thả hoặc bấm để chọn thư mục từ máy (xử lý bằng Canvas + Web Crypto)
+          <p className="text-sm font-semibold text-slate-900">
+            Chế độ 1: Kéo thả hoặc bấm để chọn thư mục từ máy (Canvas + Web Crypto)
           </p>
-          <p className="mt-1 text-xs text-slate-400">
-            Hỗ trợ thư mục phẳng lẫn nhiều cấp thư mục con • Tự bỏ qua _Duplicates_Backup &amp; tệp ẩn
+          <p className="mt-1 text-xs text-slate-500">
+            Hỗ trợ thư mục phẳng &amp; nhiều cấp con • Tự bỏ qua _Duplicates_Backup &amp; tệp ẩn
           </p>
         </div>
 
         {/* Mode 2: Windows Disk Path / backend/downloads */}
-        <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+        <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
           <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
-              <HardDrive className="h-4 w-4 text-amber-400" />
-              Chế độ 2: Quét trực tiếp đường dẫn ổ cứng Windows bằng Sharp đa luồng (Backend)
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
+              <HardDrive className="h-4 w-4 text-blue-600" />
+              Chế độ 2: Quét trực tiếp đường dẫn ổ cứng Windows bằng Sharp đa luồng
             </div>
             <button
               type="button"
               onClick={refreshDownloadsList}
               disabled={isLoadingDownloadsList}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-700"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
             >
               <RefreshCw
                 className={`h-3 w-3 ${isLoadingDownloadsList ? 'animate-spin' : ''}`}
@@ -646,13 +665,15 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
                 }
               }}
               placeholder="Nhập đường dẫn thư mục Windows (VD: C:\Users\...\Brown Suite Busan Station)"
-              className="flex-1 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-amber-500 focus:outline-none"
+              className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder-slate-400 focus:border-blue-500 focus:outline-none"
             />
             <button
               type="button"
               disabled={!diskPathInput.trim() || isScanning}
-              onClick={() => runDiskScan({ localFolderPath: diskPathInput.trim() })}
-              className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-50"
+              onClick={() =>
+                runDiskScan({ localFolderPath: diskPathInput.trim() })
+              }
+              className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
             >
               {isScanning && mode === 'disk' ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -665,8 +686,8 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
 
           {downloadedFolders.length > 0 && (
             <div className="mt-3 flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
-                <FolderClock className="h-3.5 w-3.5 text-amber-400" />
+              <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
+                <FolderClock className="h-3.5 w-3.5 text-amber-500" />
                 Chọn nhanh trong backend/downloads:
               </span>
               {downloadedFolders.map((item) => (
@@ -675,10 +696,12 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
                   type="button"
                   disabled={isScanning}
                   onClick={() => runDiskScan({ hotelFolder: item.hotelFolder })}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-slate-200 transition hover:border-emerald-500/60 hover:bg-emerald-500/10"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700 transition hover:border-blue-400 hover:bg-blue-50"
                 >
-                  <Folder className="h-3.5 w-3.5 text-amber-400" />
-                  <span className="font-medium">{item.hotelFolder}</span>
+                  <Folder className="h-3.5 w-3.5 text-amber-500" />
+                  <span className="font-medium text-slate-900">
+                    {item.hotelFolder}
+                  </span>
                   <span className="text-[11px] text-slate-400">
                     ({item.tabCount} nhóm • {item.imageCount} ảnh)
                   </span>
@@ -690,13 +713,13 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
 
         {/* Scanning progress */}
         {isScanning && (
-          <div className="mt-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5">
-            <div className="mb-1.5 flex items-center justify-between text-xs text-emerald-200">
+          <div className="mt-4 rounded-xl border border-blue-200 bg-blue-50 p-3.5">
+            <div className="mb-1.5 flex items-center justify-between text-xs text-blue-800">
               <span className="flex items-center gap-2 font-medium">
                 <Loader2 className="h-4 w-4 animate-spin" />
                 {scanProgress.total > 0
-                  ? `Đang băm SHA-256 & 256-bit dHash: ${scanProgress.done}/${scanProgress.total} ảnh...`
-                  : 'Backend đang quét đa luồng bằng Sharp...'}
+                  ? `Đang trích xuất chữ ký 4 tầng (DCT pHash + ZNCC + HSV + Sobel): ${scanProgress.done}/${scanProgress.total} ảnh...`
+                  : 'Backend đang trích xuất chữ ký 4 tầng đa luồng bằng Sharp...'}
               </span>
               {scanProgress.total > 0 && (
                 <span>
@@ -705,9 +728,9 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
               )}
             </div>
             {scanProgress.total > 0 && (
-              <div className="h-2 w-full overflow-hidden rounded-full bg-slate-900">
+              <div className="h-2 w-full overflow-hidden rounded-full bg-blue-100">
                 <div
-                  className="h-full rounded-full bg-emerald-500 transition-all duration-150"
+                  className="h-full rounded-full bg-blue-600 transition-all duration-150"
                   style={{
                     width: `${Math.round((scanProgress.done / scanProgress.total) * 100)}%`,
                   }}
@@ -718,115 +741,136 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
         )}
       </section>
 
-      {/* Config & Sensitivity Bar */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 shadow-xl">
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-          <div>
-            <div className="mb-2 text-xs font-semibold text-slate-300">
-              Phạm vi quét &amp; ưu tiên giữ ảnh tốt nhất
-            </div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <label
-                className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-xs transition ${
-                  scope === 'all'
-                    ? 'border-emerald-500/60 bg-emerald-500/10 text-emerald-100'
-                    : 'border-slate-800 bg-slate-950/60 text-slate-300'
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="dedupScope"
-                  checked={scope === 'all'}
-                  onChange={() => setScope('all')}
-                  className="mt-0.5 text-emerald-500"
-                />
-                <span>
-                  <strong className="block">Toàn bộ thư mục (Mặc định)</strong>
-                  <span className="text-[11px] text-slate-400">
-                    Ưu tiên ảnh nét/nặng nhất &amp; thư mục chung (Main Photos, Exterior...)
-                  </span>
+      {/* Sensitivity Slider & Presets + Collapsible Scope */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+        <div>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-slate-800">
+              Ngưỡng tương đồng Thị Giác Lai (55% – 100%)
+            </span>
+            <div className="flex items-center gap-2">
+              {fingerprints.length > 0 && (
+                <span className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-600">
+                  Tái phân cụm: {clustering.durationMs}ms
                 </span>
-              </label>
-
-              <label
-                className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-xs transition ${
-                  scope === 'per_folder'
-                    ? 'border-emerald-500/60 bg-emerald-500/10 text-emerald-100'
-                    : 'border-slate-800 bg-slate-950/60 text-slate-300'
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="dedupScope"
-                  checked={scope === 'per_folder'}
-                  onChange={() => setScope('per_folder')}
-                  className="mt-0.5 text-emerald-500"
-                />
-                <span>
-                  <strong className="block">Chỉ trong từng thư mục con</strong>
-                  <span className="text-[11px] text-slate-400">
-                    Giữ nguyên nếu ảnh lặp nằm ở 2 hạng phòng khác nhau
-                  </span>
-                </span>
-              </label>
-            </div>
-          </div>
-
-          <div>
-            <div className="mb-2 flex items-center justify-between text-xs">
-              <span className="font-semibold text-slate-300">
-                Độ nhạy giống nhau dHash + Lưới màu RGB 4x4
-              </span>
-              <span className="rounded-lg bg-emerald-500/15 px-2.5 py-0.5 font-bold text-emerald-300">
+              )}
+              <span className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-0.5 font-bold text-blue-700">
                 {similarityThreshold}%
               </span>
             </div>
-            <input
-              type="range"
-              min={90}
-              max={100}
-              step={1}
-              value={similarityThreshold}
-              onChange={(e) => setSimilarityThreshold(Number(e.target.value))}
-              className="w-full accent-emerald-500"
-            />
-            <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setSimilarityThreshold(100)}
-                className={`rounded-lg border px-2.5 py-1 transition ${
-                  similarityThreshold === 100
-                    ? 'border-emerald-500 bg-emerald-500/20 text-emerald-200'
-                    : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                100%: Trùng tuyệt đối
-              </button>
-              <button
-                type="button"
-                onClick={() => setSimilarityThreshold(97)}
-                className={`rounded-lg border px-2.5 py-1 transition ${
-                  similarityThreshold === 97
-                    ? 'border-emerald-500 bg-emerald-500/20 text-emerald-200'
-                    : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                97%: Chuẩn khuyên dùng
-              </button>
+          </div>
+          <input
+            type="range"
+            min={55}
+            max={100}
+            step={1}
+            value={similarityThreshold}
+            onChange={(e) => setSimilarityThreshold(Number(e.target.value))}
+            className="w-full accent-blue-600"
+          />
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => setSimilarityThreshold(92)}
-                className={`rounded-lg border px-2.5 py-1 transition ${
+                className={`rounded-lg border px-2.5 py-1 font-medium transition ${
                   similarityThreshold === 92
-                    ? 'border-emerald-500 bg-emerald-500/20 text-emerald-200'
-                    : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'
+                    ? 'border-blue-600 bg-blue-50 text-blue-700'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                 }`}
               >
-                92%: Gần giống
+                🎯 Trùng khít (92%)
+              </button>
+              <button
+                type="button"
+                onClick={() => setSimilarityThreshold(82)}
+                className={`rounded-lg border px-2.5 py-1 font-medium transition ${
+                  similarityThreshold === 82
+                    ? 'border-blue-600 bg-blue-50 text-blue-700'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                📐 Trùng góc &amp; Cắt cúp (82% - Mặc định)
+              </button>
+              <button
+                type="button"
+                onClick={() => setSimilarityThreshold(73)}
+                className={`rounded-lg border px-2.5 py-1 font-medium transition ${
+                  similarityThreshold === 73
+                    ? 'border-amber-500 bg-amber-50 text-amber-800'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                🔥 Lọc mạnh ảnh &quot;Na ná&quot; (73%)
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setShowAdvanced((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+            >
+              <Settings2 className="h-3.5 w-3.5 text-slate-500" />
+              <span>⚙️ Tùy chọn nâng cao</span>
+              <span className="text-slate-400">
+                ({scope === 'all' ? 'Toàn bộ' : 'Theo thư mục'})
+              </span>
+              {showAdvanced ? (
+                <ChevronUp className="h-3.5 w-3.5 text-slate-400" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+              )}
+            </button>
           </div>
         </div>
+
+        {showAdvanced && (
+          <div className="grid grid-cols-1 gap-3 border-t border-slate-100 pt-3 sm:grid-cols-2">
+            <label
+              className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-xs transition ${
+                scope === 'all'
+                  ? 'border-blue-500 bg-blue-50 text-blue-900'
+                  : 'border-slate-200 bg-slate-50 text-slate-700'
+              }`}
+            >
+              <input
+                type="radio"
+                name="dedupScope"
+                checked={scope === 'all'}
+                onChange={() => setScope('all')}
+                className="mt-0.5 text-blue-600"
+              />
+              <span>
+                <strong className="block">Toàn bộ thư mục (Mặc định)</strong>
+                <span className="text-[11px] text-slate-500">
+                  Ưu tiên ảnh nét/nặng nhất &amp; thư mục chung (Main Photos, Exterior...)
+                </span>
+              </span>
+            </label>
+
+            <label
+              className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-xs transition ${
+                scope === 'per_folder'
+                  ? 'border-blue-500 bg-blue-50 text-blue-900'
+                  : 'border-slate-200 bg-slate-50 text-slate-700'
+              }`}
+            >
+              <input
+                type="radio"
+                name="dedupScope"
+                checked={scope === 'per_folder'}
+                onChange={() => setScope('per_folder')}
+                className="mt-0.5 text-blue-600"
+              />
+              <span>
+                <strong className="block">Chỉ trong từng thư mục con</strong>
+                <span className="text-[11px] text-slate-500">
+                  Giữ nguyên nếu ảnh lặp nằm ở 2 hạng phòng khác nhau
+                </span>
+              </span>
+            </label>
+          </div>
+        )}
       </section>
 
       {/* Results & Interactive Cluster Review */}
@@ -834,43 +878,43 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
         <>
           {/* 4 Stat cards */}
           <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4">
-              <div className="text-xs text-slate-400">Tổng ảnh đã quét</div>
-              <div className="mt-1 text-2xl font-bold text-white">
+            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+              <div className="text-xs text-slate-500">Tổng ảnh đã quét</div>
+              <div className="mt-1 text-2xl font-bold text-slate-900">
                 {stats.total}
               </div>
-              <div className="mt-0.5 text-[11px] text-slate-500">
+              <div className="mt-0.5 text-[11px] text-slate-400">
                 Thời gian: {(scanDurationMs / 1000).toFixed(2)}s
               </div>
             </div>
-            <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4">
-              <div className="text-xs text-emerald-300">
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 shadow-sm">
+              <div className="text-xs text-emerald-700">
                 Số ảnh duy nhất giữ lại
               </div>
-              <div className="mt-1 text-2xl font-bold text-emerald-200">
+              <div className="mt-1 text-2xl font-bold text-emerald-800">
                 {stats.uniqueCount}
               </div>
-              <div className="mt-0.5 text-[11px] text-emerald-400/70">
-                Ưu tiên nét &amp; dung lượng cao nhất
+              <div className="mt-0.5 text-[11px] text-emerald-600">
+                Ưu tiên nét &amp; độ phân giải cao
               </div>
             </div>
-            <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4">
-              <div className="text-xs text-amber-300">
-                Số ảnh trùng sẽ loại bỏ
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 shadow-sm">
+              <div className="text-xs text-amber-700">
+                Số ảnh trùng / na ná loại bỏ
               </div>
-              <div className="mt-1 text-2xl font-bold text-amber-200">
+              <div className="mt-1 text-2xl font-bold text-amber-800">
                 {stats.duplicateCount}
               </div>
-              <div className="mt-0.5 text-[11px] text-amber-400/70">
-                Trong {clustering.clusters.length} cụm trùng
+              <div className="mt-0.5 text-[11px] text-amber-600">
+                Trong {clustering.clusters.length} cụm
               </div>
             </div>
-            <div className="rounded-2xl border border-sky-500/30 bg-sky-500/10 p-4">
-              <div className="text-xs text-sky-300">Dung lượng tiết kiệm</div>
-              <div className="mt-1 text-2xl font-bold text-sky-200">
+            <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 shadow-sm">
+              <div className="text-xs text-blue-700">Dung lượng tiết kiệm</div>
+              <div className="mt-1 text-2xl font-bold text-blue-800">
                 {formatBytes(stats.savedBytes)}
               </div>
-              <div className="mt-0.5 text-[11px] text-sky-400/70">
+              <div className="mt-0.5 text-[11px] text-blue-600">
                 Ngưỡng {similarityThreshold}% •{' '}
                 {scope === 'all' ? 'Toàn thư mục' : 'Theo thư mục'}
               </div>
@@ -878,93 +922,97 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
           </section>
 
           {/* Safe Export / Disk Action Bar */}
-          <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 shadow-xl">
+          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
             {mode === 'disk' ? (
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="text-sm font-semibold text-slate-100">
+                  <div className="text-sm font-semibold text-slate-900">
                     Xử lý ảnh trùng trực tiếp trên ổ cứng Windows
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={handleSendCleanToRenamer}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-violet-500/40 bg-violet-500/15 px-3.5 py-2 text-xs font-semibold text-violet-200 transition hover:bg-violet-500/25"
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
                     >
-                      <Sparkles className="h-4 w-4" />
-                      Đẩy ảnh sạch sang Tab Đổi Tên (_ai.jpg)
+                      <Sparkles className="h-4 w-4 text-blue-600" />
+                      Đẩy ảnh sạch sang Đổi Tên (_ai.jpg)
                     </button>
                     <button
                       type="button"
                       disabled={isExportingZip}
                       onClick={handleExportCleanZip}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-200 transition hover:bg-slate-700 disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
                     >
-                      <Download className="h-4 w-4" />
+                      <Download className="h-4 w-4 text-blue-600" />
                       Tải ZIP sạch
                     </button>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                  <label
-                    className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-xs transition ${
-                      diskCleanAction === 'backup'
-                        ? 'border-emerald-500/60 bg-emerald-500/10 text-emerald-100'
-                        : 'border-slate-800 bg-slate-950/60 text-slate-300'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="diskCleanAction"
-                      checked={diskCleanAction === 'backup'}
-                      onChange={() => setDiskCleanAction('backup')}
-                      className="mt-0.5 text-emerald-500"
-                    />
-                    <span>
-                      <strong className="block">
-                        📦 Di chuyển các ảnh trùng sang thư mục _Duplicates_Backup/ (Khuyên dùng)
-                      </strong>
-                      <span className="text-[11px] text-slate-400">
-                        Giữ nguyên tên file để dễ kiểm tra hoặc khôi phục lại bất cứ lúc nào.
+                {showAdvanced && (
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                    <label
+                      className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-xs transition ${
+                        diskCleanAction === 'backup'
+                          ? 'border-blue-500 bg-blue-50 text-blue-900'
+                          : 'border-slate-200 bg-slate-50 text-slate-700'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="diskCleanAction"
+                        checked={diskCleanAction === 'backup'}
+                        onChange={() => setDiskCleanAction('backup')}
+                        className="mt-0.5 text-blue-600"
+                      />
+                      <span>
+                        <strong className="block">
+                          📦 Di chuyển ảnh trùng sang _Duplicates_Backup/ (An toàn)
+                        </strong>
+                        <span className="text-[11px] text-slate-500">
+                          Giữ nguyên tên file để dễ kiểm tra hoặc khôi phục lại bất cứ lúc nào.
+                        </span>
                       </span>
-                    </span>
-                  </label>
+                    </label>
 
-                  <label
-                    className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-xs transition ${
-                      diskCleanAction === 'delete'
-                        ? 'border-rose-500/60 bg-rose-500/10 text-rose-100'
-                        : 'border-slate-800 bg-slate-950/60 text-slate-300'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="diskCleanAction"
-                      checked={diskCleanAction === 'delete'}
-                      onChange={() => setDiskCleanAction('delete')}
-                      className="mt-0.5 text-rose-500"
-                    />
-                    <span>
-                      <strong className="block">
-                        🗑️ Xóa trực tiếp các ảnh trùng khỏi ổ cứng
-                      </strong>
-                      <span className="text-[11px] text-slate-400">
-                        Xóa vĩnh viễn khỏi đĩa (sẽ hiển thị hộp thoại xác nhận trước khi chạy).
+                    <label
+                      className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-xs transition ${
+                        diskCleanAction === 'delete'
+                          ? 'border-rose-400 bg-rose-50 text-rose-900'
+                          : 'border-slate-200 bg-slate-50 text-slate-700'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="diskCleanAction"
+                        checked={diskCleanAction === 'delete'}
+                        onChange={() => setDiskCleanAction('delete')}
+                        className="mt-0.5 text-rose-600"
+                      />
+                      <span>
+                        <strong className="block">
+                          🗑️ Xóa trực tiếp khỏi ổ cứng
+                        </strong>
+                        <span className="text-[11px] text-slate-500">
+                          Xóa vĩnh viễn khỏi đĩa (có hộp thoại xác nhận).
+                        </span>
                       </span>
-                    </span>
-                  </label>
-                </div>
+                    </label>
+                  </div>
+                )}
 
-                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-3">
-                  <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-200">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
+                  <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700">
                     <input
                       type="checkbox"
                       checked={renumberAiFiles}
                       onChange={(e) => setRenumberAiFiles(e.target.checked)}
-                      className="h-4 w-4 rounded border-slate-600 bg-slate-950 text-emerald-500"
+                      className="h-4 w-4 rounded border-slate-300 text-blue-600"
                     />
-                    Đánh lại số thứ tự liên tiếp cho các file <code>_ai.jpg</code> còn lại sau khi dọn trùng
+                    Đánh lại số thứ tự liên tiếp cho các file{' '}
+                    <code className="rounded bg-slate-100 px-1">_ai.jpg</code>{' '}
+                    còn lại sau khi dọn trùng
                   </label>
 
                   <button
@@ -974,10 +1022,10 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
                       (stats.duplicateCount === 0 && !renumberAiFiles)
                     }
                     onClick={handleCleanOnDisk}
-                    className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold text-white shadow-lg transition disabled:opacity-50 ${
+                    className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition disabled:opacity-50 ${
                       diskCleanAction === 'delete'
-                        ? 'bg-rose-600 hover:bg-rose-500'
-                        : 'bg-emerald-600 hover:bg-emerald-500'
+                        ? 'bg-rose-600 hover:bg-rose-700'
+                        : 'bg-blue-600 hover:bg-blue-700'
                     }`}
                   >
                     {isCleaningDisk ? (
@@ -993,16 +1041,23 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
               </div>
             ) : (
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="text-xs text-slate-300">
-                  Còn lại <strong className="text-emerald-300">{stats.uniqueCount}</strong> ảnh sạch (đã bỏ{' '}
-                  <strong className="text-amber-300">{stats.duplicateCount}</strong> ảnh trùng).
+                <div className="text-xs text-slate-600">
+                  Còn lại{' '}
+                  <strong className="text-emerald-700">
+                    {stats.uniqueCount}
+                  </strong>{' '}
+                  ảnh sạch (đã bỏ{' '}
+                  <strong className="text-amber-700">
+                    {stats.duplicateCount}
+                  </strong>{' '}
+                  ảnh trùng/na ná).
                 </div>
                 <div className="flex flex-wrap items-center gap-3">
                   <button
                     type="button"
                     disabled={stats.uniqueCount === 0 || isExportingZip}
                     onClick={handleExportCleanZip}
-                    className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-5 py-2.5 text-sm font-semibold text-white shadow-lg transition hover:from-emerald-400 hover:to-teal-500 disabled:opacity-50"
+                    className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
                   >
                     {isExportingZip ? (
                       <Loader2 className="h-4 w-4 animate-spin" />
@@ -1016,10 +1071,10 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
                     type="button"
                     disabled={stats.uniqueCount === 0}
                     onClick={handleSendCleanToRenamer}
-                    className="inline-flex items-center gap-2 rounded-xl border border-violet-500/40 bg-violet-500/15 px-4 py-2.5 text-sm font-semibold text-violet-200 transition hover:bg-violet-500/25 disabled:opacity-50"
+                    className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
                   >
-                    <Sparkles className="h-4 w-4" />
-                    Đẩy danh sách ảnh sạch sang Tab Đổi Tên (_ai.jpg)
+                    <Sparkles className="h-4 w-4 text-blue-600" />
+                    Đẩy sang Đổi Tên (_ai.jpg)
                   </button>
                 </div>
               </div>
@@ -1027,13 +1082,13 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
 
             {isExportingZip && (
               <div className="mt-3">
-                <div className="mb-1 flex justify-between text-xs text-slate-400">
+                <div className="mb-1 flex justify-between text-xs text-slate-500">
                   <span>Đang đóng gói ZIP sạch (STORE)...</span>
                   <span>{exportPct}%</span>
                 </div>
-                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
                   <div
-                    className="h-full rounded-full bg-emerald-500 transition-all duration-150"
+                    className="h-full rounded-full bg-blue-600 transition-all duration-150"
                     style={{ width: `${exportPct}%` }}
                   />
                 </div>
@@ -1043,37 +1098,64 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
 
           {/* Duplicate Clusters Side-by-Side */}
           {clustering.clusters.length === 0 ? (
-            <section className="rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-8 text-center">
-              <CheckCircle2 className="mx-auto mb-2 h-9 w-9 text-emerald-400" />
-              <h3 className="text-sm font-bold text-emerald-200">
-                Tuyệt vời! Không phát hiện ảnh trùng lặp nào ở ngưỡng {similarityThreshold}%
+            <section className="rounded-xl border border-emerald-200 bg-emerald-50 p-8 text-center">
+              <CheckCircle2 className="mx-auto mb-2 h-9 w-9 text-emerald-600" />
+              <h3 className="text-sm font-bold text-emerald-900">
+                Tuyệt vời! Không phát hiện ảnh trùng / na ná nào ở ngưỡng{' '}
+                {similarityThreshold}%
               </h3>
-              <p className="mt-1 text-xs text-slate-400">
-                Bạn có thể đẩy thẳng {fingerprints.length} ảnh này sang Tab Đổi Tên hoặc hạ nhẹ thanh trượt xuống 92%–95% nếu muốn kiểm tra ảnh gần giống.
+              <p className="mt-1 text-xs text-emerald-700">
+                Bạn có thể đẩy thẳng {fingerprints.length} ảnh này sang Đổi Tên hoặc kéo thanh trượt xuống mức 73%–80%.
               </p>
             </section>
           ) : (
             <section className="space-y-4">
-              {clustering.clusters.map((cluster, cIdx) => (
+              {/* Bộ lọc sắp xếp danh sách cụm */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+                <div className="text-xs text-slate-600">
+                  Hiển thị <strong>{sortedClusters.length}</strong> cụm trùng / na ná (chống gom dây chuyền Anti-Chaining Medoid)
+                </div>
+                <label className="flex items-center gap-2 text-xs text-slate-700">
+                  <span>Sắp xếp cụm:</span>
+                  <select
+                    value={clusterSortOrder}
+                    onChange={(e) =>
+                      setClusterSortOrder(e.target.value as ClusterSortOrder)
+                    }
+                    className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-900"
+                  >
+                    <option value="asc">
+                      Xem cụm &quot;na ná&quot; sát ngưỡng trước (Thấp ➔ Cao)
+                    </option>
+                    <option value="desc">
+                      Xem cụm giống nhất trước (Cao ➔ Thấp)
+                    </option>
+                  </select>
+                </label>
+              </div>
+
+              {sortedClusters.map((cluster, cIdx) => (
                 <div
                   key={cluster.clusterId}
-                  className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4 shadow-lg"
+                  className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
                 >
-                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
                     <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="rounded-lg bg-slate-800 px-2.5 py-1 font-bold text-slate-100">
+                      <span className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-bold text-slate-900">
                         Cụm #{cIdx + 1} • {cluster.items.length} ảnh
                       </span>
                       <span
-                        className={`rounded-lg px-2.5 py-1 font-semibold ${
+                        className={`rounded-lg px-2.5 py-1 font-semibold border ${
                           cluster.matchType === 'exact'
-                            ? 'bg-rose-500/20 text-rose-300'
-                            : 'bg-amber-500/20 text-amber-300'
+                            ? 'border-rose-200 bg-rose-50 text-rose-700'
+                            : cluster.minSimilarity >= 85
+                              ? 'border-rose-200 bg-rose-50 text-rose-700'
+                              : 'border-amber-200 bg-amber-50 text-amber-800'
                         }`}
                       >
                         {cluster.matchType === 'exact'
                           ? 'SHA-256 Trùng tuyệt đối 100%'
-                          : `Thị giác dHash giống ${cluster.maxSimilarity}%`}
+                          : `Tương đồng ${cluster.minSimilarity}% – ${cluster.maxSimilarity}%`}
                       </span>
                     </div>
 
@@ -1081,7 +1163,7 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
                       <button
                         type="button"
                         onClick={() => resetClusterToRecommended(cluster)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-700"
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700 hover:bg-slate-50"
                       >
                         <RotateCcw className="h-3 w-3" />
                         Chọn lại tự động
@@ -1089,10 +1171,10 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
                       <button
                         type="button"
                         onClick={() => keepAllInCluster(cluster)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-xs text-emerald-200 hover:bg-emerald-500/20"
+                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
                       >
                         <CheckCircle2 className="h-3 w-3" />
-                        Giữ tất cả nhóm này
+                        Giữ lại toàn bộ cụm này
                       </button>
                     </div>
                   </div>
@@ -1102,6 +1184,7 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
                       const fp = fpById.get(item.fingerprintId);
                       if (!fp) return null;
                       const isRemoved = removedIds.has(item.fingerprintId);
+                      const isHighDup = item.similarity >= 85;
                       const fileObj = browserFilesById.get(fp.id)?.file;
 
                       return (
@@ -1109,22 +1192,26 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
                           key={item.fingerprintId}
                           onClick={() => toggleItemRemove(item.fingerprintId)}
                           className={`group relative cursor-pointer rounded-xl border-2 p-2.5 transition ${
-                            isRemoved
-                              ? 'border-amber-500/60 bg-rose-950/20 hover:border-amber-400'
-                              : 'border-emerald-500/80 bg-emerald-950/20 hover:border-emerald-400'
+                            !isRemoved
+                              ? 'border-emerald-400 bg-emerald-50/50 hover:border-emerald-500'
+                              : isHighDup
+                                ? 'border-rose-400 bg-rose-50/50 hover:border-rose-500'
+                                : 'border-amber-400 bg-amber-50/50 hover:border-amber-500'
                           }`}
                         >
                           <div className="mb-2 flex items-center justify-between gap-2">
                             <span
                               className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${
-                                isRemoved
-                                  ? 'bg-amber-500/25 text-amber-200'
-                                  : 'bg-emerald-500/25 text-emerald-200'
+                                !isRemoved
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : isHighDup
+                                    ? 'bg-rose-100 text-rose-800'
+                                    : 'bg-amber-100 text-amber-800'
                               }`}
                             >
-                              {isRemoved
-                                ? `🗑️ TRÙNG (${item.similarity}%)`
-                                : '✅ GIỮ LẠI'}
+                              {!isRemoved
+                                ? '✅ GIỮ LẠI'
+                                : `🗑️ TƯƠNG TỰ (${item.similarity}%)`}
                             </span>
 
                             <button
@@ -1134,7 +1221,7 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
                                 e.stopPropagation();
                                 setLightboxState({ cluster, itemIdx });
                               }}
-                              className="rounded-lg border border-slate-700 bg-slate-900/90 p-1 text-slate-300 hover:border-sky-500 hover:text-sky-300"
+                              className="rounded-lg border border-slate-200 bg-white p-1 text-slate-600 shadow-sm hover:border-blue-400 hover:text-blue-600"
                             >
                               <ZoomIn className="h-3.5 w-3.5" />
                             </button>
@@ -1144,24 +1231,27 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
 
                           <div className="mt-2 space-y-1 text-xs">
                             <div
-                              className="truncate font-semibold text-slate-100"
+                              className="truncate font-semibold text-slate-900"
                               title={fp.fileName}
                             >
                               {fp.fileName}
                             </div>
                             <div
-                              className="truncate text-[11px] text-amber-300/90"
+                              className="truncate text-[11px] text-slate-600"
                               title={fp.parentRelDir}
                             >
                               📂 {fp.folderName}
                             </div>
-                            <div className="flex items-center justify-between text-[11px] text-slate-400">
+                            <div className="flex items-center justify-between text-[11px] text-slate-500">
                               <span>
                                 {fp.width > 0 && fp.height > 0
                                   ? `${fp.width} × ${fp.height}`
                                   : 'N/A'}
                               </span>
-                              <span>{formatBytes(fp.sizeBytes)}</span>
+                              <span>
+                                Nét: {Math.round(fp.sharpnessScore || 0)} •{' '}
+                                {formatBytes(fp.sizeBytes)}
+                              </span>
                             </div>
                           </div>
 
@@ -1172,7 +1262,7 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
                                 e.stopPropagation();
                                 keepOnlyInCluster(cluster, item.fingerprintId);
                               }}
-                              className="mt-2 w-full rounded-lg border border-slate-700 bg-slate-900 py-1 text-[11px] font-medium text-slate-200 hover:border-emerald-500/60 hover:text-emerald-200"
+                              className="mt-2 w-full rounded-lg border border-slate-200 bg-white py-1 text-[11px] font-medium text-slate-700 hover:border-emerald-400 hover:text-emerald-700"
                             >
                               Đổi sang giữ bản này
                             </button>
@@ -1192,29 +1282,29 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
       {lightboxState && lightboxFp && lightboxItem && (
         <div
           onClick={() => setLightboxState(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="relative flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-slate-950 p-4 shadow-2xl"
+            className="relative flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl"
           >
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3 text-xs">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3 text-xs">
               <div className="flex flex-wrap items-center gap-2">
                 <span
                   className={`rounded-md px-2 py-0.5 font-bold ${
                     removedIds.has(lightboxFp.id)
-                      ? 'bg-amber-500/25 text-amber-200'
-                      : 'bg-emerald-500/25 text-emerald-200'
+                      ? 'bg-amber-100 text-amber-800'
+                      : 'bg-emerald-100 text-emerald-800'
                   }`}
                 >
                   {removedIds.has(lightboxFp.id)
-                    ? `🗑️ TRÙNG (${lightboxItem.similarity}%)`
+                    ? `🗑️ TƯƠNG TỰ (${lightboxItem.similarity}%)`
                     : '✅ GIỮ LẠI'}
                 </span>
-                <strong className="text-sm text-white">
+                <strong className="text-sm text-slate-900">
                   {lightboxFp.fileName}
                 </strong>
-                <span className="text-slate-400">
+                <span className="text-slate-500">
                   📂 {lightboxFp.parentRelDir} • {lightboxFp.width}×
                   {lightboxFp.height} • {formatBytes(lightboxFp.sizeBytes)}
                 </span>
@@ -1223,13 +1313,13 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
               <button
                 type="button"
                 onClick={() => setLightboxState(null)}
-                className="rounded-lg border border-slate-700 bg-slate-800 p-1.5 text-slate-300 hover:bg-slate-700"
+                className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="flex flex-1 items-center justify-center overflow-hidden bg-black/50 rounded-xl">
+            <div className="flex flex-1 items-center justify-center overflow-hidden rounded-xl bg-slate-50">
               <FingerThumb
                 fp={lightboxFp}
                 fileObj={browserFilesById.get(lightboxFp.id)?.file}
@@ -1252,7 +1342,7 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
                       : null,
                   )
                 }
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-slate-200 hover:bg-slate-700"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-slate-700 hover:bg-slate-50"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
                 Ảnh trước ({lightboxState.itemIdx + 1}/
@@ -1262,7 +1352,7 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
               <button
                 type="button"
                 onClick={() => toggleItemRemove(lightboxFp.id)}
-                className="rounded-lg border border-emerald-500/50 bg-emerald-500/15 px-3.5 py-1.5 font-semibold text-emerald-200 hover:bg-emerald-500/25"
+                className="rounded-lg bg-blue-600 px-3.5 py-1.5 font-semibold text-white hover:bg-blue-700"
               >
                 {removedIds.has(lightboxFp.id)
                   ? 'Đánh dấu GIỮ LẠI ảnh này'
@@ -1282,7 +1372,7 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
                       : null,
                   )
                 }
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-slate-200 hover:bg-slate-700"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-slate-700 hover:bg-slate-50"
               >
                 Ảnh kế
                 <ArrowRight className="h-3.5 w-3.5" />

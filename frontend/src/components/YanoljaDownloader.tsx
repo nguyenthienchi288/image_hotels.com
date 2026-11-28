@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Archive,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Chrome,
   FileImage,
   FolderOpen,
@@ -9,6 +11,7 @@ import {
   Loader2,
   Pause,
   Play,
+  Settings2,
   ShieldAlert,
   Sparkles,
   Square,
@@ -35,6 +38,7 @@ interface YanoljaDownloaderProps {
   incomingUrl?: string | null;
   onOpenInConverter: (hotelFolder: string) => void;
   onOpenInRenamer: (hotelFolder: string) => void;
+  onSwitchToHotels?: (url: string) => void;
   onNotify: (type: ToastMessage['type'], text: string) => void;
 }
 
@@ -59,6 +63,7 @@ export const YanoljaDownloader: React.FC<YanoljaDownloaderProps> = ({
   incomingUrl,
   onOpenInConverter,
   onOpenInRenamer,
+  onSwitchToHotels,
   onNotify,
 }) => {
   const logBoxRef = useRef<HTMLDivElement | null>(null);
@@ -67,6 +72,7 @@ export const YanoljaDownloader: React.FC<YanoljaDownloaderProps> = ({
   const [preserveOriginal, setPreserveOriginal] = useState(true);
   const [convertToJpg, setConvertToJpg] = useState(false);
   const [keepCountInFolderName, setKeepCountInFolderName] = useState(true);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [job, setJob] = useState<YanoljaJobState>(INITIAL_YANOLJA_JOB);
 
   useEffect(() => {
@@ -173,6 +179,13 @@ export const YanoljaDownloader: React.FC<YanoljaDownloaderProps> = ({
         )
       : 0;
 
+  const handleInputChange = (val: string) => {
+    setUrl(val);
+    if (/hotels\.com/i.test(val) && onSwitchToHotels) {
+      onSwitchToHotels(val);
+    }
+  };
+
   const handleStart = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isBusy) return;
@@ -192,21 +205,39 @@ export const YanoljaDownloader: React.FC<YanoljaDownloaderProps> = ({
     }
   };
 
+  const logDotColor = (level: YanoljaLogEntry['level']) =>
+    level === 'success'
+      ? 'bg-emerald-500'
+      : level === 'warn'
+        ? 'bg-amber-500'
+        : level === 'error'
+          ? 'bg-rose-500'
+          : 'bg-blue-500';
+
+  const logTextColor = (level: YanoljaLogEntry['level']) =>
+    level === 'success'
+      ? 'text-emerald-700 font-medium'
+      : level === 'warn'
+        ? 'text-amber-700'
+        : level === 'error'
+          ? 'text-rose-700 font-medium'
+          : 'text-slate-700';
+
   return (
     <div className="space-y-6">
       {/* Control Card */}
-      <section className="rounded-2xl border border-rose-500/30 bg-slate-900/80 p-5 shadow-xl">
-        <div className="mb-4 flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-4">
+      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="mb-4 flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
           <div>
-            <h2 className="flex items-center gap-2 text-base font-bold text-slate-100">
-              <Chrome className="h-5 w-5 text-rose-400" />
+            <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
+              <Chrome className="h-5 w-5 text-blue-600" />
               Tải Ảnh Gốc Theo Nhóm Từ NOL Yanolja (nol.yanolja.com)
             </h2>
-            <p className="mt-1 text-xs text-slate-400">
-              Mở cửa sổ Chrome thật vào hộp thoại <code className="text-rose-300">전체 사진</code>, thu thập song song API + cuộn DOM cộng dồn, giải mã URL bản gốc &amp; giữ tên thư mục tiếng Hàn chuẩn NFC.
+            <p className="mt-1 text-xs text-slate-500">
+              Mở Chrome vào hộp thoại <code className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-800">전체 사진</code>, thu thập song song API + cuộn DOM, giữ tên nhóm tiếng Hàn chuẩn NFC.
             </p>
           </div>
-          <span className="rounded-lg bg-rose-500/15 px-2.5 py-1 text-xs font-semibold text-rose-300">
+          <span className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700">
             {job.status.toUpperCase()}
           </span>
         </div>
@@ -215,15 +246,15 @@ export const YanoljaDownloader: React.FC<YanoljaDownloaderProps> = ({
           <div className="flex flex-col gap-3 lg:flex-row lg:items-start">
             <div className="flex-1">
               <div className="relative">
-                <Globe className="pointer-events-none absolute left-3.5 top-1/2 h-5 w-5 -translate-y-1/2 text-rose-400" />
+                <Globe className="pointer-events-none absolute left-3.5 top-1/2 h-5 w-5 -translate-y-1/2 text-blue-600" />
                 <input
                   type="url"
                   required
                   disabled={isBusy}
                   value={url}
-                  onChange={(e) => setUrl(e.target.value)}
-                  placeholder="Dán link khách sạn NOL Yanolja (#hash-photo-list)..."
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950/90 py-3 pl-11 pr-4 text-sm text-slate-100 placeholder-slate-500 focus:border-rose-500 focus:outline-none focus:ring-2 focus:ring-rose-500/30 disabled:opacity-60"
+                  onChange={(e) => handleInputChange(e.target.value)}
+                  placeholder="Dán link khách sạn NOL Yanolja (tự nhận diện link Hotels.com)..."
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 py-3 pl-11 pr-4 text-sm text-slate-900 placeholder-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:opacity-60"
                 />
               </div>
             </div>
@@ -233,10 +264,10 @@ export const YanoljaDownloader: React.FC<YanoljaDownloaderProps> = ({
                 <button
                   type="submit"
                   disabled={!url.trim()}
-                  className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-rose-500 to-pink-600 px-5 py-3 text-sm font-semibold text-white shadow-lg shadow-rose-500/20 transition hover:from-rose-400 hover:to-pink-500 disabled:opacity-50"
+                  className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
                 >
                   <Play className="h-4 w-4 fill-current" />
-                  Mở Chrome &amp; Tải Toàn Bộ Ảnh Gốc
+                  Mở Chrome &amp; Tải Ảnh Gốc
                 </button>
               )}
 
@@ -248,7 +279,7 @@ export const YanoljaDownloader: React.FC<YanoljaDownloaderProps> = ({
                       onNotify('error', e.message),
                     )
                   }
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-3 text-sm font-semibold text-amber-200 hover:bg-amber-500/25"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-800 hover:bg-amber-100"
                 >
                   <Pause className="h-4 w-4" />
                   Tạm dừng
@@ -263,7 +294,7 @@ export const YanoljaDownloader: React.FC<YanoljaDownloaderProps> = ({
                       onNotify('error', e.message),
                     )
                   }
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-500"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white hover:bg-blue-700"
                 >
                   <Play className="h-4 w-4 fill-current" />
                   Tiếp tục
@@ -278,7 +309,7 @@ export const YanoljaDownloader: React.FC<YanoljaDownloaderProps> = ({
                       onNotify('error', e.message),
                     )
                   }
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/15 px-4 py-3 text-sm font-semibold text-rose-300 hover:bg-rose-500/25"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700 hover:bg-rose-100"
                 >
                   <Square className="h-4 w-4 fill-current" />
                   Dừng
@@ -287,57 +318,79 @@ export const YanoljaDownloader: React.FC<YanoljaDownloaderProps> = ({
             </div>
           </div>
 
-          <div className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 text-xs text-slate-200">
-            <label className="flex cursor-pointer items-center gap-2.5 select-none">
-              <input
-                type="checkbox"
-                disabled={isBusy}
-                checked={preserveOriginal}
-                onChange={(e) => {
-                  const checked = e.target.checked;
-                  setPreserveOriginal(checked);
-                  if (checked) setConvertToJpg(false);
-                }}
-                className="h-4 w-4 rounded border-slate-600 bg-slate-950 text-rose-500"
-              />
-              <span className="font-medium text-emerald-300">
-                Tải File Hình Gốc nguyên bản (Không nén / Không giảm chất lượng)
+          {/* Tùy chọn nâng cao */}
+          <div className="border-t border-slate-100 pt-3">
+            <button
+              type="button"
+              onClick={() => setShowAdvanced((prev) => !prev)}
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
+            >
+              <Settings2 className="h-3.5 w-3.5 text-slate-500" />
+              <span>⚙️ Tùy chọn nâng cao</span>
+              <span className="text-slate-400">
+                ({preserveOriginal ? 'File gốc nguyên bản' : convertToJpg ? 'Chuyển .JPG' : 'Chuẩn gốc'} •{' '}
+                {keepCountInFolderName ? 'Giữ (N)' : 'Bỏ (N)'})
               </span>
-            </label>
+              {showAdvanced ? (
+                <ChevronUp className="h-3.5 w-3.5 text-slate-400" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+              )}
+            </button>
 
-            <label className="flex cursor-pointer items-center gap-2.5 select-none">
-              <input
-                type="checkbox"
-                disabled={isBusy || preserveOriginal}
-                checked={preserveOriginal ? false : convertToJpg}
-                onChange={(e) => setConvertToJpg(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-600 bg-slate-950 text-sky-500 disabled:opacity-40"
-              />
-              <span className={preserveOriginal ? 'text-slate-500' : 'text-slate-300'}>
-                Chuyển sang .JPG chuẩn nếu file gốc là WebP/PNG (Mặc định tắt để giữ nguyên file gốc)
-              </span>
-            </label>
+            {showAdvanced && (
+              <div className="mt-3 space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-700">
+                <label className="flex cursor-pointer items-center gap-2.5 select-none">
+                  <input
+                    type="checkbox"
+                    disabled={isBusy}
+                    checked={preserveOriginal}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setPreserveOriginal(checked);
+                      if (checked) setConvertToJpg(false);
+                    }}
+                    className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                  />
+                  <span className="font-medium text-emerald-700">
+                    Tải File Hình Gốc nguyên bản (Không nén / Không giảm chất lượng)
+                  </span>
+                </label>
 
-            <label className="flex cursor-pointer items-center gap-2.5 select-none">
-              <input
-                type="checkbox"
-                disabled={isBusy}
-                checked={keepCountInFolderName}
-                onChange={(e) => setKeepCountInFolderName(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-600 bg-slate-950 text-rose-500"
-              />
-              <span>
-                Giữ số lượng ảnh <code className="text-rose-300">(N)</code> trong tên thư mục nhóm (VD:{' '}
-                <code className="text-slate-300">패밀리 스위트 오션 A +고층 (42)</code>)
-              </span>
-            </label>
+                <label className="flex cursor-pointer items-center gap-2.5 select-none">
+                  <input
+                    type="checkbox"
+                    disabled={isBusy || preserveOriginal}
+                    checked={preserveOriginal ? false : convertToJpg}
+                    onChange={(e) => setConvertToJpg(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 text-blue-600 disabled:opacity-40"
+                  />
+                  <span className={preserveOriginal ? 'text-slate-400' : 'text-slate-700'}>
+                    Chuyển sang .JPG chuẩn nếu file gốc là WebP/PNG (Mặc định tắt để giữ nguyên file gốc)
+                  </span>
+                </label>
+
+                <label className="flex cursor-pointer items-center gap-2.5 select-none">
+                  <input
+                    type="checkbox"
+                    disabled={isBusy}
+                    checked={keepCountInFolderName}
+                    onChange={(e) => setKeepCountInFolderName(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                  />
+                  <span>
+                    Giữ số lượng ảnh <code className="rounded bg-white px-1 border border-slate-200">(N)</code> trong tên thư mục nhóm
+                  </span>
+                </label>
+              </div>
+            )}
           </div>
         </form>
 
         {isWaitingVerification && (
-          <div className="mt-4 flex flex-col gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-center gap-2.5 text-xs text-amber-200">
-              <ShieldAlert className="h-5 w-5 shrink-0 text-amber-400" />
+          <div className="mt-4 flex flex-col gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-2.5 text-xs text-amber-900">
+              <ShieldAlert className="h-5 w-5 shrink-0 text-amber-600" />
               <span>{job.step}</span>
             </div>
             <button
@@ -347,7 +400,7 @@ export const YanoljaDownloader: React.FC<YanoljaDownloaderProps> = ({
                   onNotify('error', e.message),
                 )
               }
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700"
             >
               <CheckCircle2 className="h-4 w-4" />
               Tôi đã xác minh xong, chạy tiếp
@@ -356,7 +409,7 @@ export const YanoljaDownloader: React.FC<YanoljaDownloaderProps> = ({
         )}
 
         {job.error && (
-          <div className="mt-4 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-300">
+          <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-700">
             {job.error}
           </div>
         )}
@@ -364,58 +417,57 @@ export const YanoljaDownloader: React.FC<YanoljaDownloaderProps> = ({
 
       {/* Progress & Action Bar */}
       {(job.status !== 'idle' || job.groups.length > 0) && (
-        <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 shadow-xl space-y-4">
+        <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <div className="text-sm font-bold text-slate-100">
+              <div className="text-sm font-bold text-slate-900">
                 {job.hotelName ? `Khách sạn: ${job.hotelName}` : 'Tiến trình quét & tải ảnh'}
               </div>
-              <div className="mt-0.5 flex items-center gap-2 text-xs text-slate-400">
-                {isRunning && <Loader2 className="h-3.5 w-3.5 animate-spin text-rose-400" />}
+              <div className="mt-0.5 flex items-center gap-2 text-xs text-slate-500">
+                {isRunning && <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />}
                 <span>{job.step}</span>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
-              <span className="rounded-lg bg-rose-500/15 px-2.5 py-1 text-rose-300">
+              <span className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-700">
                 {job.groups.length} nhóm
               </span>
-              <span className="rounded-lg bg-emerald-500/15 px-2.5 py-1 text-emerald-300">
+              <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-emerald-700">
                 Đã tải: {job.downloadedImages}/{job.totalImages} ảnh
               </span>
-              <span className="rounded-lg bg-sky-500/15 px-2.5 py-1 text-sky-300">
+              <span className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-blue-700">
                 {formatBytes(job.totalBytes)}
               </span>
               {job.failedImages > 0 && (
-                <span className="rounded-lg bg-rose-500/20 px-2.5 py-1 text-rose-300">
+                <span className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-rose-700">
                   Lỗi: {job.failedImages}
                 </span>
               )}
             </div>
           </div>
 
-          <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
+          <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
             <div
-              className="h-full rounded-full bg-gradient-to-r from-rose-500 to-pink-500 transition-all duration-300"
+              className="h-full rounded-full bg-blue-600 transition-all duration-300"
               style={{ width: `${pct}%` }}
             />
           </div>
 
-          {/* Action buttons after download/completion */}
           {job.hotelFolder && job.downloadedImages > 0 && (
-            <div className="flex flex-wrap items-center gap-2.5 border-t border-slate-800 pt-3">
+            <div className="flex flex-wrap items-center gap-2.5 border-t border-slate-100 pt-3">
               <button
                 type="button"
                 onClick={() => openYanoljaFolder(job.jobId)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-100 hover:bg-slate-700"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                <FolderOpen className="h-4 w-4 text-amber-400" />
+                <FolderOpen className="h-4 w-4 text-amber-500" />
                 Mở thư mục trên máy
               </button>
 
               <a
                 href={getYanoljaZipUrl(job.jobId)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700"
               >
                 <Archive className="h-4 w-4" />
                 Tải xuống file .ZIP
@@ -424,28 +476,27 @@ export const YanoljaDownloader: React.FC<YanoljaDownloaderProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenInConverter(job.hotelFolder)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/15 px-3.5 py-2 text-xs font-semibold text-sky-200 hover:bg-sky-500/25"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                <FileImage className="h-4 w-4" />
-                Đẩy sang Tab Chuyển đổi .JPG
+                <FileImage className="h-4 w-4 text-blue-600" />
+                Đẩy sang Bước 2 (.JPG)
               </button>
 
               <button
                 type="button"
                 onClick={() => onOpenInRenamer(job.hotelFolder)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-violet-500/40 bg-violet-500/15 px-3.5 py-2 text-xs font-semibold text-violet-200 hover:bg-violet-500/25"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                <Sparkles className="h-4 w-4" />
-                Đẩy sang Tab Đổi tên _ai.jpg
+                <Sparkles className="h-4 w-4 text-blue-600" />
+                Đẩy sang Đổi tên _ai.jpg
               </button>
             </div>
           )}
 
-          {/* Group List Table */}
           {job.groups.length > 0 && (
-            <div className="max-h-72 overflow-x-auto overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/70">
+            <div className="max-h-72 overflow-x-auto overflow-y-auto rounded-xl border border-slate-200 bg-white">
               <table className="w-full text-left text-xs">
-                <thead className="sticky top-0 bg-slate-950 text-[11px] uppercase text-slate-400">
+                <thead className="sticky top-0 bg-slate-50 text-[11px] uppercase text-slate-500 border-b border-slate-200">
                   <tr>
                     <th className="px-4 py-2.5">STT</th>
                     <th className="px-4 py-2.5">Tên thư mục nhóm</th>
@@ -455,40 +506,40 @@ export const YanoljaDownloader: React.FC<YanoljaDownloaderProps> = ({
                     <th className="px-4 py-2.5">Trạng thái</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/80 text-slate-200">
+                <tbody className="divide-y divide-slate-100 text-slate-700">
                   {job.groups.map((grp, idx) => (
-                    <tr key={grp.groupIndex} className="hover:bg-slate-800/40">
+                    <tr key={grp.groupIndex} className="hover:bg-slate-50">
                       <td className="px-4 py-2 text-slate-400">{idx + 1}</td>
-                      <td className="px-4 py-2 font-semibold text-slate-100">
+                      <td className="px-4 py-2 font-semibold text-slate-900">
                         {grp.folderName}
                       </td>
                       <td className="px-4 py-2">
-                        <span className="font-semibold text-emerald-300">
+                        <span className="font-semibold text-emerald-700">
                           {grp.downloaded}
                         </span>
                         /{grp.total} ảnh
                         {grp.failed > 0 && (
-                          <span className="ml-1 text-rose-400">
+                          <span className="ml-1 text-rose-600">
                             (lỗi {grp.failed})
                           </span>
                         )}
                       </td>
-                      <td className="px-4 py-2 font-mono text-[11px] text-sky-300">
+                      <td className="px-4 py-2 font-mono text-[11px] text-blue-700">
                         {grp.sampleResolution || '—'}
                       </td>
-                      <td className="px-4 py-2 text-slate-300">
+                      <td className="px-4 py-2 text-slate-600">
                         {formatBytes(grp.totalBytes)}
                       </td>
                       <td className="px-4 py-2">
                         <span
                           className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${
                             grp.status === 'done'
-                              ? 'bg-emerald-500/20 text-emerald-300'
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                               : grp.status === 'downloading'
-                                ? 'bg-rose-500/20 text-rose-300'
+                                ? 'bg-blue-50 text-blue-700 border border-blue-200'
                                 : grp.status === 'error'
-                                  ? 'bg-rose-500/30 text-rose-200'
-                                  : 'bg-slate-800 text-slate-400'
+                                  ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                  : 'bg-slate-100 text-slate-500'
                           }`}
                         >
                           {grp.status === 'done'
@@ -509,40 +560,33 @@ export const YanoljaDownloader: React.FC<YanoljaDownloaderProps> = ({
         </section>
       )}
 
-      {/* Console Log */}
-      <section className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/80 shadow-xl">
-        <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
-          <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-            <Terminal className="h-4 w-4 text-rose-400" />
+      {/* Light Console Log */}
+      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+        <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+            <Terminal className="h-4 w-4 text-blue-600" />
             Nhật ký tải ảnh NOL Yanolja
           </div>
-          <span className="text-xs text-slate-400">{job.logs.length} dòng</span>
+          <span className="text-xs text-slate-500">{job.logs.length} dòng</span>
         </div>
         <div
           ref={logBoxRef}
-          className="h-56 overflow-y-auto bg-slate-950 p-4 font-mono text-xs leading-relaxed"
+          className="h-56 overflow-y-auto bg-slate-50 p-4 font-mono text-xs leading-relaxed text-slate-700"
         >
           {job.logs.length === 0 ? (
-            <div className="text-slate-600">
-              Chưa có nhật ký. Hãy dán link khách sạn NOL Yanolja và nhấn Mở Chrome &amp; Tải Toàn Bộ Ảnh Gốc...
+            <div className="text-slate-400">
+              Chưa có nhật ký. Dán link NOL Yanolja và nhấn Mở Chrome &amp; Tải Ảnh Gốc...
             </div>
           ) : (
             job.logs.map((entry, idx) => (
-              <div key={idx} className="mb-1.5 break-words">
-                <span className="text-slate-500">[{entry.timestamp}]</span>{' '}
+              <div key={idx} className="mb-1.5 flex items-start gap-2 break-words">
                 <span
-                  className={
-                    entry.level === 'success'
-                      ? 'text-emerald-400'
-                      : entry.level === 'warn'
-                        ? 'text-amber-300'
-                        : entry.level === 'error'
-                          ? 'text-rose-400'
-                          : 'text-sky-300'
-                  }
-                >
-                  {entry.message}
+                  className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${logDotColor(entry.level)}`}
+                />
+                <span className="shrink-0 text-slate-400">
+                  [{entry.timestamp}]
                 </span>
+                <span className={logTextColor(entry.level)}>{entry.message}</span>
               </div>
             ))
           )}
