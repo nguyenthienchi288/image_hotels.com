@@ -33,7 +33,19 @@ export class NaverMapController {
 
   @Get('status')
   getStatus() {
-    return this.naverMapService.getSyncPayload();
+    return this.naverMapService.getSession();
+  }
+
+  @Get('session')
+  getSession() {
+    return this.naverMapService.getSession();
+  }
+
+  @Get('image')
+  serveImage(@Query('path') relPath: string, @Res() res: Response) {
+    const absPath = this.naverMapService.resolveSafeImagePath(relPath);
+    res.setHeader('Cache-Control', 'no-cache');
+    return res.sendFile(absPath);
   }
 
   @Post('start')
@@ -46,11 +58,48 @@ export class NaverMapController {
     return this.naverMapService.stopJob();
   }
 
+  @Post('clear-session')
+  clearSession() {
+    return this.naverMapService.clearSession();
+  }
+
   @Post('delete-photo')
   deletePhoto(
     @Body() body: { jobId?: string; placeId: string; photoId: string },
   ) {
     return this.naverMapService.deletePhoto(body);
+  }
+
+  @Post('toggle-place')
+  togglePlace(
+    @Body() body: { jobId?: string; placeId: string; selected: boolean },
+  ) {
+    return this.naverMapService.togglePlaceSelected(body);
+  }
+
+  @Post('toggle-all')
+  toggleAll(@Body() body: { jobId?: string; selected: boolean }) {
+    return this.naverMapService.toggleAllPlacesSelected(body);
+  }
+
+  @Post('rename-place')
+  renamePlace(
+    @Body() body: { jobId?: string; placeId: string; newNameEn: string },
+  ) {
+    return this.naverMapService.renamePlaceEn(body);
+  }
+
+  @Post('recalculate-distance')
+  recalculateDistance(
+    @Body()
+    body: {
+      jobId?: string;
+      referenceBuilding: string;
+      cdpUrl?: string;
+      autoLaunchChrome?: boolean;
+    },
+  ) {
+    return this.naverMapService.recalculateDistance(body);
   }
 
   @Post('open-folder')
@@ -87,7 +136,9 @@ export class NaverMapController {
   async downloadZip(@Param('jobId') jobId: string, @Res() res: Response) {
     const job = this.naverMapService.getJobById(jobId);
     if (!job || !job.outputPath) {
-      throw new NotFoundException('Không tìm thấy dữ liệu tải xuống cho phiên quét này.');
+      throw new NotFoundException(
+        'Không tìm thấy dữ liệu tải xuống cho phiên quét này.',
+      );
     }
 
     const baseDir = path.resolve(job.outputPath);
@@ -97,6 +148,13 @@ export class NaverMapController {
     }
     if (!fs.existsSync(baseDir)) {
       throw new NotFoundException('Thư mục lưu trữ không tồn tại.');
+    }
+
+    const selectedPlaces = job.places.filter((p) => p.selected !== false);
+    if (selectedPlaces.length === 0) {
+      throw new BadRequestException(
+        'Chưa có địa điểm nào được chọn để đóng gói .ZIP.',
+      );
     }
 
     const folderLabel = path.basename(baseDir) || 'naver_map_nearby';
@@ -120,7 +178,32 @@ export class NaverMapController {
     });
 
     archive.pipe(res);
-    archive.directory(baseDir, folderLabel);
+
+    // Đóng gói chỉ các địa điểm và hình ảnh đã được người dùng duyệt chọn
+    for (const place of selectedPlaces) {
+      const placeDirName =
+        path.basename(place.folderPath) ||
+        `${String(place.indexInCategory).padStart(2, '0')}_${place.safeNameEn}`;
+      for (const photo of place.photos) {
+        if (photo.filePath && fs.existsSync(photo.filePath)) {
+          const entryName = `${folderLabel}/${place.categoryGroupEn}/${placeDirName}/${photo.fileName}`;
+          archive.file(photo.filePath, { name: entryName });
+        }
+      }
+    }
+
+    const summaryPayload = {
+      jobId: job.jobId,
+      buildingQuery: job.buildingQuery,
+      buildingNameEn: job.buildingNameEn,
+      exportedAt: new Date().toISOString(),
+      selectedPlacesCount: selectedPlaces.length,
+      places: selectedPlaces,
+    };
+    archive.append(JSON.stringify(summaryPayload, null, 2), {
+      name: `${folderLabel}/places_summary.json`,
+    });
+
     await archive.finalize();
   }
 }

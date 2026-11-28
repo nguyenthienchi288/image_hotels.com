@@ -34,14 +34,17 @@ export class NaverMapGateway implements OnGatewayConnection {
 
   emitStatus(state: NaverMapJobState) {
     this.server.emit('naver-map:status', state);
+    this.server.emit('progress', state);
   }
 
   emitLog(entry: NaverMapLogEntry) {
     this.server.emit('naver-map:log', entry);
+    this.server.emit('log', entry);
   }
 
   emitPlace(place: NaverMapPlace) {
     this.server.emit('naver-map:place', place);
+    this.server.emit('place_scraped', place);
   }
 
   emitComplete(state: NaverMapJobState) {

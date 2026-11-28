@@ -606,6 +606,96 @@ export async function openNaverMapFolder(jobId?: string): Promise<void> {
   });
 }
 
+export async function getNaverMapSession(): Promise<{
+  job: NaverMapJobState;
+  cdp: NaverMapCdpStatus;
+}> {
+  const res = await fetch('/api/naver-map/session');
+  if (!res.ok) {
+    throw new Error('Không lấy được phiên làm việc Naver Map.');
+  }
+  return res.json();
+}
+
+export async function clearNaverMapSession(): Promise<NaverMapJobState> {
+  const res = await fetch('/api/naver-map/clear-session', {
+    method: 'POST',
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.message || 'Không xóa được phiên làm việc.');
+  }
+  return res.json();
+}
+
+export async function toggleNaverMapPlace(params: {
+  jobId?: string;
+  placeId: string;
+  selected: boolean;
+}): Promise<NaverMapJobState> {
+  const res = await fetch('/api/naver-map/toggle-place', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.message || 'Không cập nhật được lựa chọn địa điểm.');
+  }
+  return res.json();
+}
+
+export async function toggleAllNaverMapPlaces(params: {
+  jobId?: string;
+  selected: boolean;
+}): Promise<NaverMapJobState> {
+  const res = await fetch('/api/naver-map/toggle-all', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.message || 'Không cập nhật được tất cả lựa chọn.');
+  }
+  return res.json();
+}
+
+export async function renameNaverMapPlace(params: {
+  jobId?: string;
+  placeId: string;
+  newNameEn: string;
+}): Promise<NaverMapJobState> {
+  const res = await fetch('/api/naver-map/rename-place', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.message || 'Không đổi được tên tiếng Anh địa điểm.');
+  }
+  return res.json();
+}
+
+export async function recalculateNaverMapDistance(params: {
+  jobId?: string;
+  referenceBuilding: string;
+}): Promise<NaverMapJobState> {
+  const res = await fetch('/api/naver-map/recalculate-distance', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(
+      err.message || 'Không tính được khoảng cách km từ tòa nhà gốc.',
+    );
+  }
+  return res.json();
+}
+
 export function getNaverMapZipUrl(jobId: string): string {
   return `/api/naver-map/download-zip/${encodeURIComponent(jobId)}`;
 }

@@ -19,9 +19,19 @@ export type NaverMapJobStatus =
   | 'stopped'
   | 'error';
 
+export interface NaverMapBuildingOrigin {
+  nameKo: string;
+  nameEn: string;
+  lat: number;
+  lng: number;
+  placeId?: string;
+}
+
 export interface StartNaverMapDto {
   mode: NaverMapScanMode;
   buildingQuery?: string;
+  referenceBuilding?: string;
+  directUrl?: string;
   categories?: NaverMapPresetCategory[];
   customKeyword?: string;
   maxPlacesPerCategory?: number;
@@ -51,17 +61,20 @@ export interface NaverMapPhoto {
   relativePath: string;
   filePath: string;
   localUrl: string;
+  previewUrl: string;
   originalUrl: string;
   resolvedUrl: string;
   width: number;
   height: number;
   sizeBytes: number;
+  sizeKB: number;
   isOfficial: boolean;
 }
 
 export interface NaverMapPlace {
   placeId: string;
   indexInCategory: number;
+  selected: boolean;
   categoryKey: NaverMapCategoryKey;
   categoryGroupEn: string;
   categoryGroupVi: string;
@@ -74,8 +87,21 @@ export interface NaverMapPlace {
   rating?: string;
   reviewCount?: string;
   addressKo?: string;
+  roadAddressKo?: string;
+  addressEn?: string;
+  phone?: string;
+  businessHours?: string;
+  descriptionKo?: string;
+  summaryVi?: string;
   naverUrl: string;
+  naverDirectionsUrl?: string;
   folderPath: string;
+  lat?: number;
+  lng?: number;
+  distanceMeters?: number;
+  distanceKm?: number;
+  walkingDistanceKm?: number;
+  walkingMinutes?: number;
   photos: NaverMapPhoto[];
 }
 
@@ -90,7 +116,10 @@ export interface NaverMapJobState {
   status: NaverMapJobStatus;
   mode: NaverMapScanMode;
   buildingQuery: string;
+  parsedInputKeyword?: string;
   buildingNameEn: string;
+  buildingCoords?: { lat: number; lng: number };
+  buildingOrigin?: NaverMapBuildingOrigin;
   outputPath: string;
   step: string;
   currentCategoryLabel: string;
@@ -103,6 +132,7 @@ export interface NaverMapJobState {
   places: NaverMapPlace[];
   logs: NaverMapLogEntry[];
   startedAt: number;
+  lastUpdatedAt: number;
   completedAt?: number;
   error?: string;
 }

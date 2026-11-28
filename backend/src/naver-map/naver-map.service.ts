@@ -8,10 +8,11 @@ import axios from 'axios';
 import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
-import { Browser, chromium, Frame, Page } from 'playwright';
+import { Browser, chromium, Frame, Page, Response as PwResponse } from 'playwright';
 import sharp from 'sharp';
 import { NaverMapGateway } from './naver-map.gateway';
 import {
+  NaverMapBuildingOrigin,
   NaverMapCategoryKey,
   NaverMapCdpStatus,
   NaverMapCdpTab,
@@ -22,6 +23,16 @@ import {
   NaverMapPresetCategory,
   StartNaverMapDto,
 } from './naver-map.types';
+import {
+  buildNaverPlaceUrl,
+  buildNaverWalkDirectionsUrl,
+  computeDistanceMetrics,
+  extractZoomFromNaverUrl,
+  normalizeKoreaCoords,
+  parseNaverInput,
+  toSafeAsciiName,
+  unwrapNaverImageUrl,
+} from './naver-map.utils';
 
 interface CategorySearchTask {
   key: NaverMapCategoryKey;
@@ -30,18 +41,51 @@ interface CategorySearchTask {
   groupVi: string;
 }
 
-interface SearchListItem {
-  index: number;
+interface Phase1PlaceCandidate {
+  placeId: string;
   nameKo: string;
   categoryKo: string;
+  lat?: number;
+  lng?: number;
+  distanceMeters?: number;
   rating?: string;
   reviewCount?: string;
+  addressKo?: string;
+  roadAddressKo?: string;
+  phone?: string;
+  businessHours?: string;
+  descriptionKo?: string;
+  seedPhotos: string[];
 }
 
 interface CandidateImage {
   rawUrl: string;
   originalUrl: string;
   isOfficial: boolean;
+}
+
+interface InterceptedPlaceData {
+  id: string;
+  name?: string;
+  category?: string;
+  lat?: number;
+  lng?: number;
+  isAd?: boolean;
+  address?: string;
+  roadAddress?: string;
+  phone?: string;
+  rating?: string;
+  reviewCount?: string;
+  businessHours?: string;
+  description?: string;
+  photos: string[];
+}
+
+interface BuildingAnchorCandidate {
+  nameKo: string;
+  placeId?: string;
+  lat: number;
+  lng: number;
 }
 
 const PRESET_CATEGORY_MAP: Record<
@@ -122,11 +166,15 @@ const KO_CATEGORY_DICT: Record<string, { en: string; vi: string }> = {
 const CHROME_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
+const JUNK_IMAGE_REGEX =
+  /(icon|logo|marker|sprite|badge|emoji|profile|avatar|static\.naver\.net\/maps|data:image|\.svg|\.gif|placeholder|btn_|ic_)/i;
+
 const EMPTY_JOB = (): NaverMapJobState => ({
   jobId: '',
   status: 'idle',
   mode: 'building_around',
   buildingQuery: '',
+  parsedInputKeyword: '',
   buildingNameEn: '',
   outputPath: '',
   step: 'Sẵn sàng quét Naver Map',
@@ -140,6 +188,7 @@ const EMPTY_JOB = (): NaverMapJobState => ({
   places: [],
   logs: [],
   startedAt: 0,
+  lastUpdatedAt: Date.now(),
 });
 
 @Injectable()
@@ -154,6 +203,10 @@ export class NaverMapService {
   private readonly translationCachePath = path.resolve(
     this.downloadsRoot,
     'naver-map-translation-cache.json',
+  );
+  private readonly latestSessionPath = path.resolve(
+    this.naverOutputRoot,
+    'latest-session.json',
   );
 
   private translationCache: Record<string, string> = {};
@@ -170,13 +223,26 @@ export class NaverMapService {
   private isRunning = false;
   private stopRequested = false;
 
+  private seenPlaceIds = new Set<string>();
+  private buildingOrigin: NaverMapBuildingOrigin | null = null;
+
+  private interceptedPlaces = new Map<string, InterceptedPlaceData>();
+  private allSearchOrder: string[] = [];
+  private allSearchBuildingAnchor: BuildingAnchorCandidate | null = null;
+  private activePlaceIdForIntercept: string | null = null;
+  private activePlaceInterceptedPhotos: string[] = [];
+
   constructor(private readonly gateway: NaverMapGateway) {
     fs.mkdirSync(this.naverOutputRoot, { recursive: true });
     this.loadTranslationCache();
-    this.gateway.registerStateProvider(() => this.getSyncPayload());
+    this.restoreLatestSession();
+    this.gateway.registerStateProvider(() => this.getSession());
   }
 
-  getSyncPayload() {
+  getSession() {
+    if (!this.currentJob.jobId) {
+      this.restoreLatestSession();
+    }
     return {
       job: this.currentJob,
       cdp: this.cdpState,
@@ -185,7 +251,44 @@ export class NaverMapService {
 
   getJobById(jobId?: string): NaverMapJobState | undefined {
     if (!jobId) return this.currentJob;
-    return this.jobs.get(jobId) || (this.currentJob.jobId === jobId ? this.currentJob : undefined);
+    return (
+      this.jobs.get(jobId) ||
+      (this.currentJob.jobId === jobId ? this.currentJob : undefined)
+    );
+  }
+
+  resolveSafeImagePath(relPath: string): string {
+    const cleanRel = (relPath || '').replace(/^\/+/, '');
+    if (!cleanRel) {
+      throw new BadRequestException('Thiếu đường dẫn ảnh.');
+    }
+    const normalized = path.resolve(this.naverOutputRoot, cleanRel);
+    if (!normalized.startsWith(this.naverOutputRoot + path.sep)) {
+      throw new BadRequestException('Đường dẫn ảnh không hợp lệ.');
+    }
+    if (!fs.existsSync(normalized)) {
+      throw new NotFoundException('Không tìm thấy file ảnh trên ổ đĩa.');
+    }
+    return normalized;
+  }
+
+  clearSession(): NaverMapJobState {
+    if (this.isRunning) {
+      throw new BadRequestException(
+        'Đang chạy tiến trình quét, vui lòng bấm Dừng trước khi xóa phiên.',
+      );
+    }
+    this.currentJob = EMPTY_JOB();
+    this.buildingOrigin = null;
+    try {
+      if (fs.existsSync(this.latestSessionPath)) {
+        fs.unlinkSync(this.latestSessionPath);
+      }
+    } catch {
+      // ignore
+    }
+    this.emitJobStatus();
+    return this.currentJob;
   }
 
   private normalizeCdpUrl(raw?: string): string {
@@ -197,26 +300,94 @@ export class NaverMapService {
     return new Date().toLocaleTimeString('vi-VN', { hour12: false });
   }
 
-  private addLog(
-    level: NaverMapLogEntry['level'],
-    message: string,
-  ) {
+  private addLog(level: NaverMapLogEntry['level'], message: string) {
     const entry: NaverMapLogEntry = {
       timestamp: this.formatTime(),
       level,
       message,
     };
     this.currentJob.logs.push(entry);
-    if (this.currentJob.logs.length > 500) {
+    if (this.currentJob.logs.length > 600) {
       this.currentJob.logs.shift();
     }
+    this.currentJob.lastUpdatedAt = Date.now();
     this.gateway.emitLog(entry);
     this.logger.log(`[${level}] ${message}`);
   }
 
   private emitJobStatus() {
+    this.currentJob.lastUpdatedAt = Date.now();
     this.gateway.emitStatus({ ...this.currentJob });
   }
+
+  private buildPreviewUrl(relPath: string): string {
+    const unixRel = relPath.replace(/\\/g, '/');
+    return `/api/naver-map/image?path=${encodeURIComponent(unixRel)}&t=${Date.now()}`;
+  }
+
+  private buildStaticLocalUrl(relPath: string): string {
+    const segments = relPath
+      .replace(/\\/g, '/')
+      .split('/')
+      .filter(Boolean)
+      .map((s) => encodeURIComponent(s));
+    return `/downloads/naver-map/${segments.join('/')}`;
+  }
+
+  // ==================== SESSION PERSISTENCE ====================
+
+  private persistLatestSession() {
+    if (!this.currentJob.jobId) return;
+    try {
+      fs.mkdirSync(this.naverOutputRoot, { recursive: true });
+      fs.writeFileSync(
+        this.latestSessionPath,
+        JSON.stringify(this.currentJob, null, 2),
+        'utf-8',
+      );
+    } catch {
+      // ignore
+    }
+  }
+
+  private restoreLatestSession() {
+    try {
+      if (!fs.existsSync(this.latestSessionPath)) return;
+      const raw = fs.readFileSync(this.latestSessionPath, 'utf-8');
+      const parsed = JSON.parse(raw) as NaverMapJobState;
+      if (!parsed || !parsed.jobId) return;
+
+      if (parsed.status === 'running') {
+        parsed.status = 'stopped';
+        parsed.step = 'Phiên trước đã dừng do khởi động lại máy chủ.';
+      }
+
+      parsed.places = (parsed.places || []).map((place) => ({
+        ...place,
+        selected: place.selected !== false,
+        photos: (place.photos || [])
+          .filter((ph) => ph.filePath && fs.existsSync(ph.filePath))
+          .map((ph) => ({
+            ...ph,
+            sizeKB: ph.sizeKB || Math.round((ph.sizeBytes || 0) / 1024),
+            previewUrl: ph.previewUrl || this.buildPreviewUrl(ph.relativePath),
+          })),
+      }));
+      parsed.totalPlacesFound = parsed.places.length;
+      parsed.totalPhotosSaved = parsed.places.reduce(
+        (sum, p) => sum + p.photos.length,
+        0,
+      );
+
+      this.currentJob = parsed;
+      this.buildingOrigin = parsed.buildingOrigin || null;
+      this.jobs.set(parsed.jobId, parsed);
+    } catch {
+      // ignore
+    }
+  }
+
+  // ==================== TRANSLATION CACHE ====================
 
   private loadTranslationCache() {
     try {
@@ -241,7 +412,7 @@ export class NaverMapService {
         'utf-8',
       );
     } catch {
-      // ignore disk cache write error
+      // ignore
     }
   }
 
@@ -251,19 +422,6 @@ export class NaverMapService {
 
   private isAsciiOnly(text: string): boolean {
     return !/[^\x00-\x7F]/.test(text || '');
-  }
-
-  private toSafeAsciiName(input: string, fallback: string): string {
-    const clean = (input || '')
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/đ/g, 'd')
-      .replace(/Đ/g, 'D')
-      .replace(/[^a-zA-Z0-9]+/g, '_')
-      .replace(/^_+|_+$/g, '')
-      .replace(/_+/g, '_')
-      .slice(0, 60);
-    return clean || fallback;
   }
 
   private extractGoogleTranslateChunks(data: unknown): string {
@@ -295,12 +453,8 @@ export class NaverMapService {
     const text = (rawText || '').normalize('NFC').trim();
     if (!text) return '';
 
-    if (targetLang === 'ko' && this.containsHangul(text)) {
-      return text;
-    }
-    if (targetLang === 'en' && this.isAsciiOnly(text)) {
-      return text;
-    }
+    if (targetLang === 'ko' && this.containsHangul(text)) return text;
+    if (targetLang === 'en' && this.isAsciiOnly(text)) return text;
 
     const dictHit = KO_CATEGORY_DICT[text];
     if (dictHit) {
@@ -316,7 +470,6 @@ export class NaverMapService {
     const headers = { 'User-Agent': CHROME_UA };
     let result: string | null = null;
 
-    // 1. translate.googleapis.com
     try {
       const res = await axios.get(
         'https://translate.googleapis.com/translate_a/single',
@@ -335,10 +488,9 @@ export class NaverMapService {
       const joined = this.extractGoogleTranslateChunks(res.data);
       if (joined) result = joined;
     } catch {
-      // try fallback
+      // fallback
     }
 
-    // 2. translate.google.com
     if (!result) {
       try {
         const res = await axios.get(
@@ -358,11 +510,10 @@ export class NaverMapService {
         const joined = this.extractGoogleTranslateChunks(res.data);
         if (joined) result = joined;
       } catch {
-        // try fallback
+        // fallback
       }
     }
 
-    // 3. MyMemory fallback
     if (!result) {
       try {
         const srcLang = this.detectSourceLangForMyMemory(text);
@@ -378,7 +529,7 @@ export class NaverMapService {
           }
         }
       } catch {
-        // fallback exhausted
+        // exhausted
       }
     }
 
@@ -398,26 +549,23 @@ export class NaverMapService {
     if (!cleanKo) {
       return { categoryEn: 'Place', categoryVi: 'Địa điểm' };
     }
-
     if (KO_CATEGORY_DICT[cleanKo]) {
       return {
         categoryEn: KO_CATEGORY_DICT[cleanKo].en,
         categoryVi: KO_CATEGORY_DICT[cleanKo].vi,
       };
     }
-
     const [en, vi] = await Promise.all([
       this.translateText(cleanKo, 'en'),
       this.translateText(cleanKo, 'vi'),
     ]);
-
     return {
       categoryEn: en || cleanKo,
       categoryVi: vi || en || cleanKo,
     };
   }
 
-  // ==================== CHROME CDP 9222 ====================
+  // ==================== CHROME CDP 9222 MANAGEMENT ====================
 
   private isNaverMapUrl(url: string): boolean {
     const lower = (url || '').toLowerCase();
@@ -451,7 +599,7 @@ export class NaverMapService {
         message:
           naverTabs.length > 0
             ? `Đã kết nối Chrome 9222 (${naverTabs.length} tab Naver Map / ${pages.length} tab)`
-            : `Đã kết nối Chrome 9222 (${pages.length} tab đang mở, chưa có tab Naver Map)`,
+            : `Đã kết nối Chrome 9222 (${pages.length} tab đang mở, sẵn sàng mở Naver Map)`,
       };
       this.cdpState = status;
       this.gateway.emitCdp(status);
@@ -462,7 +610,8 @@ export class NaverMapService {
         cdpUrl,
         allTabsCount: 0,
         naverTabs: [],
-        message: 'Chưa phát hiện cổng Chrome 9222',
+        message:
+          'Chưa phát hiện cổng Chrome 9222 (sẽ tự khởi chạy khi bấm Mở hoặc Bắt đầu)',
       };
       this.cdpState = status;
       this.gateway.emitCdp(status);
@@ -491,50 +640,55 @@ export class NaverMapService {
     );
   }
 
-  async openNaverMapOnChrome(rawCdpUrl?: string): Promise<NaverMapCdpStatus> {
-    const cdpUrl = this.normalizeCdpUrl(rawCdpUrl);
+  private async ensureChrome9222Running(
+    cdpUrl: string,
+  ): Promise<NaverMapCdpStatus> {
     let status = await this.checkCdpStatus(cdpUrl);
+    if (status.connected) return status;
 
-    if (!status.connected) {
-      const parsed = new URL(cdpUrl);
-      const port = parsed.port || '9222';
-      const chromePath = this.findChromeExecutable();
-      fs.mkdirSync(this.workingProfileDir, { recursive: true });
+    const parsed = new URL(cdpUrl);
+    const port = parsed.port || '9222';
+    const chromePath = this.findChromeExecutable();
+    fs.mkdirSync(this.workingProfileDir, { recursive: true });
 
-      this.addLog(
-        'info',
-        `Đang khởi chạy Chrome làm việc (port ${port}) và mở https://map.naver.com...`,
-      );
+    this.addLog(
+      'info',
+      `Đang tự động khởi chạy Chrome thật (port ${port}) với https://map.naver.com...`,
+    );
 
-      const child = spawn(
-        chromePath,
-        [
-          `--remote-debugging-port=${port}`,
-          `--user-data-dir=${this.workingProfileDir}`,
-          '--start-maximized',
-          '--no-first-run',
-          '--no-default-browser-check',
-          'https://map.naver.com',
-        ],
-        { detached: true, stdio: 'ignore' },
-      );
-      child.unref();
+    const child = spawn(
+      chromePath,
+      [
+        `--remote-debugging-port=${port}`,
+        `--user-data-dir=${this.workingProfileDir}`,
+        '--start-maximized',
+        '--no-first-run',
+        '--no-default-browser-check',
+        'https://map.naver.com',
+      ],
+      { detached: true, stdio: 'ignore' },
+    );
+    child.unref();
 
-      for (let i = 0; i < 15; i++) {
-        await new Promise((r) => setTimeout(r, 700));
-        status = await this.checkCdpStatus(cdpUrl);
-        if (status.connected) break;
-      }
-
-      if (!status.connected) {
-        throw new BadRequestException(
-          `Không thể kết nối Chrome qua cổng ${port} sau khi khởi chạy.`,
-        );
-      }
-      return status;
+    for (let i = 0; i < 16; i++) {
+      await new Promise((r) => setTimeout(r, 700));
+      status = await this.checkCdpStatus(cdpUrl);
+      if (status.connected) break;
     }
 
-    // Đã có Chrome 9222 -> reuse tab map.naver.com hoặc mở thêm 1 tab mới (KHÔNG đóng tab khác)
+    if (!status.connected) {
+      throw new BadRequestException(
+        `Không thể kết nối Chrome qua cổng ${port} sau khi tự khởi chạy.`,
+      );
+    }
+
+    return status;
+  }
+
+  async openNaverMapOnChrome(rawCdpUrl?: string): Promise<NaverMapCdpStatus> {
+    const cdpUrl = this.normalizeCdpUrl(rawCdpUrl);
+    await this.ensureChrome9222Running(cdpUrl);
+
     let browser: Browser | null = null;
     try {
       browser = await chromium.connectOverCDP(cdpUrl, { timeout: 6000 });
@@ -543,7 +697,7 @@ export class NaverMapService {
 
       if (existingNaver) {
         await existingNaver.bringToFront().catch(() => undefined);
-        this.addLog('info', 'Đã chuyển sang tab Naver Map đang mở trên Chrome 9222.');
+        this.addLog('info', 'Đã chuyển cửa sổ Chrome 9222 lên tab Naver Map.');
       } else {
         const ctx = browser.contexts()[0];
         if (ctx) {
@@ -555,12 +709,11 @@ export class NaverMapService {
             })
             .catch(() => undefined);
           await newPage.bringToFront().catch(() => undefined);
-          this.addLog('success', 'Đã mở thêm 1 tab Naver Map mới trên Chrome 9222.');
+          this.addLog('success', 'Đã mở tab Naver Map mới trên Chrome 9222.');
         }
       }
     } finally {
       if (browser) {
-        // Với connectOverCDP, browser.close() chỉ ngắt kết nối Playwright, KHÔNG đóng cửa sổ Chrome
         await browser.close().catch(() => undefined);
       }
     }
@@ -572,14 +725,16 @@ export class NaverMapService {
     cdpUrl: string,
     requireExistingNaverTab: boolean,
   ): Promise<{ browser: Browser; page: Page }> {
+    await this.ensureChrome9222Running(cdpUrl);
+
     let browser: Browser;
     try {
       browser = await chromium.connectOverCDP(cdpUrl, { timeout: 6000 });
     } catch (err) {
       throw new BadRequestException(
-        `Không kết nối được Chrome CDP (${cdpUrl}). Vui lòng bấm "Mở Naver Map trên Chrome 9222" trước. (${
+        `Không kết nối được Chrome CDP (${cdpUrl}): ${
           err instanceof Error ? err.message : String(err)
-        })`,
+        }`,
       );
     }
 
@@ -588,7 +743,6 @@ export class NaverMapService {
     const naverPages = pages.filter((p) => this.isNaverMapUrl(p.url()));
 
     if (naverPages.length > 0) {
-      // Ưu tiên tab đã có /p/search hoặc /p/entry
       const activeNaver =
         naverPages.find((p) => /\/p\/(search|entry)/i.test(p.url())) ||
         naverPages[0];
@@ -599,14 +753,16 @@ export class NaverMapService {
     if (requireExistingNaverTab) {
       await browser.close().catch(() => undefined);
       throw new BadRequestException(
-        'Chế độ 2 yêu cầu đang mở sẵn tab https://map.naver.com có danh sách địa điểm trên Chrome 9222.',
+        'Chế độ 2 yêu cầu đang mở sẵn tab https://map.naver.com trên Chrome 9222 (hoặc dán trực tiếp link danh mục Naver Map).',
       );
     }
 
     const ctx = contexts[0];
     if (!ctx) {
       await browser.close().catch(() => undefined);
-      throw new BadRequestException('Chrome 9222 chưa có browser context hợp lệ.');
+      throw new BadRequestException(
+        'Chrome 9222 chưa có browser context hợp lệ.',
+      );
     }
 
     const page = await ctx.newPage();
@@ -614,7 +770,406 @@ export class NaverMapService {
     return { browser, page };
   }
 
-  // ==================== JOB CONTROL ====================
+  // ==================== RESOLVE BUILDING ORIGIN & COORDS ====================
+
+  private extractOriginFromAllSearchJson(
+    json: unknown,
+    fallbackName: string,
+  ): BuildingAnchorCandidate | null {
+    const root = json as {
+      result?: {
+        place?: { list?: Array<Record<string, unknown>> };
+        address?: {
+          list?: Array<Record<string, unknown>>;
+          roadAddress?: { list?: Array<Record<string, unknown>> };
+          jibunsAddress?: { list?: Array<Record<string, unknown>> };
+        };
+      };
+    };
+
+    const placeList = root?.result?.place?.list;
+    if (Array.isArray(placeList) && placeList.length > 0) {
+      const firstPlace =
+        placeList.find(
+          (item) =>
+            !item?.isAd && !item?.adId && !item?.sponsor && item?.type !== 'ad',
+        ) || placeList[0];
+      if (firstPlace) {
+        const coords = normalizeKoreaCoords(firstPlace.x, firstPlace.y);
+        if (coords) {
+          return {
+            nameKo: String(firstPlace.name || fallbackName).trim(),
+            placeId: firstPlace.id ? String(firstPlace.id).trim() : undefined,
+            lat: coords.lat,
+            lng: coords.lng,
+          };
+        }
+      }
+    }
+
+    const addrCandidates = [
+      ...(Array.isArray(root?.result?.address?.list)
+        ? root.result.address.list
+        : []),
+      ...(Array.isArray(root?.result?.address?.roadAddress?.list)
+        ? root.result.address.roadAddress.list
+        : []),
+      ...(Array.isArray(root?.result?.address?.jibunsAddress?.list)
+        ? root.result.address.jibunsAddress.list
+        : []),
+    ];
+
+    for (const addr of addrCandidates) {
+      const coords = normalizeKoreaCoords(addr?.x, addr?.y);
+      if (coords) {
+        const nameKo = String(
+          addr?.name ||
+            addr?.fullAddress ||
+            addr?.roadAddress ||
+            fallbackName,
+        ).trim();
+        return {
+          nameKo,
+          lat: coords.lat,
+          lng: coords.lng,
+        };
+      }
+    }
+
+    return null;
+  }
+
+  private async fetchAllSearchJson(
+    query: string,
+    mapPage?: Page,
+  ): Promise<unknown | null> {
+    if (!query.trim()) return null;
+
+    const searchCoord = this.buildingOrigin
+      ? `${this.buildingOrigin.lng};${this.buildingOrigin.lat}`
+      : '127.0276;37.4979';
+
+    const hasResultData = (data: unknown): boolean => {
+      const rec = data as {
+        result?: {
+          ncaptcha?: unknown;
+          place?: { list?: unknown[] };
+          address?: { list?: unknown[] };
+        };
+      };
+      if (!rec?.result || rec.result.ncaptcha) return false;
+      const pLen = Array.isArray(rec.result.place?.list)
+        ? rec.result.place!.list!.length
+        : 0;
+      const aLen = Array.isArray(rec.result.address?.list)
+        ? rec.result.address!.list!.length
+        : 0;
+      return pLen > 0 || aLen > 0;
+    };
+
+    if (mapPage) {
+      try {
+        const res = await mapPage.evaluate(
+          async ({ q, coord }: { q: string; coord: string }) => {
+            const r = await fetch(
+              `/p/api/search/allSearch?query=${encodeURIComponent(q)}&type=all&searchCoord=${encodeURIComponent(coord)}`,
+              { credentials: 'include' },
+            );
+            if (!r.ok) return null;
+            return r.json();
+          },
+          { q: query, coord: searchCoord },
+        );
+        if (hasResultData(res)) return res;
+      } catch {
+        // fallback
+      }
+    }
+
+    try {
+      const resp = await axios.get(
+        'https://map.naver.com/p/api/search/allSearch',
+        {
+          params: { query, type: 'all', searchCoord },
+          timeout: 8000,
+          headers: {
+            'User-Agent': CHROME_UA,
+            Referer: 'https://map.naver.com/',
+            Accept: 'application/json, text/plain, */*',
+          },
+        },
+      );
+      if (hasResultData(resp.data)) return resp.data;
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async resolveBuildingCoordinates(
+    rawInput: string,
+    mapPage?: Page,
+  ): Promise<NaverMapBuildingOrigin | null> {
+    const cleanRaw = (rawInput || '').trim();
+    if (!cleanRaw) return null;
+
+    // 0. Hỗ trợ nhập trực tiếp tọa độ "lat, lng" (ví dụ: 37.4923, 127.0123)
+    const coordMatch = cleanRaw.match(
+      /^\s*(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)\s*$/,
+    );
+    if (coordMatch) {
+      const directCoords = normalizeKoreaCoords(coordMatch[2], coordMatch[1]);
+      if (directCoords) {
+        return {
+          nameKo: cleanRaw,
+          nameEn: `Pin (${directCoords.lat.toFixed(4)}, ${directCoords.lng.toFixed(4)})`,
+          lat: directCoords.lat,
+          lng: directCoords.lng,
+        };
+      }
+    }
+
+    const parsed = parseNaverInput(cleanRaw);
+    const keyword = parsed.keyword || cleanRaw;
+
+    let anchor: BuildingAnchorCandidate | null = null;
+
+    // 1. Kiểm tra nếu allSearch interceptor vừa bắt được tọa độ tòa nhà
+    if (this.allSearchBuildingAnchor) {
+      anchor = { ...this.allSearchBuildingAnchor };
+    }
+
+    // 2. Ưu tiên gọi /p/api/search/allSearch trong Chrome 9222 (hoặc backend axios)
+    if (!anchor) {
+      const json = await this.fetchAllSearchJson(keyword, mapPage);
+      if (json) {
+        anchor = this.extractOriginFromAllSearchJson(json, keyword);
+      }
+    }
+
+    // 3. Thử đọc __APOLLO_STATE__ trên các frame nếu đang mở Chrome
+    if (!anchor && mapPage) {
+      const fromFrames = await this.extractAnchorCoordsFromFrames(mapPage);
+      if (fromFrames) {
+        anchor = {
+          nameKo: keyword,
+          placeId: parsed.placeId,
+          lat: fromFrames.lat,
+          lng: fromFrames.lng,
+        };
+      }
+    }
+
+    // 4. Fallback Nominatim OpenStreetMap
+    if (!anchor) {
+      try {
+        const nom = await axios.get<
+          Array<{ lat?: string; lon?: string; display_name?: string }>
+        >('https://nominatim.openstreetmap.org/search', {
+          params: {
+            format: 'json',
+            countrycodes: 'kr',
+            limit: '1',
+            q: keyword,
+          },
+          timeout: 7000,
+          headers: { 'User-Agent': 'HotelsImageSuite/1.0' },
+        });
+        const hit = Array.isArray(nom.data) ? nom.data[0] : undefined;
+        const coords = hit ? normalizeKoreaCoords(hit.lon, hit.lat) : null;
+        if (coords) {
+          anchor = {
+            nameKo: keyword,
+            placeId: parsed.placeId,
+            lat: coords.lat,
+            lng: coords.lng,
+          };
+        }
+      } catch {
+        // exhausted
+      }
+    }
+
+    if (!anchor) return null;
+
+    const nameKo = anchor.nameKo || keyword;
+    const nameEn = (await this.translateText(nameKo, 'en')) || nameKo;
+
+    return {
+      nameKo,
+      nameEn,
+      lat: anchor.lat,
+      lng: anchor.lng,
+      placeId: anchor.placeId || parsed.placeId,
+    };
+  }
+
+  private async lookupPlaceCoordsViaAllSearch(
+    mapPage: Page | undefined,
+    placeId: string,
+    nameKo: string,
+    address?: string,
+  ): Promise<{ lat: number; lng: number } | null> {
+    const queries = Array.from(
+      new Set(
+        [`${nameKo} ${address || ''}`.trim(), nameKo.trim()].filter(Boolean),
+      ),
+    );
+
+    for (const q of queries) {
+      const data = await this.fetchAllSearchJson(q, mapPage);
+      if (!data) continue;
+      const root = data as {
+        result?: { place?: { list?: Array<Record<string, unknown>> } };
+      };
+      const list = root?.result?.place?.list;
+      if (!Array.isArray(list) || list.length === 0) continue;
+
+      const exact =
+        list.find((item) => String(item?.id || '').trim() === placeId) ||
+        list[0];
+      if (!exact) continue;
+
+      const coords = normalizeKoreaCoords(exact.x, exact.y);
+      if (coords) return coords;
+    }
+
+    return null;
+  }
+
+  private applyDistanceAndUrlsToPlace(
+    place: NaverMapPlace,
+    origin: NaverMapBuildingOrigin | null,
+  ) {
+    place.naverUrl = buildNaverPlaceUrl(place.placeId);
+
+    if (origin && place.lat !== undefined && place.lng !== undefined) {
+      const metrics = computeDistanceMetrics(origin, {
+        lat: place.lat,
+        lng: place.lng,
+      });
+      place.distanceMeters = metrics.distanceMeters;
+      place.distanceKm = metrics.distanceKm;
+      place.walkingDistanceKm = metrics.walkingDistanceKm;
+      place.walkingMinutes = metrics.walkingMinutes;
+      place.naverDirectionsUrl = buildNaverWalkDirectionsUrl(origin, {
+        nameKo: place.nameKo,
+        placeId: place.placeId,
+        lat: place.lat,
+        lng: place.lng,
+      });
+    } else {
+      place.distanceMeters = undefined;
+      place.distanceKm = undefined;
+      place.walkingDistanceKm = undefined;
+      place.walkingMinutes = undefined;
+      place.naverDirectionsUrl = undefined;
+    }
+  }
+
+  async recalculateDistance(params: {
+    jobId?: string;
+    referenceBuilding: string;
+    cdpUrl?: string;
+    autoLaunchChrome?: boolean;
+  }): Promise<NaverMapJobState> {
+    const job = this.getJobById(params?.jobId);
+    if (!job || !job.jobId) {
+      throw new NotFoundException(
+        'Chưa có phiên quét nào để tính khoảng cách.',
+      );
+    }
+
+    const refInput = (params?.referenceBuilding || '').trim();
+    if (!refInput) {
+      throw new BadRequestException(
+        'Vui lòng nhập Tên tòa nhà gốc hoặc Link Naver Map của tòa nhà để đo khoảng cách.',
+      );
+    }
+
+    let browser: Browser | null = null;
+    let mapPage: Page | undefined;
+
+    try {
+      this.allSearchBuildingAnchor = null;
+      let origin = await this.resolveBuildingCoordinates(refInput);
+
+      const cdpUrl = this.normalizeCdpUrl(params?.cdpUrl);
+      let cdp = await this.checkCdpStatus(cdpUrl);
+      if (!origin && !cdp.connected && params?.autoLaunchChrome !== false) {
+        cdp = await this.ensureChrome9222Running(cdpUrl);
+      }
+
+      if (cdp.connected) {
+        try {
+          browser = await chromium.connectOverCDP(cdpUrl, { timeout: 5000 });
+          const pages = browser.contexts().flatMap((c) => c.pages());
+          mapPage = pages.find((p) => this.isNaverMapUrl(p.url()));
+          if (!mapPage && browser.contexts()[0]) {
+            mapPage = await browser.contexts()[0].newPage();
+            await mapPage
+              .goto('https://map.naver.com', {
+                waitUntil: 'domcontentloaded',
+                timeout: 20000,
+              })
+              .catch(() => undefined);
+          }
+          if (!origin && mapPage) {
+            origin = await this.resolveBuildingCoordinates(refInput, mapPage);
+          }
+        } catch {
+          // ignore cdp helper error
+        }
+      }
+
+      if (!origin) {
+        throw new BadRequestException(
+          `Không xác định được tọa độ GPS cho "${refInput}". Hãy mở Naver Map trên Chrome 9222 hoặc kiểm tra lại tên/link tòa nhà.`,
+        );
+      }
+
+      this.buildingOrigin = origin;
+      job.buildingOrigin = origin;
+      job.buildingCoords = { lat: origin.lat, lng: origin.lng };
+
+      let updatedCoordsCount = 0;
+      for (const place of job.places) {
+        if (place.lat === undefined || place.lng === undefined) {
+          const found = await this.lookupPlaceCoordsViaAllSearch(
+            mapPage,
+            place.placeId,
+            place.nameKo,
+            place.roadAddressKo || place.addressKo,
+          );
+          if (found) {
+            place.lat = found.lat;
+            place.lng = found.lng;
+            updatedCoordsCount += 1;
+          }
+        }
+        this.applyDistanceAndUrlsToPlace(place, origin);
+      }
+
+      this.writeSummaryJson(job);
+      this.persistLatestSession();
+      this.addLog(
+        'success',
+        `Đã tính lại khoảng cách km từ mốc "${origin.nameEn}" (${origin.nameKo}) cho ${job.places.length} địa điểm${
+          updatedCoordsCount > 0
+            ? ` (bổ sung tọa độ ${updatedCoordsCount} quán)`
+            : ''
+        }.`,
+      );
+      this.emitJobStatus();
+      return job;
+    } finally {
+      if (browser) {
+        await browser.close().catch(() => undefined);
+      }
+    }
+  }
+
+  // ==================== JOB START / STOP / INSPECTION ACTIONS ====================
 
   async startJob(dto: StartNaverMapDto): Promise<NaverMapJobState> {
     if (this.isRunning) {
@@ -623,8 +1178,13 @@ export class NaverMapService {
       );
     }
 
-    const mode = dto?.mode === 'current_view' ? 'current_view' : 'building_around';
-    const buildingQuery = (dto?.buildingQuery || '').trim();
+    const mode =
+      dto?.mode === 'current_view' ? 'current_view' : 'building_around';
+    const rawBuildingInput = (dto?.buildingQuery || '').trim();
+    const rawRefBuilding = (dto?.referenceBuilding || '').trim();
+    const rawDirectUrl = (dto?.directUrl || '').trim();
+    const parsedInput = parseNaverInput(rawBuildingInput || rawDirectUrl);
+
     const customKeyword = (dto?.customKeyword || '').trim();
     const categories = Array.isArray(dto?.categories) ? dto.categories : [];
     const maxPlacesPerCategory = Math.min(
@@ -639,9 +1199,9 @@ export class NaverMapService {
     const cdpUrl = this.normalizeCdpUrl(dto?.cdpUrl);
 
     if (mode === 'building_around') {
-      if (!buildingQuery) {
+      if (!rawBuildingInput || (!parsedInput.keyword && !parsedInput.placeId)) {
         throw new BadRequestException(
-          'Vui lòng nhập Tên hoặc Địa chỉ tòa nhà bằng tiếng Hàn ở Chế độ 1.',
+          'Vui lòng nhập Tên tòa nhà tiếng Hàn hoặc dán link https://map.naver.com/... hợp lệ.',
         );
       }
       if (categories.length === 0 && !customKeyword) {
@@ -654,18 +1214,27 @@ export class NaverMapService {
     const jobId = `naver_${Date.now()}`;
     this.stopRequested = false;
     this.isRunning = true;
+    this.seenPlaceIds.clear();
+    this.buildingOrigin = null;
+    this.interceptedPlaces.clear();
+    this.allSearchOrder = [];
+    this.allSearchBuildingAnchor = null;
+    this.activePlaceIdForIntercept = null;
+    this.activePlaceInterceptedPhotos = [];
 
     this.currentJob = {
       jobId,
       status: 'running',
       mode,
-      buildingQuery,
+      buildingQuery: rawBuildingInput || rawRefBuilding || rawDirectUrl,
+      parsedInputKeyword: parsedInput.keyword || '',
       buildingNameEn: '',
       outputPath: '',
-      step: 'Đang kết nối Chrome 9222...',
+      step: 'Đang kết nối / mở Chrome 9222...',
       currentCategoryLabel: '',
       currentCategoryIndex: 0,
-      totalCategories: mode === 'current_view' ? 1 : categories.length + (customKeyword ? 1 : 0),
+      totalCategories:
+        mode === 'current_view' ? 1 : categories.length + (customKeyword ? 1 : 0),
       currentPlaceIndex: 0,
       currentPlaceTotal: 0,
       totalPlacesFound: 0,
@@ -673,13 +1242,17 @@ export class NaverMapService {
       places: [],
       logs: [],
       startedAt: Date.now(),
+      lastUpdatedAt: Date.now(),
     };
     this.jobs.set(jobId, this.currentJob);
     this.emitJobStatus();
 
     void this.runJobAsync({
       mode,
-      buildingQuery,
+      rawBuildingInput,
+      rawRefBuilding,
+      rawDirectUrl,
+      parsedInput,
       categories,
       customKeyword,
       maxPlacesPerCategory,
@@ -697,7 +1270,10 @@ export class NaverMapService {
     }
     this.stopRequested = true;
     this.currentJob.step = 'Đang dừng an toàn sau địa điểm hiện tại...';
-    this.addLog('warn', 'Đã nhận lệnh Dừng — tiến trình sẽ dừng an toàn sau bước hiện tại.');
+    this.addLog(
+      'warn',
+      'Đã nhận lệnh Dừng — tiến trình sẽ dừng an toàn sau bước hiện tại.',
+    );
     this.emitJobStatus();
     return { stopped: true, message: 'Đang dừng an toàn...' };
   }
@@ -741,7 +1317,7 @@ export class NaverMapService {
     if (job.outputPath) {
       this.writeSummaryJson(job);
     }
-
+    this.persistLatestSession();
     this.addLog(
       'info',
       `Đã xóa ảnh ${removed?.fileName || params.photoId} khỏi "${place.nameEn}".`,
@@ -750,11 +1326,368 @@ export class NaverMapService {
     return job;
   }
 
-  // ==================== CORE SCRAPING PIPELINE ====================
+  togglePlaceSelected(params: {
+    jobId?: string;
+    placeId: string;
+    selected: boolean;
+  }): NaverMapJobState {
+    const job = this.getJobById(params.jobId);
+    if (!job || !job.jobId) {
+      throw new NotFoundException('Không tìm thấy phiên quét.');
+    }
+    const place = job.places.find((p) => p.placeId === params.placeId);
+    if (!place) {
+      throw new NotFoundException('Không tìm thấy địa điểm.');
+    }
+    place.selected = Boolean(params.selected);
+    this.writeSummaryJson(job);
+    this.persistLatestSession();
+    this.emitJobStatus();
+    return job;
+  }
+
+  toggleAllPlacesSelected(params: {
+    jobId?: string;
+    selected: boolean;
+  }): NaverMapJobState {
+    const job = this.getJobById(params.jobId);
+    if (!job || !job.jobId) {
+      throw new NotFoundException('Không tìm thấy phiên quét.');
+    }
+    const flag = Boolean(params.selected);
+    for (const place of job.places) {
+      place.selected = flag;
+    }
+    this.writeSummaryJson(job);
+    this.persistLatestSession();
+    this.emitJobStatus();
+    return job;
+  }
+
+  renamePlaceEn(params: {
+    jobId?: string;
+    placeId: string;
+    newNameEn: string;
+  }): NaverMapJobState {
+    const job = this.getJobById(params.jobId);
+    if (!job || !job.jobId) {
+      throw new NotFoundException('Không tìm thấy phiên quét.');
+    }
+    const place = job.places.find((p) => p.placeId === params.placeId);
+    if (!place) {
+      throw new NotFoundException('Không tìm thấy địa điểm.');
+    }
+
+    const cleanNameEn = (params.newNameEn || '').trim();
+    if (!cleanNameEn) {
+      throw new BadRequestException('Tên tiếng Anh mới không được để trống.');
+    }
+
+    const newSafeNameEn = toSafeAsciiName(cleanNameEn, `Place_${place.placeId}`);
+    const newFolderName = `${String(place.indexInCategory).padStart(2, '0')}_${newSafeNameEn}`;
+    const parentCatDir = path.dirname(place.folderPath);
+    let newFolderPath = path.join(parentCatDir, newFolderName);
+
+    if (
+      newFolderPath !== place.folderPath &&
+      fs.existsSync(place.folderPath)
+    ) {
+      if (fs.existsSync(newFolderPath)) {
+        newFolderPath = path.join(
+          parentCatDir,
+          `${newFolderName}_${place.placeId.slice(-4)}`,
+        );
+      }
+      fs.renameSync(place.folderPath, newFolderPath);
+    } else if (!fs.existsSync(newFolderPath)) {
+      fs.mkdirSync(newFolderPath, { recursive: true });
+    }
+
+    for (let i = 0; i < place.photos.length; i++) {
+      const ph = place.photos[i];
+      const oldCurrentPath = path.join(newFolderPath, path.basename(ph.filePath));
+      const newFileName = `${newSafeNameEn}_${String(i + 1).padStart(2, '0')}.jpg`;
+      const newFilePath = path.join(newFolderPath, newFileName);
+
+      if (oldCurrentPath !== newFilePath && fs.existsSync(oldCurrentPath)) {
+        fs.renameSync(oldCurrentPath, newFilePath);
+      }
+
+      const relFromNaverRoot = path
+        .relative(this.naverOutputRoot, newFilePath)
+        .replace(/\\/g, '/');
+      ph.fileName = newFileName;
+      ph.filePath = newFilePath;
+      ph.relativePath = relFromNaverRoot;
+      ph.localUrl = this.buildStaticLocalUrl(relFromNaverRoot);
+      ph.previewUrl = this.buildPreviewUrl(relFromNaverRoot);
+    }
+
+    place.nameEn = cleanNameEn;
+    place.safeNameEn = newSafeNameEn;
+    place.folderPath = newFolderPath;
+
+    this.writeSummaryJson(job);
+    this.persistLatestSession();
+    this.addLog(
+      'success',
+      `Đã đổi tên địa điểm "${place.nameKo}" -> "${cleanNameEn}" (${newFolderName})`,
+    );
+    this.emitJobStatus();
+    return job;
+  }
+
+  // ==================== NETWORK INTERCEPTION ====================
+
+  private attachNetworkInterceptor(page: Page): () => void {
+    const handler = async (response: PwResponse) => {
+      try {
+        const url = response.url();
+        if (
+          !url.includes('map.naver.com/p/api/search/allSearch') &&
+          !url.includes('pcmap-api.place.naver.com/graphql')
+        ) {
+          return;
+        }
+        const status = response.status();
+        if (status < 200 || status >= 300) return;
+
+        const text = await response.text().catch(() => '');
+        if (!text || text.length < 10) return;
+
+        let json: unknown;
+        try {
+          json = JSON.parse(text);
+        } catch {
+          return;
+        }
+
+        if (url.includes('allSearch')) {
+          this.consumeAllSearchPayload(json);
+        } else if (url.includes('graphql')) {
+          this.consumeGraphqlPayload(json);
+        }
+      } catch {
+        // ignore
+      }
+    };
+
+    page.on('response', handler);
+    return () => {
+      page.off('response', handler);
+    };
+  }
+
+  private consumeAllSearchPayload(json: unknown) {
+    const extractedAnchor = this.extractOriginFromAllSearchJson(json, '');
+    if (extractedAnchor) {
+      this.allSearchBuildingAnchor = extractedAnchor;
+    }
+
+    const root = json as {
+      result?: {
+        place?: {
+          list?: Array<Record<string, unknown>>;
+        };
+      };
+    };
+
+    const list = root?.result?.place?.list;
+    if (!Array.isArray(list)) return;
+
+    this.allSearchOrder = [];
+    for (const item of list) {
+      const id = String(item?.id || '').trim();
+      const name = String(item?.name || '').trim();
+      if (!id || !name) continue;
+
+      const isAd = Boolean(
+        item.isAd || item.adId || item.sponsor || item.type === 'ad',
+      );
+      if (isAd) continue;
+
+      const coords = normalizeKoreaCoords(item.x, item.y);
+
+      const photos: string[] = [];
+      if (typeof item.thumUrl === 'string' && item.thumUrl) {
+        photos.push(item.thumUrl);
+      }
+      if (Array.isArray(item.thumUrls)) {
+        for (const u of item.thumUrls) {
+          if (typeof u === 'string' && u) photos.push(u);
+        }
+      }
+
+      const categoryArr = Array.isArray(item.category)
+        ? (item.category as unknown[]).filter((x) => typeof x === 'string')
+        : [];
+      const category =
+        categoryArr.join(',') ||
+        (typeof item.category === 'string' ? item.category : '');
+
+      const microArr = Array.isArray(item.microReview)
+        ? (item.microReview as unknown[]).filter((x) => typeof x === 'string')
+        : [];
+
+      const existing = this.interceptedPlaces.get(id);
+      this.interceptedPlaces.set(id, {
+        id,
+        name: name || existing?.name,
+        category: category || existing?.category,
+        lat: coords?.lat ?? existing?.lat,
+        lng: coords?.lng ?? existing?.lng,
+        isAd: false,
+        address: String(item.address || existing?.address || ''),
+        roadAddress: String(item.roadAddress || existing?.roadAddress || ''),
+        phone: String(item.tel || existing?.phone || ''),
+        rating:
+          item.visitorReviewScore !== undefined &&
+          item.visitorReviewScore !== null
+            ? String(item.visitorReviewScore)
+            : existing?.rating,
+        reviewCount:
+          item.reviewCount !== undefined && item.reviewCount !== null
+            ? String(item.reviewCount)
+            : existing?.reviewCount,
+        businessHours: String(
+          (item.bizhourInfo as string) || existing?.businessHours || '',
+        ),
+        description: microArr.join(' · ') || existing?.description || '',
+        photos: Array.from(new Set([...(existing?.photos || []), ...photos])),
+      });
+      this.allSearchOrder.push(id);
+    }
+  }
+
+  private consumeGraphqlPayload(json: unknown) {
+    const discoveredPhotos: string[] = [];
+    const seenVisited = new Set<unknown>();
+
+    const walk = (node: unknown, depth: number) => {
+      if (!node || typeof node !== 'object' || depth > 10) return;
+      if (seenVisited.has(node)) return;
+      seenVisited.add(node);
+
+      if (Array.isArray(node)) {
+        for (const child of node) walk(child, depth + 1);
+        return;
+      }
+
+      const rec = node as Record<string, unknown>;
+
+      if (
+        (typeof rec.id === 'string' || typeof rec.id === 'number') &&
+        typeof rec.name === 'string' &&
+        (rec.roadAddress !== undefined ||
+          rec.address !== undefined ||
+          rec.category !== undefined ||
+          rec.visitorReviewsScore !== undefined)
+      ) {
+        const id = String(rec.id);
+        const isAd = Boolean(rec.isAd || rec.adId);
+        if (!isAd) {
+          const existing = this.interceptedPlaces.get(id);
+          const cat = Array.isArray(rec.category)
+            ? (rec.category as unknown[])
+                .filter((x) => typeof x === 'string')
+                .join(',')
+            : typeof rec.category === 'string'
+              ? rec.category
+              : existing?.category;
+
+          const ratingVal =
+            rec.visitorReviewsScore ??
+            rec.visitorReviewScore ??
+            existing?.rating;
+          const reviewVal =
+            rec.visitorReviewsTotal ?? rec.reviewCount ?? existing?.reviewCount;
+
+          const coordObj = rec.coordinate as
+            | Record<string, unknown>
+            | undefined;
+          const coords = normalizeKoreaCoords(
+            rec.x ?? coordObj?.x ?? coordObj?.longitude,
+            rec.y ?? coordObj?.y ?? coordObj?.latitude,
+          );
+
+          this.interceptedPlaces.set(id, {
+            id,
+            name: String(rec.name || existing?.name || ''),
+            category: cat,
+            lat: coords?.lat ?? existing?.lat,
+            lng: coords?.lng ?? existing?.lng,
+            isAd: false,
+            address: String(rec.address || existing?.address || ''),
+            roadAddress: String(rec.roadAddress || existing?.roadAddress || ''),
+            phone: String(
+              rec.phone || rec.virtualPhone || existing?.phone || '',
+            ),
+            rating:
+              ratingVal !== undefined && ratingVal !== null
+                ? String(ratingVal)
+                : existing?.rating,
+            reviewCount:
+              reviewVal !== undefined && reviewVal !== null
+                ? String(reviewVal)
+                : existing?.reviewCount,
+            businessHours: String(
+              rec.businessHours ||
+                rec.bizhourInfo ||
+                existing?.businessHours ||
+                '',
+            ),
+            description: String(
+              rec.description ||
+                (Array.isArray(rec.microReviews)
+                  ? (rec.microReviews as unknown[]).join(' · ')
+                  : existing?.description || ''),
+            ),
+            photos: existing?.photos || [],
+          });
+        }
+      }
+
+      for (const key of ['origin', 'originalUrl', 'imageUrl', 'url', 'thumUrl']) {
+        const val = rec[key];
+        if (
+          typeof val === 'string' &&
+          /^https?:\/\//i.test(val) &&
+          /(pstatic\.net|naver\.net|blogfiles|postfiles|ldb-phinf|naverbooking)/i.test(
+            val,
+          ) &&
+          !JUNK_IMAGE_REGEX.test(val)
+        ) {
+          discoveredPhotos.push(val);
+        }
+      }
+
+      for (const value of Object.values(rec)) {
+        if (value && typeof value === 'object') {
+          walk(value, depth + 1);
+        }
+      }
+    };
+
+    walk(json, 0);
+
+    if (discoveredPhotos.length > 0 && this.activePlaceIdForIntercept) {
+      const unique = Array.from(new Set(discoveredPhotos));
+      this.activePlaceInterceptedPhotos.push(...unique);
+      const target = this.interceptedPlaces.get(this.activePlaceIdForIntercept);
+      if (target) {
+        target.photos = Array.from(new Set([...target.photos, ...unique]));
+      }
+    }
+  }
+
+  // ==================== MAIN ORCHESTRATION (BƯỚC 0 + PHA 1 + PHA 2) ====================
 
   private async runJobAsync(params: {
     mode: 'building_around' | 'current_view';
-    buildingQuery: string;
+    rawBuildingInput: string;
+    rawRefBuilding: string;
+    rawDirectUrl: string;
+    parsedInput: ReturnType<typeof parseNaverInput>;
     categories: NaverMapPresetCategory[];
     customKeyword: string;
     maxPlacesPerCategory: number;
@@ -763,51 +1696,54 @@ export class NaverMapService {
     cdpUrl: string;
   }) {
     let browser: Browser | null = null;
-    try {
-      const {
-        mode,
-        buildingQuery,
-        categories,
-        customKeyword,
-        maxPlacesPerCategory,
-        maxPhotosPerPlace,
-        preferOfficialPhotos,
-        cdpUrl,
-      } = params;
+    let mapPage: Page | null = null;
+    let detailPage: Page | null = null;
+    let detachMapInterceptor: (() => void) | null = null;
+    let detachDetailInterceptor: (() => void) | null = null;
 
+    try {
       const conn = await this.connectAndPickNaverPage(
-        cdpUrl,
-        mode === 'current_view',
+        params.cdpUrl,
+        params.mode === 'current_view' && !params.parsedInput.isUrl,
       );
       browser = conn.browser;
-      const page = conn.page;
+      mapPage = conn.page;
+      detachMapInterceptor = this.attachNetworkInterceptor(mapPage);
 
-      if (mode === 'building_around') {
-        await this.executeBuildingAroundMode(page, {
-          buildingQuery,
-          categories,
-          customKeyword,
-          maxPlacesPerCategory,
-          maxPhotosPerPlace,
-          preferOfficialPhotos,
+      detailPage = await mapPage.context().newPage();
+      detachDetailInterceptor = this.attachNetworkInterceptor(detailPage);
+      await mapPage.bringToFront().catch(() => undefined);
+
+      if (params.mode === 'building_around') {
+        await this.executeBuildingAroundMode(mapPage, detailPage, {
+          rawBuildingInput: params.rawBuildingInput,
+          parsedInput: params.parsedInput,
+          categories: params.categories,
+          customKeyword: params.customKeyword,
+          maxPlacesPerCategory: params.maxPlacesPerCategory,
+          maxPhotosPerPlace: params.maxPhotosPerPlace,
+          preferOfficialPhotos: params.preferOfficialPhotos,
         });
       } else {
-        await this.executeCurrentViewMode(page, {
-          maxPlacesPerCategory,
-          maxPhotosPerPlace,
-          preferOfficialPhotos,
+        await this.executeCurrentViewMode(mapPage, detailPage, {
+          parsedInput: params.parsedInput,
+          rawRefBuilding: params.rawRefBuilding,
+          maxPlacesPerCategory: params.maxPlacesPerCategory,
+          maxPhotosPerPlace: params.maxPhotosPerPlace,
+          preferOfficialPhotos: params.preferOfficialPhotos,
         });
       }
 
       this.currentJob.status = this.stopRequested ? 'stopped' : 'completed';
       this.currentJob.completedAt = Date.now();
       this.currentJob.step = this.stopRequested
-        ? `Đã dừng an toàn (${this.currentJob.totalPlacesFound} địa điểm, ${this.currentJob.totalPhotosSaved} ảnh .jpg)`
-        : `Hoàn tất! Đã lưu ${this.currentJob.totalPhotosSaved} ảnh .jpg từ ${this.currentJob.totalPlacesFound} địa điểm`;
+        ? `Đã dừng an toàn (${this.currentJob.totalPlacesFound} địa điểm khác nhau, ${this.currentJob.totalPhotosSaved} ảnh .jpg)`
+        : `Hoàn tất! Đã cào ${this.currentJob.totalPlacesFound} địa điểm riêng biệt & ${this.currentJob.totalPhotosSaved} ảnh .jpg`;
 
       if (this.currentJob.outputPath) {
         this.writeSummaryJson(this.currentJob);
       }
+      this.persistLatestSession();
 
       this.addLog(
         this.stopRequested ? 'warn' : 'success',
@@ -820,13 +1756,19 @@ export class NaverMapService {
       this.currentJob.error = message;
       this.currentJob.completedAt = Date.now();
       this.currentJob.step = `Lỗi: ${message}`;
+      this.persistLatestSession();
       this.addLog('error', `Lỗi tiến trình: ${message}`);
       this.gateway.emitError({ message });
       this.emitJobStatus();
     } finally {
       this.isRunning = false;
+      this.activePlaceIdForIntercept = null;
+      if (detachDetailInterceptor) detachDetailInterceptor();
+      if (detachMapInterceptor) detachMapInterceptor();
+      if (detailPage) {
+        await detailPage.close().catch(() => undefined);
+      }
       if (browser) {
-        // Chỉ ngắt kết nối Playwright CDP, tuyệt đối KHÔNG đóng Chrome hay tab của người dùng
         await browser.close().catch(() => undefined);
       }
       await this.checkCdpStatus(params.cdpUrl).catch(() => undefined);
@@ -834,7 +1776,7 @@ export class NaverMapService {
   }
 
   private prepareJobOutputFolder(buildingNameEn: string): string {
-    const safeBuilding = this.toSafeAsciiName(
+    const safeBuilding = toSafeAsciiName(
       buildingNameEn,
       `Building_${Date.now()}`,
     );
@@ -850,10 +1792,14 @@ export class NaverMapService {
     return candidate;
   }
 
+  // ==================== BƯỚC 0: ĐỊNH TÂM TÒA NHÀ + ÉP ZOOM 17.5 ====================
+
   private async executeBuildingAroundMode(
-    page: Page,
+    mapPage: Page,
+    detailPage: Page,
     params: {
-      buildingQuery: string;
+      rawBuildingInput: string;
+      parsedInput: ReturnType<typeof parseNaverInput>;
       categories: NaverMapPresetCategory[];
       customKeyword: string;
       maxPlacesPerCategory: number;
@@ -862,7 +1808,7 @@ export class NaverMapService {
     },
   ) {
     const {
-      buildingQuery,
+      parsedInput,
       categories,
       customKeyword,
       maxPlacesPerCategory,
@@ -870,19 +1816,24 @@ export class NaverMapService {
       preferOfficialPhotos,
     } = params;
 
-    this.currentJob.step = `Đang dịch tên tòa nhà "${buildingQuery}" sang tiếng Anh...`;
+    const buildingKeyword = parsedInput.keyword || params.rawBuildingInput;
+    if (parsedInput.isUrl) {
+      this.addLog(
+        'info',
+        `Đã tách từ khóa từ URL Naver Map: "${buildingKeyword}"${
+          parsedInput.zoomLevel ? ` (zoom gốc=${parsedInput.zoomLevel})` : ''
+        }`,
+      );
+    }
+
+    this.currentJob.step = `Bước 0: Đang dịch tên tòa nhà "${buildingKeyword}" sang tiếng Anh...`;
     this.emitJobStatus();
-    const buildingEnRaw = await this.translateText(buildingQuery, 'en');
-    const buildingNameEn = buildingEnRaw || buildingQuery;
+
+    const buildingEnRaw = await this.translateText(buildingKeyword, 'en');
+    const buildingNameEn = buildingEnRaw || buildingKeyword;
     this.currentJob.buildingNameEn = buildingNameEn;
     this.currentJob.outputPath = this.prepareJobOutputFolder(buildingNameEn);
 
-    this.addLog(
-      'info',
-      `Tòa nhà gốc: "${buildingQuery}" -> Tiếng Anh: "${buildingNameEn}" | Thư mục: ${this.currentJob.outputPath}`,
-    );
-
-    // Build category task list
     const tasks: CategorySearchTask[] = categories.map((key) => ({
       key,
       ...PRESET_CATEGORY_MAP[key],
@@ -896,11 +1847,7 @@ export class NaverMapService {
         this.translateText(customKeyword, 'en'),
       ]);
       const cleanKo = (koKw || customKeyword).trim();
-      const groupEn = this.toSafeAsciiName(enKw || customKeyword, 'Custom_Search');
-      this.addLog(
-        'info',
-        `Từ khóa tùy chọn "${customKeyword}" -> Tiếng Hàn "${cleanKo}" (${groupEn})`,
-      );
+      const groupEn = toSafeAsciiName(enKw || customKeyword, 'Custom_Search');
       tasks.push({
         key: 'custom',
         ko: cleanKo,
@@ -910,52 +1857,70 @@ export class NaverMapService {
     }
 
     this.currentJob.totalCategories = tasks.length;
-    this.currentJob.step = `Đang định vị tòa nhà "${buildingQuery}" trên Naver Map...`;
+    this.currentJob.step = `Bước 0: Đang định tâm bản đồ ngay tại "${buildingKeyword}"...`;
     this.emitJobStatus();
 
-    const buildingSearchUrl = `https://map.naver.com/p/search/${encodeURIComponent(buildingQuery)}`;
-    await page.goto(buildingSearchUrl, {
+    const initialUrl =
+      parsedInput.isUrl && parsedInput.normalizedUrl
+        ? parsedInput.normalizedUrl
+        : `https://map.naver.com/p/search/${encodeURIComponent(buildingKeyword)}`;
+
+    this.addLog('info', `[Bước 0] Mở URL định tâm tòa nhà: ${initialUrl}`);
+    await mapPage.goto(initialUrl, {
       waitUntil: 'domcontentloaded',
       timeout: 30000,
     });
-    await page.waitForTimeout(3000);
+    await mapPage.waitForTimeout(3200);
 
     if (this.stopRequested) return;
 
-    // Nếu #searchIframe có danh sách mà bản đồ chưa khóa vào tòa nhà, bấm kết quả đầu tiên để định tâm zoom ~17-18
-    const currentUrlBeforeClick = page.url();
-    if (!/\/place\/\d+/i.test(currentUrlBeforeClick)) {
-      const searchFrame = await this.waitForIframe(page, 'iframe#searchIframe', 7000);
-      if (searchFrame) {
-        const firstLink = searchFrame
-          .locator('a.place_bluelink, .place_bluelink')
+    const hasEntryInitially = (await this.findEntryFrame(mapPage, 1000)) !== null;
+    if (!hasEntryInitially) {
+      const sf = await this.findSearchFrame(mapPage, 5000);
+      if (sf) {
+        const firstBuildingLink = sf
+          .locator('li a.place_bluelink, li a.tzwk0, li a[role="button"]')
           .first();
-        if ((await firstLink.count().catch(() => 0)) > 0) {
-          await firstLink.click({ timeout: 5000 }).catch(() => undefined);
-          await page.waitForTimeout(2500);
+        if ((await firstBuildingLink.count().catch(() => 0)) > 0) {
+          await firstBuildingLink.click({ timeout: 5000 }).catch(() => undefined);
+          await mapPage.waitForTimeout(2400);
         }
       }
     }
 
-    let savedCenterParam: string | null = null;
-    try {
-      const parsed = new URL(page.url());
-      savedCenterParam = parsed.searchParams.get('c');
-    } catch {
-      savedCenterParam = null;
-    }
-
-    if (savedCenterParam) {
+    // Xác định buildingOrigin chuẩn WGS84
+    const origin = await this.resolveBuildingCoordinates(
+      params.rawBuildingInput,
+      mapPage,
+    );
+    if (origin) {
+      this.buildingOrigin = origin;
+      this.currentJob.buildingOrigin = origin;
+      this.currentJob.buildingCoords = { lat: origin.lat, lng: origin.lng };
+      this.currentJob.buildingNameEn = origin.nameEn || buildingNameEn;
       this.addLog(
         'success',
-        `Đã định tâm bản đồ quanh tòa nhà (tọa độ c=${savedCenterParam}).`,
+        `[Bước 0] Mốc tòa nhà: "${origin.nameEn}" (${origin.nameKo}) | GPS: ${origin.lat.toFixed(6)}, ${origin.lng.toFixed(6)}`,
       );
     } else {
       this.addLog(
         'warn',
-        'Không lấy được tham số ?c= rõ ràng từ URL, sẽ tìm trực tiếp từ khung hiện tại của bản đồ.',
+        '[Bước 0] Không lấy được tọa độ GPS tòa nhà từ API — vẫn tiếp tục quét vị trí trên bản đồ.',
       );
     }
+
+    const closeEntryBtn = mapPage
+      .locator('button.btn_close, button[aria-label*="닫기"]')
+      .first();
+    if (
+      (await closeEntryBtn.count().catch(() => 0)) > 0 &&
+      (await closeEntryBtn.isVisible().catch(() => false))
+    ) {
+      await closeEntryBtn.click({ timeout: 2500 }).catch(() => undefined);
+      await mapPage.waitForTimeout(500);
+    }
+
+    await this.ensureTightZoom(mapPage, 17.5);
 
     for (let catIdx = 0; catIdx < tasks.length; catIdx++) {
       if (this.stopRequested) break;
@@ -963,97 +1928,318 @@ export class NaverMapService {
       const task = tasks[catIdx];
       this.currentJob.currentCategoryIndex = catIdx + 1;
       this.currentJob.currentCategoryLabel = `${task.groupVi} (${task.ko})`;
-      this.currentJob.step = `Danh mục ${catIdx + 1}/${tasks.length}: Đang tìm "${task.ko}" (${task.groupVi}) quanh tòa nhà...`;
+      this.currentJob.step = `Danh mục ${catIdx + 1}/${tasks.length}: Đang định vị "${task.ko}" sát tòa nhà...`;
       this.emitJobStatus();
       this.addLog(
         'info',
-        `--- Bắt đầu danh mục ${catIdx + 1}/${tasks.length}: ${task.groupVi} (${task.ko}) ---`,
+        `=== Danh mục ${catIdx + 1}/${tasks.length}: ${task.groupVi} (${task.ko}) ===`,
       );
 
-      const categoryUrl = savedCenterParam
-        ? `https://map.naver.com/p/search/${encodeURIComponent(task.ko)}?c=${encodeURIComponent(savedCenterParam)}`
-        : `https://map.naver.com/p/search/${encodeURIComponent(task.ko)}`;
+      this.allSearchOrder = [];
 
-      await page.goto(categoryUrl, {
-        waitUntil: 'domcontentloaded',
-        timeout: 30000,
-      });
-      await page.waitForTimeout(2800);
+      const okSearch = await this.searchCategoryInPlace(mapPage, task.ko);
+      if (!okSearch) {
+        this.addLog(
+          'warn',
+          `Không tìm thấy thanh tìm kiếm SPA cho "${task.ko}", bỏ qua danh mục này.`,
+        );
+        continue;
+      }
 
-      // Nếu xuất hiện nút "현 지도에서 검색" (Tìm trong bản đồ hiện tại), bấm để khóa chặt quanh tòa nhà
-      await this.clickSearchInCurrentMapIfVisible(page);
+      await mapPage.waitForTimeout(2300);
+
+      const zoomAfterEnter = extractZoomFromNaverUrl(mapPage.url());
+      if (zoomAfterEnter !== undefined && zoomAfterEnter < 17.5) {
+        this.addLog(
+          'warn',
+          `Naver tự kéo zoom về ${zoomAfterEnter} — đang phóng to lại (>= 17.5)...`,
+        );
+        await this.ensureTightZoom(mapPage, 17.5);
+      }
+
+      await this.clickSearchInCurrentMapIfVisible(mapPage);
 
       if (this.stopRequested) break;
 
-      await this.scrapeCurrentSearchIframe(page, task, {
+      const candidates = await this.phase1CollectUniqueCandidates(
+        mapPage,
+        task,
         maxPlacesPerCategory,
+      );
+
+      if (candidates.length === 0) {
+        this.addLog(
+          'warn',
+          `Pha 1 không tìm thấy địa điểm mới cho nhóm "${task.groupVi}".`,
+        );
+        continue;
+      }
+
+      await this.phase2ScrapeCandidatesOnDetailTab(
+        mapPage,
+        detailPage,
+        task,
+        candidates,
         maxPhotosPerPlace,
         preferOfficialPhotos,
-      });
+      );
     }
   }
 
   private async executeCurrentViewMode(
-    page: Page,
+    mapPage: Page,
+    detailPage: Page,
     params: {
+      parsedInput: ReturnType<typeof parseNaverInput>;
+      rawRefBuilding: string;
       maxPlacesPerCategory: number;
       maxPhotosPerPlace: number;
       preferOfficialPhotos: boolean;
     },
   ) {
-    const rawSearchVal = await page
+    if (params.parsedInput.isUrl && params.parsedInput.normalizedUrl) {
+      const targetUrl = params.parsedInput.normalizedUrl;
+      if (mapPage.url() !== targetUrl) {
+        this.addLog('info', `Đang mở URL trực tiếp ở Chế độ 2: ${targetUrl}`);
+        await mapPage.goto(targetUrl, {
+          waitUntil: 'domcontentloaded',
+          timeout: 30000,
+        });
+        await mapPage.waitForTimeout(3000);
+      }
+    }
+
+    // Nếu người dùng cung cấp tên/link Tòa nhà mốc ở Chế độ 2 -> định vị tọa độ tòa nhà để đo km!
+    if (params.rawRefBuilding) {
+      const origin = await this.resolveBuildingCoordinates(
+        params.rawRefBuilding,
+        mapPage,
+      );
+      if (origin) {
+        this.buildingOrigin = origin;
+        this.currentJob.buildingOrigin = origin;
+        this.currentJob.buildingCoords = { lat: origin.lat, lng: origin.lng };
+        this.addLog(
+          'success',
+          `[Mốc đo khoảng cách Chế độ 2] ${origin.nameEn} (${origin.nameKo}) | GPS: ${origin.lat.toFixed(6)}, ${origin.lng.toFixed(6)}`,
+        );
+      }
+    }
+
+    const rawSearchVal = await mapPage
       .evaluate(() => {
         const input = document.querySelector(
-          'input.input_search, input[placeholder*="검색"], input[type="text"]',
+          'input.input_search, .search_input_box input, input[placeholder*="검색"]',
         ) as HTMLInputElement | null;
         return input?.value?.trim() || '';
       })
       .catch(() => '');
 
-    const label = rawSearchVal || 'Current_Map_View';
+    const label =
+      params.parsedInput.keyword || rawSearchVal || 'Current_Map_View';
     const labelEn = (await this.translateText(label, 'en')) || label;
-    this.currentJob.buildingQuery = label;
-    this.currentJob.buildingNameEn = labelEn;
+
+    this.currentJob.parsedInputKeyword = label;
+    this.currentJob.buildingNameEn =
+      this.buildingOrigin?.nameEn || labelEn;
     this.currentJob.outputPath = this.prepareJobOutputFolder(labelEn);
     this.currentJob.totalCategories = 1;
     this.currentJob.currentCategoryIndex = 1;
-    this.currentJob.currentCategoryLabel = `Danh sách hiện tại (${label})`;
-    this.currentJob.step =
-      'Đang đọc danh sách địa điểm đang mở sẵn trên Chrome 9222...';
+    this.currentJob.currentCategoryLabel = `Chế độ 2 (${label})`;
+    this.currentJob.step = `Pha 1: Đang đọc danh sách đang hiển thị "${label}"...`;
     this.emitJobStatus();
-
-    this.addLog(
-      'info',
-      `Chế độ 2: Quét trực tiếp danh sách đang mở trên Naver Map ("${label}") -> Lưu tại ${this.currentJob.outputPath}`,
-    );
 
     const task: CategorySearchTask = {
       key: 'current_view',
-      ko: rawSearchVal || '현재 지도',
-      groupEn: 'Current_View',
-      groupVi: 'Danh sách hiện tại',
+      ko: label,
+      groupEn: toSafeAsciiName(labelEn, 'Current_View'),
+      groupVi: label || 'Danh sách hiện tại',
     };
 
-    await this.scrapeCurrentSearchIframe(page, task, params);
+    const candidates = await this.phase1CollectUniqueCandidates(
+      mapPage,
+      task,
+      params.maxPlacesPerCategory,
+    );
+
+    if (candidates.length === 0) {
+      this.addLog(
+        'warn',
+        'Không tìm thấy địa điểm nào trong danh sách hiện tại trên Chrome.',
+      );
+      return;
+    }
+
+    await this.phase2ScrapeCandidatesOnDetailTab(
+      mapPage,
+      detailPage,
+      task,
+      candidates,
+      params.maxPhotosPerPlace,
+      params.preferOfficialPhotos,
+    );
+  }
+
+  private async extractAnchorCoordsFromFrames(
+    page: Page,
+  ): Promise<{ lat: number; lng: number } | null> {
+    for (const f of page.frames()) {
+      const coords = await f
+        .evaluate(() => {
+          const win = window as unknown as {
+            __APOLLO_STATE__?: Record<string, Record<string, unknown>>;
+          };
+          const state = win.__APOLLO_STATE__;
+          if (!state || typeof state !== 'object') return null;
+
+          for (const [k, obj] of Object.entries(state)) {
+            if (!obj || typeof obj !== 'object') continue;
+            if (!/PlaceDetailBase:|Summary:|PlaceSummary:/i.test(k)) continue;
+            if (obj.isAd || obj.adId) continue;
+
+            const c = obj.coordinate as Record<string, unknown> | undefined;
+            const rawX = obj.x ?? c?.x ?? c?.longitude;
+            const rawY = obj.y ?? c?.y ?? c?.latitude;
+            if (rawX !== undefined && rawY !== undefined) {
+              return { rawX, rawY };
+            }
+          }
+          return null;
+        })
+        .catch(() => null);
+      if (coords) {
+        const normalized = normalizeKoreaCoords(coords.rawX, coords.rawY);
+        if (normalized) return normalized;
+      }
+    }
+    return null;
+  }
+
+  private async ensureTightZoom(page: Page, targetMinZoom = 17.5) {
+    let currentZoom = extractZoomFromNaverUrl(page.url());
+    if (currentZoom !== undefined && currentZoom >= targetMinZoom) {
+      this.addLog(
+        'info',
+        `Mức zoom bản đồ hiện tại đang chuẩn sát tòa nhà (zoom=${currentZoom}).`,
+      );
+      return;
+    }
+
+    this.addLog(
+      'info',
+      `Đang phóng to bản đồ từ zoom=${currentZoom ?? '?'} lên mức >= ${targetMinZoom} sát chân tòa nhà...`,
+    );
+
+    for (let attempt = 0; attempt < 8; attempt++) {
+      if (this.stopRequested) break;
+      currentZoom = extractZoomFromNaverUrl(page.url());
+      if (currentZoom !== undefined && currentZoom >= targetMinZoom) {
+        this.addLog('success', `Đã khóa zoom sát tòa nhà (zoom=${currentZoom}).`);
+        return;
+      }
+
+      const prevZoom = currentZoom;
+      let clickedBtn = false;
+
+      const zoomBtnSelectors = [
+        'button.btn_Widget_zoomin',
+        'button.btn_zoom_in',
+        'button[title*="확대"]',
+        'button[aria-label*="확대"]',
+        '.btn_zoom_in',
+      ];
+      for (const sel of zoomBtnSelectors) {
+        const btn = page.locator(sel).first();
+        if (
+          (await btn.count().catch(() => 0)) > 0 &&
+          (await btn.isVisible().catch(() => false))
+        ) {
+          await btn.click({ timeout: 2500 }).catch(() => undefined);
+          clickedBtn = true;
+          break;
+        }
+      }
+
+      await page.waitForTimeout(450);
+      const afterBtnZoom = extractZoomFromNaverUrl(page.url());
+      if (!clickedBtn || afterBtnZoom === prevZoom) {
+        const vp = page.viewportSize() || { width: 1280, height: 800 };
+        await page.mouse.move(
+          Math.round(vp.width * 0.72),
+          Math.round(vp.height * 0.5),
+        );
+        await page.mouse.wheel(0, -600);
+        await page.waitForTimeout(550);
+      }
+    }
+  }
+
+  private async searchCategoryInPlace(
+    page: Page,
+    koKeyword: string,
+  ): Promise<boolean> {
+    try {
+      const clearBtn = page
+        .locator(
+          'button.btn_clear, button[aria-label*="삭제"], button[title*="삭제"], .search_input_box button[class*="clear"]',
+        )
+        .first();
+      if (
+        (await clearBtn.count().catch(() => 0)) > 0 &&
+        (await clearBtn.isVisible().catch(() => false))
+      ) {
+        await clearBtn.click({ timeout: 2500 }).catch(() => undefined);
+        await page.waitForTimeout(300);
+      }
+
+      const inputSelectors = [
+        'input.input_search',
+        '.search_input_box input',
+        'input[placeholder*="검색"]',
+        'input[role="combobox"]',
+      ];
+
+      for (const sel of inputSelectors) {
+        const inputLoc = page.locator(sel).first();
+        if (
+          (await inputLoc.count().catch(() => 0)) > 0 &&
+          (await inputLoc.isVisible().catch(() => false))
+        ) {
+          await inputLoc.click({ timeout: 3500 });
+          await page.keyboard.press('Control+A').catch(() => undefined);
+          await page.keyboard.press('Backspace').catch(() => undefined);
+          await inputLoc.fill(koKeyword, { timeout: 3500 });
+          await page.waitForTimeout(250);
+          await inputLoc.press('Enter');
+          return true;
+        }
+      }
+      return false;
+    } catch {
+      return false;
+    }
   }
 
   private async clickSearchInCurrentMapIfVisible(page: Page) {
     try {
-      const pageBtn = page
+      const outerBtn = page
         .locator('button, a')
         .filter({ hasText: '현 지도에서 검색' })
         .first();
       if (
-        (await pageBtn.count().catch(() => 0)) > 0 &&
-        (await pageBtn.isVisible().catch(() => false))
+        (await outerBtn.count().catch(() => 0)) > 0 &&
+        (await outerBtn.isVisible().catch(() => false))
       ) {
-        await pageBtn.click({ timeout: 3000 }).catch(() => undefined);
-        this.addLog('info', 'Đã bấm "현 지도에서 검색" để lọc đúng vùng bản đồ quanh tòa nhà.');
-        await page.waitForTimeout(1800);
+        await outerBtn.click({ timeout: 3000 }).catch(() => undefined);
+        this.addLog(
+          'info',
+          'Đã bấm nút "현 지도에서 검색" khóa vùng bản đồ hiện tại.',
+        );
+        await page.waitForTimeout(2000);
         return;
       }
 
-      const searchFrame = await this.waitForIframe(page, 'iframe#searchIframe', 3000);
+      const searchFrame = await this.findSearchFrame(page, 2000);
       if (searchFrame) {
         const frameBtn = searchFrame
           .locator('button, a')
@@ -1064,33 +2250,826 @@ export class NaverMapService {
           (await frameBtn.isVisible().catch(() => false))
         ) {
           await frameBtn.click({ timeout: 3000 }).catch(() => undefined);
-          this.addLog('info', 'Đã bấm "현 지도에서 검색" trong danh sách.');
-          await page.waitForTimeout(1800);
+          this.addLog('info', 'Đã bấm "현 지도에서 검색" trong khung danh sách.');
+          await page.waitForTimeout(2000);
         }
       }
     } catch {
-      // ignore if button not present
+      // ignore
     }
   }
 
-  private async waitForIframe(
+  // ==================== PHA 1: THU THẬP PLACEID DUY NHẤT ====================
+
+  private async phase1CollectUniqueCandidates(
+    mapPage: Page,
+    task: CategorySearchTask,
+    maxPlacesPerCategory: number,
+  ): Promise<Phase1PlaceCandidate[]> {
+    this.currentJob.step = `Pha 1 (${task.groupVi}): Đang thu thập danh sách ID duy nhất...`;
+    this.emitJobStatus();
+
+    const searchFrame = await this.findSearchFrame(mapPage, 9000);
+
+    if (!searchFrame) {
+      const singleId = this.extractPlaceIdFromUrl(mapPage.url());
+      if (singleId && !this.seenPlaceIds.has(singleId)) {
+        this.seenPlaceIds.add(singleId);
+        return [
+          {
+            placeId: singleId,
+            nameKo: '',
+            categoryKo: task.ko,
+            seedPhotos: [],
+          },
+        ];
+      }
+      return [];
+    }
+
+    let prevRows = 0;
+    for (let step = 0; step < 8; step++) {
+      if (this.stopRequested) break;
+      const rowCount = await searchFrame
+        .evaluate(() => {
+          const byId = document.getElementById('_pcmap_list_scroll_container');
+          const fallbackContainer = Array.from(
+            document.querySelectorAll('div, ul'),
+          ).find(
+            (el) =>
+              el.scrollHeight > el.clientHeight + 100 &&
+              el.clientHeight > 200,
+          );
+          const container =
+            byId ||
+            fallbackContainer ||
+            document.scrollingElement ||
+            document.body;
+          if (container) container.scrollTop += 800;
+          return document.querySelectorAll('li').length;
+        })
+        .catch(() => 0);
+
+      if (rowCount >= maxPlacesPerCategory + 8) break;
+      if (step > 2 && rowCount === prevRows) break;
+      prevRows = rowCount;
+      await mapPage.waitForTimeout(500);
+    }
+
+    await searchFrame
+      .evaluate(() => {
+        const byId = document.getElementById('_pcmap_list_scroll_container');
+        if (byId) byId.scrollTop = 0;
+        else if (document.scrollingElement) document.scrollingElement.scrollTop = 0;
+      })
+      .catch(() => undefined);
+
+    const domRows = await searchFrame
+      .evaluate(() => {
+        const listContainer = document.getElementById(
+          '_pcmap_list_scroll_container',
+        );
+        const topLis = listContainer
+          ? Array.from(listContainer.querySelectorAll('ul > li'))
+          : Array.from(document.querySelectorAll('li'));
+        const rowsSource =
+          topLis.length > 0 ? topLis : Array.from(document.querySelectorAll('li'));
+
+        const results: Array<{
+          domIndex: number;
+          isTopLevelUl: boolean;
+          nameKo: string;
+          categoryKo: string;
+          rating?: string;
+          reviewCount?: string;
+          seedPhotos: string[];
+        }> = [];
+
+        for (let i = 0; i < rowsSource.length; i++) {
+          const li = rowsSource[i];
+
+          const hasAdLink = Boolean(
+            li.querySelector('a[href*="adcr.naver.com"], [class*="ad_"]'),
+          );
+          const hasAdBadge = Array.from(
+            li.querySelectorAll('span, em, a, div'),
+          ).some((el) => {
+            const t = (el.textContent || '').trim();
+            return t === '광고' || t === 'AD';
+          });
+          if (hasAdLink || hasAdBadge) continue;
+
+          const titleLink =
+            li.querySelector('a.place_bluelink') ||
+            li.querySelector('a.tzwk0') ||
+            Array.from(li.querySelectorAll('a')).find((a) =>
+              Boolean(
+                a.querySelector(
+                  'span.TYaxT, span.YwYLL, span.O_Uah, span.place_bluelink_name',
+                ),
+              ),
+            ) ||
+            li.querySelector('a[role="button"]');
+          if (!titleLink) continue;
+
+          const spanTitle =
+            titleLink.querySelector(
+              'span.TYaxT, span.YwYLL, span.O_Uah, span.place_bluelink_name, span',
+            ) || titleLink;
+          const nameKo = (spanTitle.textContent || titleLink.textContent || '')
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (!nameKo) continue;
+
+          const catEl = li.querySelector(
+            'span.KCMnt, span.YzBgS, span.category, [class*="category"]',
+          );
+          const categoryKo = (catEl?.textContent || '')
+            .replace(/\s+/g, ' ')
+            .trim();
+
+          const liText = (li.textContent || '').replace(/\s+/g, ' ');
+          const starMatch =
+            liText.match(/별점\s*([0-9]+\.?[0-9]*)/) ||
+            liText.match(/\b([3-5]\.[0-9]{1,2})\b/);
+          const reviewMatch = liText.match(
+            /(?:방문자|블로그)\s*리뷰\s*([0-9,]+)/,
+          );
+
+          const imgs = Array.from(li.querySelectorAll('img'))
+            .map(
+              (img) =>
+                img.getAttribute('src') || img.getAttribute('data-src') || '',
+            )
+            .filter(
+              (s) => /^https?:\/\//i.test(s) && s.includes('pstatic.net'),
+            );
+
+          results.push({
+            domIndex: i,
+            isTopLevelUl: Boolean(listContainer && topLis.length > 0),
+            nameKo,
+            categoryKo,
+            rating: starMatch?.[1],
+            reviewCount: reviewMatch?.[1],
+            seedPhotos: imgs,
+          });
+        }
+        return results;
+      })
+      .catch(() => []);
+
+    const apolloItems = await searchFrame
+      .evaluate(() => {
+        const win = window as unknown as {
+          __APOLLO_STATE__?: Record<string, Record<string, unknown>>;
+        };
+        const state = win.__APOLLO_STATE__;
+        if (!state || typeof state !== 'object') return [];
+
+        const list: Array<{
+          placeId: string;
+          nameKo: string;
+          categoryKo: string;
+          rawX?: unknown;
+          rawY?: unknown;
+          addressKo?: string;
+          roadAddressKo?: string;
+          phone?: string;
+          rating?: string;
+          reviewCount?: string;
+          seedPhotos: string[];
+        }> = [];
+
+        for (const [key, val] of Object.entries(state)) {
+          if (!val || typeof val !== 'object') continue;
+          if (/AdSummary:/i.test(key) || val.isAd || val.adId) continue;
+
+          const isSummaryKey = /Summary:/i.test(key);
+          const hasCore =
+            (typeof val.id === 'string' || typeof val.id === 'number') &&
+            typeof val.name === 'string' &&
+            (typeof val.category === 'string' || Array.isArray(val.category));
+          if (!isSummaryKey && !hasCore) continue;
+
+          const id = String(val.id || key.split(':')[1] || '').trim();
+          const nameKo = String(val.name || '').trim();
+          if (!id || !/^\d+$/.test(id) || !nameKo) continue;
+
+          const cat = Array.isArray(val.category)
+            ? (val.category as unknown[])
+                .filter((x) => typeof x === 'string')
+                .join(',')
+            : String(val.category || '');
+
+          const cObj = val.coordinate as Record<string, unknown> | undefined;
+          const rawX = val.x ?? cObj?.x ?? cObj?.longitude;
+          const rawY = val.y ?? cObj?.y ?? cObj?.latitude;
+
+          const photos: string[] = [];
+          if (typeof val.imageUrl === 'string' && val.imageUrl) {
+            photos.push(val.imageUrl);
+          }
+          if (Array.isArray(val.imageUrls)) {
+            for (const u of val.imageUrls) {
+              if (typeof u === 'string' && u) photos.push(u);
+            }
+          }
+
+          list.push({
+            placeId: id,
+            nameKo,
+            categoryKo: cat,
+            rawX,
+            rawY,
+            addressKo: typeof val.address === 'string' ? val.address : undefined,
+            roadAddressKo:
+              typeof val.roadAddress === 'string' ? val.roadAddress : undefined,
+            phone: typeof val.phone === 'string' ? val.phone : undefined,
+            rating:
+              val.visitorReviewScore !== undefined &&
+              val.visitorReviewScore !== null
+                ? String(val.visitorReviewScore)
+                : undefined,
+            reviewCount:
+              val.visitorReviewCount !== undefined &&
+              val.visitorReviewCount !== null
+                ? String(val.visitorReviewCount)
+                : undefined,
+            seedPhotos: photos,
+          });
+        }
+        return list;
+      })
+      .catch(() => []);
+
+    this.addLog(
+      'info',
+      `[Pha 1 - ${task.groupVi}] Non-Ad DOM=${domRows.length}, Apollo=${apolloItems.length}, allSearch=${this.allSearchOrder.length}`,
+    );
+
+    const norm = (s: string) => s.replace(/\s+/g, '').toLowerCase();
+    const apolloByName = new Map<string, (typeof apolloItems)[number]>();
+    for (const a of apolloItems) {
+      if (!apolloByName.has(norm(a.nameKo))) {
+        apolloByName.set(norm(a.nameKo), a);
+      }
+    }
+
+    const netByName = new Map<string, InterceptedPlaceData>();
+    for (const id of this.allSearchOrder) {
+      const rec = this.interceptedPlaces.get(id);
+      if (rec?.name && !netByName.has(norm(rec.name))) {
+        netByName.set(norm(rec.name), rec);
+      }
+    }
+
+    const resolvedCandidates: Phase1PlaceCandidate[] = [];
+    const localSeenIds = new Set<string>();
+    const unresolvedDomRows: typeof domRows = [];
+
+    const tryPushCandidate = (cand: Phase1PlaceCandidate) => {
+      if (!cand.placeId || !/^\d+$/.test(cand.placeId)) return;
+      if (this.seenPlaceIds.has(cand.placeId) || localSeenIds.has(cand.placeId)) {
+        return;
+      }
+      localSeenIds.add(cand.placeId);
+
+      if (
+        this.buildingOrigin &&
+        cand.lat !== undefined &&
+        cand.lng !== undefined
+      ) {
+        cand.distanceMeters = computeDistanceMetrics(this.buildingOrigin, {
+          lat: cand.lat,
+          lng: cand.lng,
+        }).distanceMeters;
+      }
+      resolvedCandidates.push(cand);
+    };
+
+    for (const row of domRows) {
+      const key = norm(row.nameKo);
+      const ap = apolloByName.get(key);
+      const net =
+        (ap?.placeId ? this.interceptedPlaces.get(ap.placeId) : undefined) ||
+        netByName.get(key);
+
+      const apCoords = ap ? normalizeKoreaCoords(ap.rawX, ap.rawY) : null;
+      const resolvedId = ap?.placeId || net?.id;
+      if (resolvedId) {
+        tryPushCandidate({
+          placeId: resolvedId,
+          nameKo: row.nameKo,
+          categoryKo:
+            row.categoryKo || ap?.categoryKo || net?.category || task.ko,
+          lat: apCoords?.lat ?? net?.lat,
+          lng: apCoords?.lng ?? net?.lng,
+          rating: row.rating || ap?.rating || net?.rating,
+          reviewCount: row.reviewCount || ap?.reviewCount || net?.reviewCount,
+          addressKo: ap?.addressKo || net?.address,
+          roadAddressKo: ap?.roadAddressKo || net?.roadAddress,
+          phone: ap?.phone || net?.phone,
+          businessHours: net?.businessHours,
+          descriptionKo: net?.description,
+          seedPhotos: Array.from(
+            new Set([
+              ...(net?.photos || []),
+              ...(ap?.seedPhotos || []),
+              ...row.seedPhotos,
+            ]),
+          ),
+        });
+      } else {
+        unresolvedDomRows.push(row);
+      }
+    }
+
+    for (const ap of apolloItems) {
+      const net = this.interceptedPlaces.get(ap.placeId);
+      const apCoords = normalizeKoreaCoords(ap.rawX, ap.rawY);
+      tryPushCandidate({
+        placeId: ap.placeId,
+        nameKo: ap.nameKo,
+        categoryKo: ap.categoryKo || net?.category || task.ko,
+        lat: apCoords?.lat ?? net?.lat,
+        lng: apCoords?.lng ?? net?.lng,
+        rating: ap.rating || net?.rating,
+        reviewCount: ap.reviewCount || net?.reviewCount,
+        addressKo: ap.addressKo || net?.address,
+        roadAddressKo: ap.roadAddressKo || net?.roadAddress,
+        phone: ap.phone || net?.phone,
+        businessHours: net?.businessHours,
+        descriptionKo: net?.description,
+        seedPhotos: Array.from(
+          new Set([...(net?.photos || []), ...ap.seedPhotos]),
+        ),
+      });
+    }
+
+    for (const id of this.allSearchOrder) {
+      const net = this.interceptedPlaces.get(id);
+      if (!net?.name) continue;
+      tryPushCandidate({
+        placeId: net.id,
+        nameKo: net.name,
+        categoryKo: net.category || task.ko,
+        lat: net.lat,
+        lng: net.lng,
+        rating: net.rating,
+        reviewCount: net.reviewCount,
+        addressKo: net.address,
+        roadAddressKo: net.roadAddress,
+        phone: net.phone,
+        businessHours: net.businessHours,
+        descriptionKo: net.description,
+        seedPhotos: [...net.photos],
+      });
+    }
+
+    if (
+      resolvedCandidates.length < maxPlacesPerCategory &&
+      unresolvedDomRows.length > 0
+    ) {
+      let prevUrlId = this.extractPlaceIdFromUrl(mapPage.url()) || '';
+
+      for (const row of unresolvedDomRows) {
+        if (this.stopRequested) break;
+        if (resolvedCandidates.length >= maxPlacesPerCategory + 3) break;
+
+        try {
+          await mapPage.keyboard.press('Escape').catch(() => undefined);
+          const overlayClose = mapPage
+            .locator('button[aria-label*="닫기"]')
+            .first();
+          if (
+            (await overlayClose.count().catch(() => 0)) > 0 &&
+            (await overlayClose.isVisible().catch(() => false))
+          ) {
+            await overlayClose.click({ timeout: 1500 }).catch(() => undefined);
+          }
+
+          const rowRoot = row.isTopLevelUl
+            ? searchFrame
+                .locator('#_pcmap_list_scroll_container ul > li')
+                .nth(row.domIndex)
+            : searchFrame.locator('li').nth(row.domIndex);
+
+          const titleTextLoc = rowRoot
+            .locator(
+              'a.place_bluelink span, a.tzwk0 span, span.TYaxT, span.YwYLL, span.O_Uah, a.place_bluelink',
+            )
+            .first();
+
+          if ((await titleTextLoc.count().catch(() => 0)) === 0) continue;
+
+          await titleTextLoc.scrollIntoViewIfNeeded().catch(() => undefined);
+          await titleTextLoc.click({ timeout: 4000 });
+
+          const newId = await this.waitForStrictPlaceIdChange(
+            mapPage,
+            prevUrlId,
+            4000,
+          );
+          if (!newId) continue;
+          prevUrlId = newId;
+
+          if (this.seenPlaceIds.has(newId) || localSeenIds.has(newId)) {
+            continue;
+          }
+
+          const net = this.interceptedPlaces.get(newId);
+          tryPushCandidate({
+            placeId: newId,
+            nameKo: row.nameKo,
+            categoryKo: row.categoryKo || net?.category || task.ko,
+            lat: net?.lat,
+            lng: net?.lng,
+            rating: row.rating || net?.rating,
+            reviewCount: row.reviewCount || net?.reviewCount,
+            addressKo: net?.address,
+            roadAddressKo: net?.roadAddress,
+            phone: net?.phone,
+            businessHours: net?.businessHours,
+            descriptionKo: net?.description,
+            seedPhotos: Array.from(
+              new Set([...(net?.photos || []), ...row.seedPhotos]),
+            ),
+          });
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    if (this.buildingOrigin) {
+      resolvedCandidates.sort((a, b) => {
+        const da = a.distanceMeters ?? Number.MAX_SAFE_INTEGER;
+        const db = b.distanceMeters ?? Number.MAX_SAFE_INTEGER;
+        return da - db;
+      });
+    }
+
+    const picked = resolvedCandidates.slice(0, maxPlacesPerCategory);
+    for (const item of picked) {
+      this.seenPlaceIds.add(item.placeId);
+    }
+
+    this.addLog(
+      'success',
+      `[Pha 1 - ${task.groupVi}] Chốt ${picked.length} placeId duy nhất: ${picked
+        .map((p) =>
+          p.distanceMeters !== undefined
+            ? `${p.placeId} (~${(p.distanceMeters / 1000).toFixed(2)} km)`
+            : p.placeId,
+        )
+        .join(', ')}`,
+    );
+
+    return picked;
+  }
+
+  private async waitForStrictPlaceIdChange(
     page: Page,
-    selector: string,
+    prevPlaceId: string,
+    timeoutMs: number,
+  ): Promise<string | null> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (this.stopRequested) return null;
+      const pageId = this.extractPlaceIdFromUrl(page.url());
+      const iframeSrc = await page
+        .evaluate(() => {
+          const el = document.querySelector(
+            'iframe#entryIframe',
+          ) as HTMLIFrameElement | null;
+          return el ? el.getAttribute('src') || el.src || '' : '';
+        })
+        .catch(() => '');
+      const frameId = this.extractPlaceIdFromUrl(iframeSrc);
+      const current = frameId || pageId;
+      if (current && current !== prevPlaceId) {
+        return current;
+      }
+      await page.waitForTimeout(220);
+    }
+    return null;
+  }
+
+  // ==================== PHA 2: CÀO CHI TIẾT, TỌA ĐỘ & ẢNH GỐC ====================
+
+  private async phase2ScrapeCandidatesOnDetailTab(
+    mapPage: Page,
+    detailPage: Page,
+    task: CategorySearchTask,
+    candidates: Phase1PlaceCandidate[],
+    maxPhotosPerPlace: number,
+    preferOfficialPhotos: boolean,
+  ) {
+    this.currentJob.currentPlaceTotal = candidates.length;
+    this.emitJobStatus();
+
+    for (let i = 0; i < candidates.length; i++) {
+      if (this.stopRequested) break;
+
+      const cand = candidates[i];
+      this.currentJob.currentPlaceIndex = i + 1;
+      this.currentJob.step = `Pha 2 (${task.groupVi}) [${i + 1}/${candidates.length}]: Đang lấy chi tiết, tọa độ & ảnh gốc ID ${cand.placeId}...`;
+      this.emitJobStatus();
+
+      try {
+        this.activePlaceIdForIntercept = cand.placeId;
+        this.activePlaceInterceptedPhotos = [];
+
+        await detailPage.goto(
+          `https://pcmap.place.naver.com/place/${cand.placeId}/home`,
+          { waitUntil: 'domcontentloaded', timeout: 22000 },
+        );
+        await detailPage.waitForTimeout(1300);
+
+        const homeMeta = await this.extractDetailFromFrame(
+          detailPage.mainFrame(),
+          cand.placeId,
+        );
+
+        await detailPage.goto(
+          `https://pcmap.place.naver.com/place/${cand.placeId}/photo`,
+          { waitUntil: 'domcontentloaded', timeout: 22000 },
+        );
+        await detailPage.waitForTimeout(1500);
+
+        const photoMeta = await this.extractDetailFromFrame(
+          detailPage.mainFrame(),
+          cand.placeId,
+        );
+
+        const netData = this.interceptedPlaces.get(cand.placeId);
+        const allApolloPhotos = Array.from(
+          new Set([...homeMeta.apolloPhotos, ...photoMeta.apolloPhotos]),
+        );
+
+        const photoCandidates = await this.collectPhotoCandidatesFromFrame(
+          detailPage.mainFrame(),
+          detailPage,
+          cand.seedPhotos,
+          netData?.photos || [],
+          allApolloPhotos,
+          maxPhotosPerPlace,
+          preferOfficialPhotos,
+        );
+
+        const nameKo =
+          homeMeta.nameKo ||
+          photoMeta.nameKo ||
+          cand.nameKo ||
+          netData?.name ||
+          `Place ${cand.placeId}`;
+        const categoryKo =
+          homeMeta.categoryKo ||
+          photoMeta.categoryKo ||
+          cand.categoryKo ||
+          netData?.category ||
+          task.ko;
+        const roadAddressKo =
+          homeMeta.roadAddressKo ||
+          photoMeta.roadAddressKo ||
+          cand.roadAddressKo ||
+          netData?.roadAddress;
+        const addressKo =
+          homeMeta.addressKo ||
+          photoMeta.addressKo ||
+          cand.addressKo ||
+          netData?.address ||
+          roadAddressKo;
+        const phone =
+          homeMeta.phone || photoMeta.phone || cand.phone || netData?.phone;
+        const businessHours =
+          homeMeta.businessHours ||
+          photoMeta.businessHours ||
+          cand.businessHours ||
+          netData?.businessHours;
+        const rating =
+          homeMeta.rating || photoMeta.rating || cand.rating || netData?.rating;
+        const reviewCount =
+          homeMeta.reviewCount ||
+          photoMeta.reviewCount ||
+          cand.reviewCount ||
+          netData?.reviewCount;
+        const descriptionKo =
+          homeMeta.descriptionKo ||
+          photoMeta.descriptionKo ||
+          cand.descriptionKo ||
+          netData?.description;
+
+        // Đảm bảo tọa độ WGS84 hợp lệ (từ Frame / Phase 1 / Network -> Fallback allSearch)
+        const homeCoords = normalizeKoreaCoords(homeMeta.rawX, homeMeta.rawY);
+        const photoCoords = normalizeKoreaCoords(
+          photoMeta.rawX,
+          photoMeta.rawY,
+        );
+        let lat = homeCoords?.lat ?? photoCoords?.lat ?? cand.lat ?? netData?.lat;
+        let lng = homeCoords?.lng ?? photoCoords?.lng ?? cand.lng ?? netData?.lng;
+
+        if (lat === undefined || lng === undefined) {
+          const fallbackCoords = await this.lookupPlaceCoordsViaAllSearch(
+            mapPage,
+            cand.placeId,
+            nameKo,
+            roadAddressKo || addressKo,
+          );
+          if (fallbackCoords) {
+            lat = fallbackCoords.lat;
+            lng = fallbackCoords.lng;
+          }
+        }
+
+        const [nameEnRaw, catTranslated, addressEnRaw, summaryViRaw] =
+          await Promise.all([
+            this.translateText(nameKo, 'en'),
+            this.translateCategory(categoryKo),
+            roadAddressKo || addressKo
+              ? this.translateText(roadAddressKo || addressKo || '', 'en')
+              : Promise.resolve(''),
+            descriptionKo
+              ? this.translateText(descriptionKo, 'vi')
+              : Promise.resolve(''),
+          ]);
+
+        const nameEn = (nameEnRaw || nameKo).trim();
+        const safeNameEn = toSafeAsciiName(nameEn, `Place_${cand.placeId}`);
+
+        const placeFolderName = `${String(i + 1).padStart(2, '0')}_${safeNameEn}`;
+        const placeFolderPath = path.join(
+          this.currentJob.outputPath,
+          task.groupEn,
+          placeFolderName,
+        );
+        fs.mkdirSync(placeFolderPath, { recursive: true });
+
+        const savedPhotos: NaverMapPhoto[] = [];
+        const savedDHashes: bigint[] = [];
+
+        for (const candidate of photoCandidates) {
+          if (this.stopRequested) break;
+          if (savedPhotos.length >= maxPhotosPerPlace) break;
+
+          const downloaded = await this.downloadImageBufferWithFallback(
+            candidate.originalUrl,
+            candidate.rawUrl,
+          );
+          if (!downloaded) continue;
+
+          try {
+            const meta = await sharp(downloaded.buffer).metadata();
+            const width = meta.width || 0;
+            const height = meta.height || 0;
+            if (width < 250 || height < 180) continue;
+
+            const hash = await this.computeDHash(downloaded.buffer);
+            if (
+              preferOfficialPhotos &&
+              this.isVisualDuplicate(hash, savedDHashes)
+            ) {
+              continue;
+            }
+
+            const photoIndex = savedPhotos.length + 1;
+            const fileName = `${safeNameEn}_${String(photoIndex).padStart(2, '0')}.jpg`;
+            const filePath = path.join(placeFolderPath, fileName);
+
+            const outputBuffer = await sharp(downloaded.buffer)
+              .rotate()
+              .flatten({ background: '#ffffff' })
+              .jpeg({ quality: 92, mozjpeg: true })
+              .toBuffer();
+
+            fs.writeFileSync(filePath, outputBuffer);
+            savedDHashes.push(hash);
+
+            const relFromNaverRoot = path
+              .relative(this.naverOutputRoot, filePath)
+              .replace(/\\/g, '/');
+
+            savedPhotos.push({
+              photoId: `${cand.placeId}_${photoIndex}_${Date.now()}`,
+              index: photoIndex,
+              fileName,
+              relativePath: relFromNaverRoot,
+              filePath,
+              localUrl: this.buildStaticLocalUrl(relFromNaverRoot),
+              previewUrl: this.buildPreviewUrl(relFromNaverRoot),
+              originalUrl: candidate.originalUrl,
+              resolvedUrl: downloaded.resolvedUrl,
+              width,
+              height,
+              sizeBytes: outputBuffer.length,
+              sizeKB: Math.max(1, Math.round(outputBuffer.length / 1024)),
+              isOfficial: candidate.isOfficial,
+            });
+          } catch {
+            // skip invalid
+          }
+        }
+
+        const placeResult: NaverMapPlace = {
+          placeId: cand.placeId,
+          indexInCategory: i + 1,
+          selected: true,
+          categoryKey: task.key,
+          categoryGroupEn: task.groupEn,
+          categoryGroupVi: task.groupVi,
+          nameKo,
+          nameEn,
+          safeNameEn,
+          categoryKo,
+          categoryEn: catTranslated.categoryEn,
+          categoryVi: catTranslated.categoryVi,
+          rating,
+          reviewCount,
+          addressKo,
+          roadAddressKo,
+          addressEn: addressEnRaw || undefined,
+          phone,
+          businessHours,
+          descriptionKo,
+          summaryVi: summaryViRaw || undefined,
+          naverUrl: buildNaverPlaceUrl(cand.placeId),
+          folderPath: placeFolderPath,
+          lat,
+          lng,
+          photos: savedPhotos,
+        };
+
+        this.applyDistanceAndUrlsToPlace(placeResult, this.buildingOrigin);
+
+        this.addLog(
+          savedPhotos.length > 0 ? 'success' : 'warn',
+          `[${i + 1}] "${nameEn}" (${cand.placeId})${
+            placeResult.distanceKm !== undefined
+              ? ` • Cách tòa nhà ${placeResult.distanceKm} km (~${placeResult.walkingMinutes} phút đi bộ)`
+              : ''
+          } • ${savedPhotos.length} ảnh .jpg`,
+        );
+
+        this.pushScrapedPlace(placeResult);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.addLog('warn', `Lỗi Pha 2 tại placeId=${cand.placeId}: ${msg}`);
+      } finally {
+        this.activePlaceIdForIntercept = null;
+        this.activePlaceInterceptedPhotos = [];
+      }
+    }
+  }
+
+  private pushScrapedPlace(place: NaverMapPlace) {
+    this.currentJob.places.push(place);
+    this.currentJob.totalPlacesFound = this.currentJob.places.length;
+    this.currentJob.totalPhotosSaved = this.currentJob.places.reduce(
+      (sum, p) => sum + p.photos.length,
+      0,
+    );
+    this.writeSummaryJson(this.currentJob);
+    this.persistLatestSession();
+    this.gateway.emitPlace(place);
+    this.emitJobStatus();
+  }
+
+  private extractPlaceIdFromUrl(url: string): string | null {
+    const match = (url || '').match(/\/place\/(\d+)/i);
+    return match ? match[1] : null;
+  }
+
+  private async findSearchFrame(
+    page: Page,
     timeoutMs = 9000,
   ): Promise<Frame | null> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       if (this.stopRequested) return null;
       try {
-        const el = await page.$(selector);
+        const el = await page.$('iframe#searchIframe');
         if (el) {
           const frame = await el.contentFrame();
           if (frame) {
-            const hasBody = await frame
+            const ready = await frame
               .evaluate(() => Boolean(document.body))
               .catch(() => false);
-            if (hasBody) return frame;
+            if (ready) return frame;
           }
+        }
+        const byUrl = page
+          .frames()
+          .find(
+            (f) =>
+              f.url().includes('pcmap.place.naver.com') &&
+              (f.url().includes('/list') || f.url().includes('search')),
+          );
+        if (byUrl) {
+          const ready = await byUrl
+            .evaluate(() => Boolean(document.body))
+            .catch(() => false);
+          if (ready) return byUrl;
         }
       } catch {
         // retry
@@ -1100,491 +3079,280 @@ export class NaverMapService {
     return null;
   }
 
-  private async scrapeCurrentSearchIframe(
+  private async findEntryFrame(
     page: Page,
-    task: CategorySearchTask,
-    params: {
-      maxPlacesPerCategory: number;
-      maxPhotosPerPlace: number;
-      preferOfficialPhotos: boolean;
-    },
-  ) {
-    const searchFrame = await this.waitForIframe(
-      page,
-      'iframe#searchIframe',
-      10000,
-    );
-    if (!searchFrame) {
-      this.addLog(
-        'warn',
-        `Không tìm thấy danh sách kết quả (#searchIframe) cho nhóm "${task.groupVi}". Bỏ qua nhóm này.`,
-      );
-      return;
-    }
-
-    // Cuộn danh sách #_pcmap_list_scroll_container để lazy-load đủ maxPlacesPerCategory
-    let prevCount = 0;
-    for (let step = 0; step < 8; step++) {
-      if (this.stopRequested) break;
-      const count = await searchFrame
-        .evaluate(() => {
-          const container =
-            document.getElementById('_pcmap_list_scroll_container') ||
-            Array.from(document.querySelectorAll('div')).find(
-              (d) => d.scrollHeight > d.clientHeight + 100 && d.clientHeight > 250,
-            ) ||
-            document.scrollingElement ||
-            document.body;
-
-          if (container) {
-            container.scrollTop += 800;
-          }
-
-          const rows = Array.from(document.querySelectorAll('li')).filter((li) =>
-            Boolean(li.querySelector('a.place_bluelink, .place_bluelink')),
-          );
-          return rows.length;
-        })
-        .catch(() => 0);
-
-      if (count >= params.maxPlacesPerCategory) break;
-      if (step > 2 && count === prevCount) break;
-      prevCount = count;
-      await page.waitForTimeout(550);
-    }
-
-    // Scroll lại lên đầu để click tuần tự không sót
-    await searchFrame
-      .evaluate(() => {
-        const container =
-          document.getElementById('_pcmap_list_scroll_container') ||
-          document.scrollingElement;
-        if (container) container.scrollTop = 0;
-      })
-      .catch(() => undefined);
-
-    const items: SearchListItem[] = await searchFrame
-      .evaluate((limit: number) => {
-        const rows = Array.from(document.querySelectorAll('li')).filter((li) =>
-          Boolean(li.querySelector('a.place_bluelink, .place_bluelink')),
-        );
-
-        const extracted: Array<{
-          index: number;
-          nameKo: string;
-          categoryKo: string;
-          rating?: string;
-          reviewCount?: string;
-        }> = [];
-
-        for (let i = 0; i < rows.length && extracted.length < limit; i++) {
-          const li = rows[i];
-          const link = li.querySelector(
-            'a.place_bluelink, .place_bluelink',
-          ) as HTMLElement | null;
-          if (!link) continue;
-
-          // Tên quán thường ở span đầu tiên bên trong .place_bluelink hoặc text của link loại bỏ tag phụ
-          const titleSpan =
-            link.querySelector('span.TYaxT, span.place_bluelink_name, span') ||
-            link;
-          const nameKo = (titleSpan.textContent || link.textContent || '')
-            .replace(/\s+/g, ' ')
-            .trim();
-          if (!nameKo) continue;
-
-          const catEl = li.querySelector(
-            'span.KCMnt, span.YzBgS, span.category, [class*="category"]',
-          );
-          const categoryKo = (catEl?.textContent || '').replace(/\s+/g, ' ').trim();
-
-          const fullText = (li.textContent || '').replace(/\s+/g, ' ');
-          const starMatch = fullText.match(/별점\s*([0-9]+\.?[0-9]*)/) ||
-            fullText.match(/\b([3-5]\.[0-9]{1,2})\b/);
-          const reviewMatch = fullText.match(/(?:방문자|블로그)\s*리뷰\s*([0-9,]+)/);
-
-          extracted.push({
-            index: i,
-            nameKo,
-            categoryKo,
-            rating: starMatch?.[1],
-            reviewCount: reviewMatch?.[1],
-          });
-        }
-        return extracted;
-      }, params.maxPlacesPerCategory)
-      .catch(() => []);
-
-    if (items.length === 0) {
-      this.addLog(
-        'warn',
-        `Không tìm thấy địa điểm nào trong nhóm "${task.groupVi}".`,
-      );
-      return;
-    }
-
-    this.currentJob.currentPlaceTotal = items.length;
-    this.addLog(
-      'info',
-      `Tìm thấy ${items.length} địa điểm cho nhóm "${task.groupVi}". Bắt đầu bóc ảnh từng địa điểm...`,
-    );
-
-    const placeRowsLocator = searchFrame
-      .locator('li')
-      .filter({ has: searchFrame.locator('a.place_bluelink, .place_bluelink') });
-
-    let lastPlaceId = this.extractPlaceIdFromUrl(page.url()) || '';
-
-    for (let i = 0; i < items.length; i++) {
-      if (this.stopRequested) break;
-
-      const listItem = items[i];
-      this.currentJob.currentPlaceIndex = i + 1;
-      this.currentJob.step = `(${task.groupVi}) Đang mở địa điểm ${i + 1}/${items.length}: ${listItem.nameKo}`;
-      this.emitJobStatus();
-
-      try {
-        const targetRow = placeRowsLocator.nth(listItem.index);
-        const clickEl = targetRow
-          .locator('a.place_bluelink, .place_bluelink')
-          .first();
-
-        if ((await clickEl.count().catch(() => 0)) === 0) {
-          this.addLog('warn', `Bỏ qua "${listItem.nameKo}" (không tìm thấy link click).`);
-          continue;
-        }
-
-        await clickEl.scrollIntoViewIfNeeded().catch(() => undefined);
-        await clickEl.click({ timeout: 6000 });
-
-        const { placeId, entryFrame } = await this.waitForEntryIframeChange(
-          page,
-          lastPlaceId,
-          8500,
-        );
-        if (placeId) {
-          lastPlaceId = placeId;
-        }
-
-        if (!entryFrame) {
-          this.addLog(
-            'warn',
-            `Không mở được khung chi tiết (#entryIframe) cho "${listItem.nameKo}". Bỏ qua.`,
-          );
-          continue;
-        }
-
-        const placeResult = await this.extractAndDownloadPlace(
-          page,
-          entryFrame,
-          task,
-          listItem,
-          i,
-          placeId || `idx_${Date.now()}_${i}`,
-          params.maxPhotosPerPlace,
-          params.preferOfficialPhotos,
-        );
-
-        if (placeResult) {
-          this.currentJob.places.push(placeResult);
-          this.currentJob.totalPlacesFound = this.currentJob.places.length;
-          this.currentJob.totalPhotosSaved = this.currentJob.places.reduce(
-            (sum, p) => sum + p.photos.length,
-            0,
-          );
-          this.writeSummaryJson(this.currentJob);
-          this.gateway.emitPlace(placeResult);
-          this.emitJobStatus();
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        this.addLog('warn', `Lỗi khi xử lý "${listItem.nameKo}": ${msg}`);
-      }
-    }
-  }
-
-  private extractPlaceIdFromUrl(url: string): string | null {
-    const match = (url || '').match(/\/place\/(\d+)/i);
-    return match ? match[1] : null;
-  }
-
-  private async waitForEntryIframeChange(
-    page: Page,
-    prevPlaceId: string,
-    timeoutMs: number,
-  ): Promise<{ placeId: string | null; entryFrame: Frame | null }> {
+    timeoutMs = 5000,
+  ): Promise<Frame | null> {
     const deadline = Date.now() + timeoutMs;
-    let detectedId: string | null = null;
-
     while (Date.now() < deadline) {
-      if (this.stopRequested) return { placeId: detectedId, entryFrame: null };
-
-      const pagePlaceId = this.extractPlaceIdFromUrl(page.url());
-      const iframeSrc = await page
-        .evaluate(() => {
-          const el = document.querySelector('iframe#entryIframe') as HTMLIFrameElement | null;
-          return el ? el.getAttribute('src') || el.src || '' : '';
-        })
-        .catch(() => '');
-
-      const iframePlaceId = this.extractPlaceIdFromUrl(iframeSrc);
-      const currentId = iframePlaceId || pagePlaceId;
-
-      if (currentId && currentId !== prevPlaceId) {
-        detectedId = currentId;
-        const entryFrame = await this.waitForIframe(page, 'iframe#entryIframe', 3500);
-        if (entryFrame) {
-          await page.waitForTimeout(700);
-          return { placeId: detectedId, entryFrame };
+      if (this.stopRequested) return null;
+      try {
+        const el = await page.$('iframe#entryIframe');
+        if (el) {
+          const frame = await el.contentFrame();
+          if (frame) {
+            const ready = await frame
+              .evaluate(() => Boolean(document.body))
+              .catch(() => false);
+            if (ready) return frame;
+          }
         }
+        const byUrl = page
+          .frames()
+          .find(
+            (f) =>
+              f.url().includes('pcmap.place.naver.com') &&
+              f.url().includes('/place/'),
+          );
+        if (byUrl) {
+          const ready = await byUrl
+            .evaluate(() => Boolean(document.body))
+            .catch(() => false);
+          if (ready) return byUrl;
+        }
+      } catch {
+        // retry
       }
       await page.waitForTimeout(250);
     }
-
-    // Fallback nếu cùng placeId hoặc không đổi URL nhưng iframe#entryIframe đã render
-    const fallbackFrame = await this.waitForIframe(page, 'iframe#entryIframe', 2500);
-    return { placeId: detectedId || prevPlaceId || null, entryFrame: fallbackFrame };
+    return null;
   }
 
-  private async extractAndDownloadPlace(
-    page: Page,
-    entryFrame: Frame,
-    task: CategorySearchTask,
-    listItem: SearchListItem,
-    indexInCategory: number,
-    placeId: string,
-    maxPhotosPerPlace: number,
-    preferOfficialPhotos: boolean,
-  ): Promise<NaverMapPlace | null> {
-    // 1. Đọc metadata chi tiết trong #entryIframe (#_title)
-    const detailMeta = await entryFrame
-      .evaluate(() => {
-        const titleRoot = document.getElementById('_title');
-        let nameKo = '';
-        let categoryKo = '';
+  private async extractDetailFromFrame(frame: Frame, placeId: string) {
+    return frame
+      .evaluate((pid: string) => {
+        const win = window as unknown as {
+          __APOLLO_STATE__?: Record<string, Record<string, unknown>>;
+        };
+        const apollo = win.__APOLLO_STATE__ || {};
+        const base =
+          apollo[`PlaceDetailBase:${pid}`] ||
+          Object.entries(apollo).find(([k]) =>
+            k.startsWith('PlaceDetailBase:'),
+          )?.[1];
 
+        let nameKo = typeof base?.name === 'string' ? base.name : '';
+        let categoryKo =
+          typeof base?.category === 'string'
+            ? base.category
+            : Array.isArray(base?.category)
+              ? (base.category as unknown[])
+                  .filter((x) => typeof x === 'string')
+                  .join(',')
+              : '';
+        let roadAddressKo =
+          typeof base?.roadAddress === 'string' ? base.roadAddress : '';
+        let addressKo = typeof base?.address === 'string' ? base.address : '';
+        let phone =
+          typeof base?.phone === 'string'
+            ? base.phone
+            : typeof base?.virtualPhone === 'string'
+              ? base.virtualPhone
+              : '';
+        let rating =
+          base?.visitorReviewsScore !== undefined &&
+          base?.visitorReviewsScore !== null
+            ? String(base.visitorReviewsScore)
+            : '';
+        let reviewCount =
+          base?.visitorReviewsTotal !== undefined &&
+          base?.visitorReviewsTotal !== null
+            ? String(base.visitorReviewsTotal)
+            : '';
+        const microArr = Array.isArray(base?.microReviews)
+          ? (base.microReviews as unknown[]).filter((x) => typeof x === 'string')
+          : [];
+        let descriptionKo =
+          typeof base?.description === 'string'
+            ? base.description
+            : microArr.join(' · ');
+
+        const cObj = base?.coordinate as Record<string, unknown> | undefined;
+        let rawX: unknown = base?.x ?? cObj?.x ?? cObj?.longitude;
+        let rawY: unknown = base?.y ?? cObj?.y ?? cObj?.latitude;
+
+        // Quét đệ quy mọi object trong __APOLLO_STATE__ tìm tọa độ Hàn Quốc nếu base thiếu
+        if (rawX === undefined || rawY === undefined) {
+          const stack: unknown[] = [apollo];
+          const seen = new Set<unknown>();
+          while (stack.length > 0) {
+            const curr = stack.pop();
+            if (!curr || typeof curr !== 'object' || seen.has(curr)) continue;
+            seen.add(curr);
+            const rec = curr as Record<string, unknown>;
+            const cx = rec.x ?? rec.longitude;
+            const cy = rec.y ?? rec.latitude;
+            const nx = Number(cx);
+            const ny = Number(cy);
+            if (
+              (nx > 124 && nx < 132 && ny > 33 && ny < 39) ||
+              Math.abs(nx) > 1000000
+            ) {
+              rawX = cx;
+              rawY = cy;
+              break;
+            }
+            for (const v of Object.values(rec)) {
+              if (v && typeof v === 'object') stack.push(v);
+            }
+          }
+        }
+
+        let businessHours = '';
+
+        const apolloPhotos: string[] = [];
+        for (const [k, obj] of Object.entries(apollo)) {
+          if (!obj || typeof obj !== 'object') continue;
+          if (!businessHours && /BusinessHours/i.test(k)) {
+            const statusText =
+              typeof obj.status === 'string'
+                ? obj.status
+                : typeof obj.description === 'string'
+                  ? obj.description
+                  : '';
+            if (statusText) businessHours = statusText;
+          }
+          for (const field of ['origin', 'originalUrl', 'imageUrl', 'url']) {
+            const v = obj[field];
+            if (
+              typeof v === 'string' &&
+              /^https?:\/\//i.test(v) &&
+              v.includes('pstatic.net')
+            ) {
+              apolloPhotos.push(v);
+            }
+          }
+        }
+
+        const titleRoot = document.getElementById('_title');
         if (titleRoot) {
           const spans = Array.from(titleRoot.querySelectorAll('span')).map((s) =>
             (s.textContent || '').replace(/\s+/g, ' ').trim(),
           );
-          if (spans[0]) nameKo = spans[0];
-          if (spans[1]) categoryKo = spans[1];
+          if (!nameKo && spans[0]) nameKo = spans[0];
+          if (!categoryKo && spans[1]) categoryKo = spans[1];
         }
-
         if (!nameKo) {
           const h1 = document.querySelector('h1, [role="heading"]');
           nameKo = (h1?.textContent || '').replace(/\s+/g, ' ').trim();
         }
-
-        const addrEl = document.querySelector(
-          'span.LDgIH, span[class*="address"], [data-nclicks-area-code="adr"]',
-        );
-        const addressKo = (addrEl?.textContent || '').replace(/\s+/g, ' ').trim();
-
-        const ratingEl = document.querySelector(
-          'span.PXMot.LXIwF, span.PXMot em, [class*="star"] em',
-        );
-        const ratingText = (ratingEl?.textContent || '').replace(/[^0-9.]/g, '');
+        if (!roadAddressKo && !addressKo) {
+          const addrEl = document.querySelector(
+            'span.LDgIH, span[class*="address"], [data-nclicks-area-code="adr"]',
+          );
+          addressKo = (addrEl?.textContent || '').replace(/\s+/g, ' ').trim();
+        }
+        if (!phone) {
+          const telEl = document.querySelector('span.xlx7Q, a[href^="tel:"]');
+          phone = (telEl?.textContent || '').replace(/\s+/g, ' ').trim();
+        }
+        if (!businessHours) {
+          const hourEl = document.querySelector(
+            'div.O8qbU.pSavy em, div.A_cdD em, div.y6tNq span',
+          );
+          businessHours = (hourEl?.textContent || '')
+            .replace(/\s+/g, ' ')
+            .trim();
+        }
+        if (!rating) {
+          const ratingEl = document.querySelector(
+            'span.PXMot.LXIwF, span.PXMot em, [class*="star"] em',
+          );
+          rating = (ratingEl?.textContent || '').replace(/[^0-9.]/g, '');
+        }
+        if (!descriptionKo) {
+          const descEl = document.querySelector(
+            'div.zPfVt, span.zPfVt, [class*="description"]',
+          );
+          descriptionKo = (descEl?.textContent || '')
+            .replace(/\s+/g, ' ')
+            .trim();
+        }
 
         return {
-          nameKo,
-          categoryKo,
-          addressKo,
-          rating: ratingText || undefined,
+          nameKo: nameKo || undefined,
+          categoryKo: categoryKo || undefined,
+          addressKo: addressKo || undefined,
+          roadAddressKo: roadAddressKo || undefined,
+          phone: phone || undefined,
+          businessHours: businessHours || undefined,
+          rating: rating || undefined,
+          reviewCount: reviewCount || undefined,
+          descriptionKo: descriptionKo || undefined,
+          rawX,
+          rawY,
+          apolloPhotos,
         };
-      })
+      }, placeId)
       .catch(() => ({
-        nameKo: '',
-        categoryKo: '',
-        addressKo: '',
+        nameKo: undefined,
+        categoryKo: undefined,
+        addressKo: undefined,
+        roadAddressKo: undefined,
+        phone: undefined,
+        businessHours: undefined,
         rating: undefined,
+        reviewCount: undefined,
+        descriptionKo: undefined,
+        rawX: undefined,
+        rawY: undefined,
+        apolloPhotos: [] as string[],
       }));
-
-    const nameKo = detailMeta.nameKo || listItem.nameKo;
-    const categoryKo = detailMeta.categoryKo || listItem.categoryKo || task.ko;
-    const rating = detailMeta.rating || listItem.rating;
-
-    // 2. Dịch tên quán & danh mục sang Tiếng Anh + Tiếng Việt
-    const [nameEnRaw, catTranslated] = await Promise.all([
-      this.translateText(nameKo, 'en'),
-      this.translateCategory(categoryKo),
-    ]);
-    const nameEn = (nameEnRaw || nameKo).trim();
-    const safeNameEn = this.toSafeAsciiName(nameEn, `Place_${placeId}`);
-
-    this.addLog(
-      'info',
-      `[${indexInCategory + 1}] "${nameKo}" -> "${nameEn}" (${catTranslated.categoryVi})`,
-    );
-
-    // 3. Chuyển sang tab Hình ảnh (사진) trong #entryIframe
-    await this.switchToPhotoTab(entryFrame, page);
-
-    // 4. Thu thập danh sách URL ảnh ứng viên
-    const candidates = await this.collectPhotoCandidates(
-      entryFrame,
-      page,
-      maxPhotosPerPlace,
-      preferOfficialPhotos,
-    );
-
-    const naverUrl = /^\d+$/.test(placeId)
-      ? `https://map.naver.com/p/entry/place/${placeId}`
-      : page.url();
-
-    const placeFolderName = `${String(indexInCategory + 1).padStart(2, '0')}_${safeNameEn}`;
-    const placeFolderPath = path.join(
-      this.currentJob.outputPath,
-      task.groupEn,
-      placeFolderName,
-    );
-    fs.mkdirSync(placeFolderPath, { recursive: true });
-
-    // 5. Tải ảnh độ phân giải cao + kiểm tra kích thước (>= 300x200) + lọc trùng dHash + chuẩn hóa .jpg
-    const savedPhotos: NaverMapPhoto[] = [];
-    const savedDHashes: bigint[] = [];
-
-    for (const candidate of candidates) {
-      if (this.stopRequested) break;
-      if (savedPhotos.length >= maxPhotosPerPlace) break;
-
-      const downloaded = await this.downloadImageBufferWithFallback(
-        candidate.originalUrl,
-        candidate.rawUrl,
-      );
-      if (!downloaded) continue;
-
-      try {
-        const meta = await sharp(downloaded.buffer).metadata();
-        const width = meta.width || 0;
-        const height = meta.height || 0;
-
-        // Lọc bỏ ảnh rác / icon quá nhỏ (< 300x200)
-        if (width < 300 || height < 200) {
-          continue;
-        }
-
-        const hash = await this.computeDHash(downloaded.buffer);
-        if (preferOfficialPhotos && this.isVisualDuplicate(hash, savedDHashes)) {
-          continue;
-        }
-
-        const photoIndex = savedPhotos.length + 1;
-        const fileName = `${safeNameEn}_${String(photoIndex).padStart(2, '0')}.jpg`;
-        const filePath = path.join(placeFolderPath, fileName);
-
-        const outputBuffer = await sharp(downloaded.buffer)
-          .rotate()
-          .flatten({ background: '#ffffff' })
-          .jpeg({ quality: 92, mozjpeg: true })
-          .toBuffer();
-
-        fs.writeFileSync(filePath, outputBuffer);
-        savedDHashes.push(hash);
-
-        const relFromNaverRoot = path.relative(this.naverOutputRoot, filePath);
-        const segments = relFromNaverRoot
-          .split(path.sep)
-          .filter(Boolean)
-          .map((seg) => encodeURIComponent(seg));
-        const localUrl = `/downloads/naver-map/${segments.join('/')}`;
-
-        savedPhotos.push({
-          photoId: `${placeId}_${photoIndex}_${Date.now()}`,
-          index: photoIndex,
-          fileName,
-          relativePath: relFromNaverRoot.replace(/\\/g, '/'),
-          filePath,
-          localUrl,
-          originalUrl: candidate.originalUrl,
-          resolvedUrl: downloaded.resolvedUrl,
-          width,
-          height,
-          sizeBytes: outputBuffer.length,
-          isOfficial: candidate.isOfficial,
-        });
-      } catch {
-        // Ảnh hỏng hoặc không decode được -> bỏ qua
-      }
-    }
-
-    this.addLog(
-      savedPhotos.length > 0 ? 'success' : 'warn',
-      `   ↳ Đã lưu ${savedPhotos.length} ảnh .jpg chuẩn cho "${nameEn}"`,
-    );
-
-    return {
-      placeId,
-      indexInCategory: indexInCategory + 1,
-      categoryKey: task.key,
-      categoryGroupEn: task.groupEn,
-      categoryGroupVi: task.groupVi,
-      nameKo,
-      nameEn,
-      safeNameEn,
-      categoryKo,
-      categoryEn: catTranslated.categoryEn,
-      categoryVi: catTranslated.categoryVi,
-      rating,
-      reviewCount: listItem.reviewCount,
-      addressKo: detailMeta.addressKo || undefined,
-      naverUrl,
-      folderPath: placeFolderPath,
-      photos: savedPhotos,
-    };
   }
 
-  private async switchToPhotoTab(entryFrame: Frame, page: Page) {
-    const selectors = [
-      entryFrame.locator('a[href*="/photo"]').first(),
-      entryFrame.locator('[role="tab"], a').filter({ hasText: /^사진$/ }).first(),
-      entryFrame.locator('[role="tab"], a').filter({ hasText: '사진' }).first(),
-    ];
-
-    for (const loc of selectors) {
-      try {
-        if ((await loc.count().catch(() => 0)) > 0) {
-          await loc.click({ timeout: 4000 });
-          await page.waitForTimeout(1600);
-          return;
-        }
-      } catch {
-        // try next selector
-      }
-    }
-  }
-
-  private async collectPhotoCandidates(
-    entryFrame: Frame,
+  private async collectPhotoCandidatesFromFrame(
+    frame: Frame,
     page: Page,
+    seedPhotos: string[],
+    netPhotos: string[],
+    apolloPhotos: string[],
     maxPhotosPerPlace: number,
     preferOfficialPhotos: boolean,
   ): Promise<CandidateImage[]> {
     const collected: CandidateImage[] = [];
     const seenOriginal = new Set<string>();
 
-    const appendFromFrame = async (markedOfficial: boolean, scrolls = 3) => {
+    const addRawUrl = (rawUrl: string, markedOfficial: boolean) => {
+      if (!rawUrl || JUNK_IMAGE_REGEX.test(rawUrl)) return;
+      if (!/^https?:\/\//i.test(rawUrl)) return;
+      const originalUrl = unwrapNaverImageUrl(rawUrl);
+      const normKey = originalUrl.split('#')[0];
+      if (!originalUrl || seenOriginal.has(normKey)) return;
+      seenOriginal.add(normKey);
+
+      const isOfficial =
+        markedOfficial ||
+        /(ldb-phinf|naverbooking|place-phinf)/i.test(originalUrl);
+      collected.push({ rawUrl, originalUrl, isOfficial });
+    };
+
+    const appendFromFrameDom = async (
+      markedOfficial: boolean,
+      scrolls = 3,
+    ) => {
       for (let s = 0; s < scrolls; s++) {
         if (this.stopRequested) break;
-        await entryFrame
+        await frame
           .evaluate(() => {
-            window.scrollBy(0, 900);
+            window.scrollBy(0, 1000);
           })
           .catch(() => undefined);
-        await page.waitForTimeout(450);
+        await page.waitForTimeout(420);
       }
 
-      const rawUrls: string[] = await entryFrame
+      const rawUrls: string[] = await frame
         .evaluate(() => {
           const urls: string[] = [];
-          const junkRegex =
+          const junk =
             /(icon|logo|marker|sprite|badge|emoji|profile|avatar|static\.naver\.net\/maps|data:image|\.svg|\.gif|placeholder|btn_|ic_)/i;
 
-          const imgs = Array.from(document.querySelectorAll('img'));
-          for (const img of imgs) {
+          for (const img of Array.from(document.querySelectorAll('img'))) {
             const rect = img.getBoundingClientRect();
-            // Bỏ qua các thumbnail/icon hiển thị quá nhỏ nếu đã render có kích thước
-            if (rect.width > 0 && rect.height > 0 && (rect.width < 60 || rect.height < 60)) {
+            if (
+              rect.width > 0 &&
+              rect.height > 0 &&
+              (rect.width < 55 || rect.height < 55)
+            ) {
               continue;
             }
             const src =
@@ -1592,75 +3360,74 @@ export class NaverMapService {
               img.getAttribute('data-src') ||
               img.getAttribute('data-lazy-src') ||
               '';
-            if (!src || junkRegex.test(src)) continue;
-            if (/^https?:\/\//i.test(src)) {
+            if (src && /^https?:\/\//i.test(src) && !junk.test(src)) {
               urls.push(src);
             }
           }
 
-          // Một số ô ảnh dùng background-image
-          const bgNodes = Array.from(
+          for (const el of Array.from(
             document.querySelectorAll('[style*="background-image"]'),
-          );
-          for (const el of bgNodes) {
+          )) {
             const rect = el.getBoundingClientRect();
-            if (rect.width > 0 && rect.height > 0 && (rect.width < 60 || rect.height < 60)) {
+            if (
+              rect.width > 0 &&
+              rect.height > 0 &&
+              (rect.width < 55 || rect.height < 55)
+            ) {
               continue;
             }
-            const style = (el as HTMLElement).style?.backgroundImage || '';
-            const match = style.match(/url\(["']?(https?:\/\/[^"')]+)["']?\)/i);
-            if (match?.[1] && !junkRegex.test(match[1])) {
-              urls.push(match[1]);
+            const bg = (el as HTMLElement).style?.backgroundImage || '';
+            const m = bg.match(/url\(["']?(https?:\/\/[^"')]+)["']?\)/i);
+            if (m?.[1] && !junk.test(m[1])) {
+              urls.push(m[1]);
             }
           }
+
           return urls;
         })
         .catch(() => []);
 
-      for (const rawUrl of rawUrls) {
-        const originalUrl = this.unwrapNaverImageUrl(rawUrl);
-        if (!originalUrl) continue;
-        const normKey = originalUrl.split('#')[0];
-        if (seenOriginal.has(normKey)) continue;
-        seenOriginal.add(normKey);
-
-        const isOfficial =
-          markedOfficial ||
-          /(ldb-phinf|naverbooking|place-phinf)/i.test(originalUrl);
-        collected.push({ rawUrl, originalUrl, isOfficial });
+      for (const u of rawUrls) {
+        addRawUrl(u, markedOfficial);
       }
     };
 
     if (preferOfficialPhotos) {
-      // Thử chip "업체" (ảnh chính thức từ chủ quán)
       const clickedOfficial = await this.clickChipIfPresent(
-        entryFrame,
+        frame,
         page,
         /^업체$/,
       );
       if (clickedOfficial) {
-        await appendFromFrame(true, 3);
+        await appendFromFrameDom(true, 3);
       }
 
-      // Nếu chưa dư dả, thử chip "내부" (không gian nội thất)
       if (collected.length < maxPhotosPerPlace * 2) {
         const clickedInterior = await this.clickChipIfPresent(
-          entryFrame,
+          frame,
           page,
           /^내부$/,
         );
         if (clickedInterior) {
-          await appendFromFrame(true, 3);
+          await appendFromFrameDom(true, 3);
         }
       }
 
-      // Quay về tab mặc định "전체" nếu cần thêm ảnh dự phòng
       if (collected.length < maxPhotosPerPlace * 2) {
-        await this.clickChipIfPresent(entryFrame, page, /^전체$/);
-        await appendFromFrame(false, 4);
+        await this.clickChipIfPresent(frame, page, /^전체$/);
+        await appendFromFrameDom(false, 4);
       }
     } else {
-      await appendFromFrame(false, 5);
+      await appendFromFrameDom(false, 4);
+    }
+
+    for (const u of [
+      ...apolloPhotos,
+      ...this.activePlaceInterceptedPhotos,
+      ...netPhotos,
+      ...seedPhotos,
+    ]) {
+      addRawUrl(u, false);
     }
 
     if (preferOfficialPhotos) {
@@ -1671,12 +3438,12 @@ export class NaverMapService {
   }
 
   private async clickChipIfPresent(
-    entryFrame: Frame,
+    frame: Frame,
     page: Page,
     pattern: RegExp,
   ): Promise<boolean> {
     try {
-      const chip = entryFrame
+      const chip = frame
         .locator('a, button, [role="tab"]')
         .filter({ hasText: pattern })
         .first();
@@ -1685,32 +3452,16 @@ export class NaverMapService {
         (await chip.isVisible().catch(() => false))
       ) {
         await chip.click({ timeout: 3000 }).catch(() => undefined);
-        await page.waitForTimeout(950);
+        await page.waitForTimeout(850);
         return true;
       }
     } catch {
-      // chip not available
+      // ignore
     }
     return false;
   }
 
-  private unwrapNaverImageUrl(rawUrl: string): string {
-    try {
-      const parsed = new URL(rawUrl);
-      if (
-        parsed.hostname.includes('search.pstatic.net') &&
-        parsed.searchParams.has('src')
-      ) {
-        const inner = parsed.searchParams.get('src') || '';
-        if (inner && /^https?:\/\//i.test(inner)) {
-          return inner;
-        }
-      }
-      return rawUrl;
-    } catch {
-      return rawUrl;
-    }
-  }
+  // ==================== IMAGE DOWNLOAD + DHASH ====================
 
   private async downloadImageBufferWithFallback(
     originalUrl: string,
@@ -1738,15 +3489,21 @@ export class NaverMapService {
           headers: reqHeaders,
           maxRedirects: 5,
         });
-        const contentType = String(resp.headers['content-type'] || '').toLowerCase();
-        if (contentType && !contentType.includes('image') && !contentType.includes('octet-stream')) {
+        const contentType = String(
+          resp.headers['content-type'] || '',
+        ).toLowerCase();
+        if (
+          contentType &&
+          !contentType.includes('image') &&
+          !contentType.includes('octet-stream')
+        ) {
           continue;
         }
         const buf = Buffer.from(resp.data);
         if (buf.length < 4096) continue;
         return { buffer: buf, resolvedUrl: targetUrl };
       } catch {
-        // try next fallback URL
+        // try next
       }
     }
     return null;
@@ -1802,13 +3559,17 @@ export class NaverMapService {
         jobId: job.jobId,
         mode: job.mode,
         buildingQuery: job.buildingQuery,
+        parsedInputKeyword: job.parsedInputKeyword,
         buildingNameEn: job.buildingNameEn,
+        buildingCoords: job.buildingCoords,
+        buildingOrigin: job.buildingOrigin,
         totalPlacesFound: job.totalPlacesFound,
         totalPhotosSaved: job.totalPhotosSaved,
         updatedAt: new Date().toISOString(),
         places: job.places.map((p) => ({
           placeId: p.placeId,
           indexInCategory: p.indexInCategory,
+          selected: p.selected,
           categoryKey: p.categoryKey,
           categoryGroupEn: p.categoryGroupEn,
           categoryGroupVi: p.categoryGroupVi,
@@ -1821,24 +3582,39 @@ export class NaverMapService {
           rating: p.rating,
           reviewCount: p.reviewCount,
           addressKo: p.addressKo,
+          roadAddressKo: p.roadAddressKo,
+          addressEn: p.addressEn,
+          phone: p.phone,
+          businessHours: p.businessHours,
+          descriptionKo: p.descriptionKo,
+          summaryVi: p.summaryVi,
+          lat: p.lat,
+          lng: p.lng,
+          distanceMeters: p.distanceMeters,
+          distanceKm: p.distanceKm,
+          walkingDistanceKm: p.walkingDistanceKm,
+          walkingMinutes: p.walkingMinutes,
           naverUrl: p.naverUrl,
+          naverDirectionsUrl: p.naverDirectionsUrl,
           photos: p.photos.map((ph) => ({
             photoId: ph.photoId,
             index: ph.index,
             fileName: ph.fileName,
             relativePath: ph.relativePath,
             localUrl: ph.localUrl,
+            previewUrl: ph.previewUrl,
             originalUrl: ph.originalUrl,
             width: ph.width,
             height: ph.height,
             sizeBytes: ph.sizeBytes,
+            sizeKB: ph.sizeKB,
             isOfficial: ph.isOfficial,
           })),
         })),
       };
       fs.writeFileSync(summaryPath, JSON.stringify(payload, null, 2), 'utf-8');
     } catch {
-      // ignore summary write error
+      // ignore
     }
   }
 }
