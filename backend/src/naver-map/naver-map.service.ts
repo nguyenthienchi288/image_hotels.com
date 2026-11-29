@@ -12,6 +12,9 @@ import { Browser, chromium, Frame, Page, Response as PwResponse } from 'playwrig
 import sharp from 'sharp';
 import { NaverMapGateway } from './naver-map.gateway';
 import {
+  FinalizeNaverMapCopiedFile,
+  FinalizeNaverMapDto,
+  FinalizeNaverMapResult,
   NaverMapBuildingOrigin,
   NaverMapCategoryKey,
   NaverMapCdpStatus,
@@ -21,6 +24,7 @@ import {
   NaverMapPhoto,
   NaverMapPlace,
   NaverMapPresetCategory,
+  RestoreNaverMapSelectionDto,
   StartNaverMapDto,
 } from './naver-map.types';
 import {
@@ -30,6 +34,8 @@ import {
   extractZoomFromNaverUrl,
   normalizeKoreaCoords,
   parseNaverInput,
+  sanitizeExportFileBaseName,
+  sanitizeExportFolderName,
   toSafeAsciiName,
   unwrapNaverImageUrl,
 } from './naver-map.utils';
@@ -1435,6 +1441,253 @@ export class NaverMapService {
     );
     this.emitJobStatus();
     return job;
+  }
+
+  restorePlacesSelection(params: RestoreNaverMapSelectionDto): NaverMapJobState {
+    const job = this.getJobById(params.jobId);
+    if (!job || !job.jobId) {
+      throw new NotFoundException('Không tìm thấy phiên quét.');
+    }
+
+    const selections = params.selections || {};
+    for (const place of job.places) {
+      if (Object.prototype.hasOwnProperty.call(selections, place.placeId)) {
+        place.selected = Boolean(selections[place.placeId]);
+      }
+    }
+
+    this.writeSummaryJson(job);
+    this.persistLatestSession();
+    this.emitJobStatus();
+    return job;
+  }
+
+  finalizeSelectedImages(dto: FinalizeNaverMapDto): FinalizeNaverMapResult {
+    const job = this.getJobById(dto.jobId);
+    if (!job || !job.jobId || !job.outputPath) {
+      throw new NotFoundException(
+        'Không tìm thấy dữ liệu thư mục cho phiên quét này.',
+      );
+    }
+
+    const baseDir = path.resolve(job.outputPath);
+    const naverRootResolved = path.resolve(this.naverOutputRoot);
+    if (
+      !baseDir.startsWith(naverRootResolved + path.sep) ||
+      !fs.existsSync(baseDir)
+    ) {
+      throw new BadRequestException(
+        'Thư mục phiên quét gốc không tồn tại hoặc không hợp lệ.',
+      );
+    }
+
+    if (!Array.isArray(dto.places) || dto.places.length === 0) {
+      throw new BadRequestException(
+        'Chưa có địa điểm nào được chọn để chốt danh sách.',
+      );
+    }
+
+    const safeFolderName = sanitizeExportFolderName(
+      dto.folderName,
+      'final_selected_images',
+    );
+    const targetDir = path.resolve(baseDir, safeFolderName);
+    if (path.dirname(targetDir) !== baseDir) {
+      throw new BadRequestException('Tên thư mục tổng hợp không hợp lệ.');
+    }
+
+    // Bảo vệ tuyệt đối thư mục dữ liệu thô ban đầu khỏi việc bị xóa/ghi đè
+    const targetLower = targetDir.toLowerCase();
+    const rawGroupConflicts = job.places.some(
+      (p) => (p.categoryGroupEn || '').toLowerCase() === safeFolderName.toLowerCase(),
+    );
+    const rawPathConflicts = job.places.some((p) => {
+      if (p.folderPath) {
+        const pFolder = path.resolve(p.folderPath).toLowerCase();
+        if (
+          pFolder === targetLower ||
+          pFolder.startsWith(targetLower + path.sep) ||
+          targetLower.startsWith(pFolder + path.sep)
+        ) {
+          return true;
+        }
+      }
+      return p.photos.some((ph) => {
+        if (!ph.filePath) return false;
+        const phPath = path.resolve(ph.filePath).toLowerCase();
+        return phPath.startsWith(targetLower + path.sep);
+      });
+    });
+
+    if (rawGroupConflicts || rawPathConflicts) {
+      throw new BadRequestException(
+        'Tên thư mục tổng hợp trùng với thư mục chứa ảnh gốc. Vui lòng chọn tên khác (ví dụ: final_selected_images).',
+      );
+    }
+
+    // Làm sạch nội dung cũ trong thư mục tổng hợp để lần chốt mới không sót ảnh cũ
+    if (fs.existsSync(targetDir)) {
+      for (const entry of fs.readdirSync(targetDir)) {
+        fs.rmSync(path.join(targetDir, entry), {
+          recursive: true,
+          force: true,
+        });
+      }
+    } else {
+      fs.mkdirSync(targetDir, { recursive: true });
+    }
+
+    const placeMap = new Map<string, NaverMapPlace>();
+    for (const p of job.places) {
+      placeMap.set(p.placeId, p);
+    }
+
+    const usedBaseNames = new Map<string, number>();
+    const usedFileNames = new Set<string>();
+    const copiedFiles: FinalizeNaverMapCopiedFile[] = [];
+    const manifestPlaces: Array<{
+      placeId: string;
+      nameKo: string;
+      nameEn: string;
+      categoryGroupEn: string;
+      categoryGroupVi: string;
+      categoryVi: string;
+      rating?: string;
+      distanceKm?: number;
+      naverUrl: string;
+      exportedFiles: string[];
+    }> = [];
+
+    let skippedMissingPhotos = 0;
+
+    for (const item of dto.places) {
+      const place = placeMap.get(item.placeId);
+      if (!place) continue;
+
+      const allowedPhotoIds = new Set(
+        Array.isArray(item.photoIds) ? item.photoIds : [],
+      );
+      const validPhotos: Array<{ photo: NaverMapPhoto; resolvedSrc: string }> =
+        [];
+
+      for (const ph of place.photos) {
+        if (!allowedPhotoIds.has(ph.photoId)) continue;
+        if (!ph.filePath) {
+          skippedMissingPhotos += 1;
+          continue;
+        }
+        const resolvedSrc = path.resolve(ph.filePath);
+        if (
+          !resolvedSrc.startsWith(naverRootResolved + path.sep) ||
+          !fs.existsSync(resolvedSrc)
+        ) {
+          skippedMissingPhotos += 1;
+          continue;
+        }
+        validPhotos.push({ photo: ph, resolvedSrc });
+      }
+
+      if (validPhotos.length === 0) continue;
+
+      const effectiveNameEn = (
+        item.nameEn ||
+        place.nameEn ||
+        place.safeNameEn ||
+        ''
+      ).trim();
+      const baseRaw = sanitizeExportFileBaseName(
+        effectiveNameEn,
+        place.placeId,
+      );
+      const baseKey = baseRaw.toLowerCase();
+      const occurrence = (usedBaseNames.get(baseKey) || 0) + 1;
+      usedBaseNames.set(baseKey, occurrence);
+      const uniqueBase =
+        occurrence === 1 ? baseRaw : `${baseRaw}_${occurrence}`;
+
+      const exportedForPlace: string[] = [];
+
+      for (let i = 0; i < validPhotos.length; i++) {
+        const { photo, resolvedSrc } = validPhotos[i];
+        const idxStr = String(i + 1).padStart(2, '0');
+        let finalFileName = `${uniqueBase}_${idxStr}.jpg`;
+        let suffixCounter = 2;
+        while (usedFileNames.has(finalFileName.toLowerCase())) {
+          finalFileName = `${uniqueBase}_${idxStr}_v${suffixCounter}.jpg`;
+          suffixCounter += 1;
+        }
+        usedFileNames.add(finalFileName.toLowerCase());
+
+        const destPath = path.join(targetDir, finalFileName);
+        fs.copyFileSync(resolvedSrc, destPath);
+
+        copiedFiles.push({
+          placeId: place.placeId,
+          placeNameEn: effectiveNameEn || place.nameEn,
+          sourceFileName: photo.fileName,
+          finalFileName,
+        });
+        exportedForPlace.push(finalFileName);
+      }
+
+      manifestPlaces.push({
+        placeId: place.placeId,
+        nameKo: place.nameKo,
+        nameEn: effectiveNameEn || place.nameEn,
+        categoryGroupEn: place.categoryGroupEn,
+        categoryGroupVi: place.categoryGroupVi,
+        categoryVi: place.categoryVi,
+        rating: place.rating,
+        distanceKm: place.distanceKm,
+        naverUrl: place.naverUrl,
+        exportedFiles: exportedForPlace,
+      });
+    }
+
+    if (copiedFiles.length === 0) {
+      throw new BadRequestException(
+        'Không có file ảnh .jpg hợp lệ nào để sao chép vào thư mục tổng hợp.',
+      );
+    }
+
+    const finalizedAt = new Date().toISOString();
+    // Lưu file JSON đối chiếu ở thư mục cha bên ngoài để thư mục tổng hợp CHỈ chứa duy nhất ảnh .jpg
+    const manifestPath = path.join(baseDir, 'finalized_places.json');
+    const manifestPayload = {
+      jobId: job.jobId,
+      buildingQuery: job.buildingQuery,
+      buildingNameEn: job.buildingNameEn,
+      folderName: safeFolderName,
+      outputDir: targetDir,
+      finalizedAt,
+      totalPlaces: manifestPlaces.length,
+      totalPhotosCopied: copiedFiles.length,
+      skippedMissingPhotos,
+      places: manifestPlaces,
+    };
+    fs.writeFileSync(
+      manifestPath,
+      JSON.stringify(manifestPayload, null, 2),
+      'utf-8',
+    );
+
+    this.addLog(
+      'success',
+      `Đã chốt & sao chép ${copiedFiles.length} ảnh từ ${manifestPlaces.length} địa điểm vào "${safeFolderName}".`,
+    );
+
+    return {
+      success: true,
+      folderName: safeFolderName,
+      outputDir: targetDir,
+      parentDir: baseDir,
+      manifestPath,
+      totalPlaces: manifestPlaces.length,
+      totalPhotosCopied: copiedFiles.length,
+      skippedMissingPhotos,
+      files: copiedFiles,
+      finalizedAt,
+    };
   }
 
   // ==================== NETWORK INTERCEPTION ====================

@@ -141,3 +141,40 @@ export interface NaverMapSyncPayload {
   job: NaverMapJobState;
   cdp: NaverMapCdpStatus;
 }
+
+export interface FinalizeNaverMapPlaceInput {
+  placeId: string;
+  nameEn?: string;
+  photoIds: string[];
+}
+
+export interface FinalizeNaverMapDto {
+  jobId?: string;
+  folderName?: string;
+  places: FinalizeNaverMapPlaceInput[];
+}
+
+export interface FinalizeNaverMapCopiedFile {
+  placeId: string;
+  placeNameEn: string;
+  sourceFileName: string;
+  finalFileName: string;
+}
+
+export interface FinalizeNaverMapResult {
+  success: boolean;
+  folderName: string;
+  outputDir: string;
+  parentDir: string;
+  manifestPath: string;
+  totalPlaces: number;
+  totalPhotosCopied: number;
+  skippedMissingPhotos: number;
+  files: FinalizeNaverMapCopiedFile[];
+  finalizedAt: string;
+}
+
+export interface RestoreNaverMapSelectionDto {
+  jobId?: string;
+  selections: Record<string, boolean>;
+}

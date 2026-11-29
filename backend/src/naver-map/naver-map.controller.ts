@@ -15,7 +15,11 @@ import { Response } from 'express';
 import * as fs from 'fs';
 import * as path from 'path';
 import { NaverMapService } from './naver-map.service';
-import { StartNaverMapDto } from './naver-map.types';
+import {
+  FinalizeNaverMapDto,
+  RestoreNaverMapSelectionDto,
+  StartNaverMapDto,
+} from './naver-map.types';
 
 @Controller('api/naver-map')
 export class NaverMapController {
@@ -89,6 +93,16 @@ export class NaverMapController {
     return this.naverMapService.renamePlaceEn(body);
   }
 
+  @Post('restore-selection')
+  restoreSelection(@Body() body: RestoreNaverMapSelectionDto) {
+    return this.naverMapService.restorePlacesSelection(body);
+  }
+
+  @Post('finalize-images')
+  finalizeImages(@Body() body: FinalizeNaverMapDto) {
+    return this.naverMapService.finalizeSelectedImages(body);
+  }
+
   @Post('recalculate-distance')
   recalculateDistance(
     @Body()
@@ -103,11 +117,13 @@ export class NaverMapController {
   }
 
   @Post('open-folder')
-  openFolder(@Body() body?: { jobId?: string }) {
+  openFolder(@Body() body?: { jobId?: string; folderPath?: string }) {
     const job = this.naverMapService.getJobById(body?.jobId);
-    const targetDir = job?.outputPath
-      ? path.resolve(job.outputPath)
-      : path.resolve(this.naverMapService.naverOutputRoot);
+    const targetDir = body?.folderPath
+      ? path.resolve(body.folderPath)
+      : job?.outputPath
+        ? path.resolve(job.outputPath)
+        : path.resolve(this.naverMapService.naverOutputRoot);
 
     const rootResolved = path.resolve(this.naverMapService.downloadsRoot);
     if (

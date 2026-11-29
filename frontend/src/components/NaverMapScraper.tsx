@@ -10,6 +10,7 @@ import {
   Archive,
   Building2,
   Check,
+  CheckCircle2,
   CheckSquare,
   ChevronDown,
   ChevronLeft,
@@ -22,6 +23,7 @@ import {
   Copy,
   Edit3,
   ExternalLink,
+  FolderCheck,
   FolderOpen,
   Image as ImageIcon,
   Landmark,
@@ -39,6 +41,7 @@ import {
   Square,
   Star,
   Trash2,
+  Undo2,
   Utensils,
   Wine,
   X,
@@ -47,18 +50,24 @@ import {
   checkNaverMapCdp,
   clearNaverMapSession,
   createNaverMapSocket,
-  deleteNaverMapPhoto,
+  finalizeNaverMapImages,
   getNaverMapSession,
   getNaverMapZipUrl,
+  NaverMapApiError,
   openNaverMapChrome,
   openNaverMapFolder,
   recalculateNaverMapDistance,
   renameNaverMapPlace,
+  restoreNaverMapSelection,
   startNaverMapJob,
   stopNaverMapJob,
   toggleAllNaverMapPlaces,
   toggleNaverMapPlace,
 } from '../services/api';
+import {
+  finalizeImagesOfflineFallback,
+  sanitizeExportFolderName,
+} from '../utils/naverMapFinalize';
 import { NaverMapDistanceModal } from './NaverMapDistanceModal';
 import {
   NaverMapCdpStatus,
@@ -171,8 +180,44 @@ function parseNaverInputPreview(raw: string): {
 }
 
 const REF_BUILDING_STORAGE_KEY = 'naver_map_ref_building';
+const CURATE_STATE_STORAGE_PREFIX = 'naver_map_curate_';
+const MAX_UNDO_STEPS = 50;
 
 type NaverSortMode = 'original' | 'distance_asc' | 'rating_desc';
+
+type UndoEntry =
+  | {
+      type: 'delete_place';
+      placeId: string;
+      placeName: string;
+    }
+  | {
+      type: 'remove_photo';
+      placeId: string;
+      photoId: string;
+      placeName: string;
+      fileName: string;
+    }
+  | {
+      type: 'rename_place';
+      placeId: string;
+      prevNameEn: string;
+      nextNameEn: string;
+    }
+  | {
+      type: 'bulk_selection';
+      prevSelectionMap: Record<string, boolean>;
+      actionLabel: string;
+    };
+
+interface FinalizeBannerState {
+  mode: 'backend' | 'directory_picker' | 'zip';
+  folderName: string;
+  outputPath: string;
+  totalPlaces: number;
+  totalPhotosCopied: number;
+  skippedMissingPhotos: number;
+}
 
 export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
   const [cdp, setCdp] = useState<NaverMapCdpStatus>(INITIAL_CDP_STATE);
@@ -224,9 +269,119 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
     placeId: string;
     photoIndex: number;
   } | null>(null);
-  const [deletingPhotoId, setDeletingPhotoId] = useState<string | null>(null);
 
+  // Soft-delete, Undo stack (50 bước LIFO) & Chốt thư mục ảnh tổng hợp
+  const [deletedPlaceIds, setDeletedPlaceIds] = useState<string[]>([]);
+  const [deletedPhotoIds, setDeletedPhotoIds] = useState<string[]>([]);
+  const [undoStack, setUndoStack] = useState<UndoEntry[]>([]);
+  const undoStackRef = useRef<UndoEntry[]>([]);
+  const [undoToast, setUndoToast] = useState<{
+    id: number;
+    message: string;
+  } | null>(null);
+  const undoToastTimerRef = useRef<number | null>(null);
+
+  const [finalizeFolderName, setFinalizeFolderName] = useState(
+    'final_selected_images',
+  );
+  const [finalizing, setFinalizing] = useState(false);
+  const [finalizeResult, setFinalizeResult] =
+    useState<FinalizeBannerState | null>(null);
+  const [copiedFinalizePath, setCopiedFinalizePath] = useState(false);
+  const [stickyTopOffset, setStickyTopOffset] = useState<number | null>(null);
+
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const logBoxRef = useRef<HTMLDivElement | null>(null);
+  const loadedCurateJobIdRef = useRef<string>('');
+
+  useEffect(() => {
+    undoStackRef.current = undoStack;
+  }, [undoStack]);
+
+  // Đo chiều cao header ứng dụng để thanh công cụ duyệt bám sát phía dưới khi cuộn
+  useEffect(() => {
+    const headerEl = document.querySelector('header');
+    if (!headerEl) return;
+
+    const updateOffset = () => {
+      const h = Math.round(headerEl.getBoundingClientRect().height);
+      setStickyTopOffset(h > 0 && h <= 200 ? h + 8 : null);
+    };
+    updateOffset();
+
+    const ro =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(updateOffset)
+        : null;
+    ro?.observe(headerEl);
+    window.addEventListener('resize', updateOffset);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', updateOffset);
+    };
+  }, []);
+
+  // Khôi phục danh sách soft-delete theo jobId (chỉ trong giao diện, giữ nguyên dữ liệu gốc)
+  useEffect(() => {
+    const jobId = job.jobId || '';
+    if (!jobId) {
+      if (loadedCurateJobIdRef.current) {
+        loadedCurateJobIdRef.current = '';
+        setDeletedPlaceIds([]);
+        setDeletedPhotoIds([]);
+        setUndoStack([]);
+        setFinalizeResult(null);
+      }
+      return;
+    }
+
+    if (loadedCurateJobIdRef.current === jobId) return;
+    loadedCurateJobIdRef.current = jobId;
+    setUndoStack([]);
+    setFinalizeResult(null);
+
+    try {
+      const raw = localStorage.getItem(`${CURATE_STATE_STORAGE_PREFIX}${jobId}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          deletedPlaceIds?: string[];
+          deletedPhotoIds?: string[];
+        };
+        setDeletedPlaceIds(
+          Array.isArray(parsed.deletedPlaceIds) ? parsed.deletedPlaceIds : [],
+        );
+        setDeletedPhotoIds(
+          Array.isArray(parsed.deletedPhotoIds) ? parsed.deletedPhotoIds : [],
+        );
+      } else {
+        setDeletedPlaceIds([]);
+        setDeletedPhotoIds([]);
+      }
+    } catch {
+      setDeletedPlaceIds([]);
+      setDeletedPhotoIds([]);
+    }
+  }, [job.jobId]);
+
+  useEffect(() => {
+    if (!job.jobId || loadedCurateJobIdRef.current !== job.jobId) return;
+    try {
+      localStorage.setItem(
+        `${CURATE_STATE_STORAGE_PREFIX}${job.jobId}`,
+        JSON.stringify({ deletedPlaceIds, deletedPhotoIds }),
+      );
+    } catch {
+      // ignore
+    }
+  }, [job.jobId, deletedPlaceIds, deletedPhotoIds]);
+
+  useEffect(() => {
+    return () => {
+      if (undoToastTimerRef.current) {
+        window.clearTimeout(undoToastTimerRef.current);
+      }
+    };
+  }, []);
 
   const parsedBuildingPreview = useMemo(
     () => parseNaverInputPreview(buildingQuery),
@@ -428,6 +583,12 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
         maxPhotosPerPlace,
         preferOfficialPhotos,
       });
+      setDeletedPlaceIds([]);
+      setDeletedPhotoIds([]);
+      setUndoStack([]);
+      setUndoToast(null);
+      setFinalizeResult(null);
+      loadedCurateJobIdRef.current = started.jobId || '';
       setJob(started);
       onNotify?.('info', 'Đã bắt đầu quét Naver Map & tải ảnh gốc!');
     } catch (err) {
@@ -501,7 +662,21 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
 
   const handleClearSession = async () => {
     try {
+      const prevJobId = job.jobId;
       const reset = await clearNaverMapSession();
+      if (prevJobId) {
+        try {
+          localStorage.removeItem(`${CURATE_STATE_STORAGE_PREFIX}${prevJobId}`);
+        } catch {
+          // ignore
+        }
+      }
+      loadedCurateJobIdRef.current = '';
+      setDeletedPlaceIds([]);
+      setDeletedPhotoIds([]);
+      setUndoStack([]);
+      setUndoToast(null);
+      setFinalizeResult(null);
       setJob(reset);
       setActiveCategoryFilter('ALL');
       setSearchText('');
@@ -527,12 +702,62 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
     }
   };
 
+  const pushUndo = useCallback((entry: UndoEntry) => {
+    setUndoStack((prev) => {
+      const next = [...prev.slice(-(MAX_UNDO_STEPS - 1)), entry];
+      undoStackRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const showUndoToast = useCallback((message: string) => {
+    if (undoToastTimerRef.current) {
+      window.clearTimeout(undoToastTimerRef.current);
+    }
+    setUndoToast({ id: Date.now(), message });
+    undoToastTimerRef.current = window.setTimeout(() => {
+      setUndoToast(null);
+      undoToastTimerRef.current = null;
+    }, 4500);
+  }, []);
+
+  const deletedPlaceIdSet = useMemo(
+    () => new Set(deletedPlaceIds),
+    [deletedPlaceIds],
+  );
+  const deletedPhotoIdSet = useMemo(
+    () => new Set(deletedPhotoIds),
+    [deletedPhotoIds],
+  );
+
+  // Danh sách địa điểm & ảnh đang hiển thị (đã lọc soft-delete, giữ nguyên dữ liệu gốc)
+  const activePlaces = useMemo(() => {
+    return job.places
+      .filter((p) => !deletedPlaceIdSet.has(p.placeId))
+      .map((p) => {
+        if (deletedPhotoIdSet.size === 0) return p;
+        const keptPhotos = p.photos.filter(
+          (ph) => !deletedPhotoIdSet.has(ph.photoId),
+        );
+        return keptPhotos.length === p.photos.length
+          ? p
+          : { ...p, photos: keptPhotos };
+      });
+  }, [job.places, deletedPlaceIdSet, deletedPhotoIdSet]);
+
   const handleTogglePlace = async (place: NaverMapPlace) => {
+    const nextSelected = !(place.selected !== false);
+    setJob((prev) => ({
+      ...prev,
+      places: prev.places.map((p) =>
+        p.placeId === place.placeId ? { ...p, selected: nextSelected } : p,
+      ),
+    }));
     try {
       const updated = await toggleNaverMapPlace({
         jobId: job.jobId || undefined,
         placeId: place.placeId,
-        selected: !(place.selected !== false),
+        selected: nextSelected,
       });
       setJob(updated);
     } catch (err) {
@@ -544,17 +769,35 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
   };
 
   const handleToggleAll = async (selected: boolean) => {
+    const prevSelectionMap: Record<string, boolean> = {};
+    let hasChange = false;
+    for (const p of activePlaces) {
+      const curr = p.selected !== false;
+      prevSelectionMap[p.placeId] = curr;
+      if (curr !== selected) hasChange = true;
+    }
+
+    if (hasChange) {
+      pushUndo({
+        type: 'bulk_selection',
+        prevSelectionMap,
+        actionLabel: selected ? 'Chọn tất cả' : 'Bỏ chọn hàng loạt',
+      });
+    }
+
+    setJob((prev) => ({
+      ...prev,
+      places: prev.places.map((p) => ({ ...p, selected })),
+    }));
+
     try {
       const updated = await toggleAllNaverMapPlaces({
         jobId: job.jobId || undefined,
         selected,
       });
       setJob(updated);
-    } catch (err) {
-      onNotify?.(
-        'error',
-        err instanceof Error ? err.message : 'Không cập nhật được tất cả.',
-      );
+    } catch {
+      // Giữ trạng thái local nếu offline hoặc mất kết nối tạm thời
     }
   };
 
@@ -569,6 +812,12 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
       onNotify?.('warning', 'Tên tiếng Anh không được để trống.');
       return;
     }
+    const prevNameEn = place.nameEn;
+    if (clean === prevNameEn) {
+      setEditingPlaceId(null);
+      return;
+    }
+
     setSavingRename(true);
     try {
       const updated = await renameNaverMapPlace({
@@ -578,20 +827,40 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
       });
       setJob(updated);
       setEditingPlaceId(null);
-      onNotify?.('success', `Đã đổi tên thành "${clean}" và cập nhật thư mục/file .jpg!`);
-    } catch (err) {
+      pushUndo({
+        type: 'rename_place',
+        placeId: place.placeId,
+        prevNameEn,
+        nextNameEn: clean,
+      });
       onNotify?.(
-        'error',
-        err instanceof Error ? err.message : 'Không đổi được tên địa điểm.',
+        'success',
+        `Đã đổi tên thành "${clean}" và cập nhật thư mục/file .jpg!`,
       );
+    } catch {
+      // Fallback cập nhật tên ngay trên State giao diện nếu mở HTML offline / mất server
+      setJob((prev) => ({
+        ...prev,
+        places: prev.places.map((p) =>
+          p.placeId === place.placeId ? { ...p, nameEn: clean } : p,
+        ),
+      }));
+      setEditingPlaceId(null);
+      pushUndo({
+        type: 'rename_place',
+        placeId: place.placeId,
+        prevNameEn,
+        nextNameEn: clean,
+      });
+      onNotify?.('success', `Đã đổi tên thành "${clean}" trên giao diện.`);
     } finally {
       setSavingRename(false);
     }
   };
 
-  const handleOpenFolder = async () => {
+  const handleOpenFolder = async (customPath?: string) => {
     try {
-      await openNaverMapFolder(job.jobId || undefined);
+      await openNaverMapFolder(job.jobId || undefined, customPath);
     } catch {
       onNotify?.('error', 'Không mở được thư mục lưu trữ.');
     }
@@ -600,6 +869,14 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
   const categoryFilters = useMemo(() => {
     const map = new Map<string, { label: string; count: number }>();
     for (const place of job.places) {
+      if (!map.has(place.categoryGroupEn)) {
+        map.set(place.categoryGroupEn, {
+          label: place.categoryGroupVi,
+          count: 0,
+        });
+      }
+    }
+    for (const place of activePlaces) {
       const existing = map.get(place.categoryGroupEn);
       if (existing) {
         existing.count += 1;
@@ -614,11 +891,11 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
       key,
       ...val,
     }));
-  }, [job.places]);
+  }, [job.places, activePlaces]);
 
   const filteredPlaces = useMemo(() => {
     const q = searchText.trim().toLowerCase();
-    const matched = job.places.filter((p) => {
+    const matched = activePlaces.filter((p) => {
       if (
         activeCategoryFilter !== 'ALL' &&
         p.categoryGroupEn !== activeCategoryFilter
@@ -665,17 +942,32 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
       const db = b.distanceMeters ?? Number.MAX_SAFE_INTEGER;
       return da - db;
     });
-  }, [job.places, activeCategoryFilter, maxRadiusKm, searchText, sortBy]);
+  }, [activePlaces, activeCategoryFilter, maxRadiusKm, searchText, sortBy]);
+
+  const totalActivePhotos = useMemo(
+    () => activePlaces.reduce((sum, p) => sum + p.photos.length, 0),
+    [activePlaces],
+  );
 
   const selectedCount = useMemo(
-    () => job.places.filter((p) => p.selected !== false).length,
-    [job.places],
+    () => activePlaces.filter((p) => p.selected !== false).length,
+    [activePlaces],
+  );
+
+  const finalizablePlaces = useMemo(
+    () => activePlaces.filter((p) => p.selected !== false),
+    [activePlaces],
+  );
+
+  const finalizablePhotoCount = useMemo(
+    () => finalizablePlaces.reduce((sum, p) => sum + p.photos.length, 0),
+    [finalizablePlaces],
   );
 
   const activeLightboxPlace = useMemo(() => {
     if (!lightbox) return null;
-    return job.places.find((p) => p.placeId === lightbox.placeId) || null;
-  }, [job.places, lightbox]);
+    return activePlaces.find((p) => p.placeId === lightbox.placeId) || null;
+  }, [activePlaces, lightbox]);
 
   const activeLightboxPhoto: NaverMapPhoto | null = useMemo(() => {
     if (!activeLightboxPlace || !lightbox) return null;
@@ -707,43 +999,284 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [lightbox, stepLightbox]);
 
-  const handleDeletePhoto = async (
-    place: NaverMapPlace,
-    photo: NaverMapPhoto,
-    e?: React.MouseEvent,
-  ) => {
-    e?.stopPropagation();
-    setDeletingPhotoId(photo.photoId);
-    try {
-      const updated = await deleteNaverMapPhoto({
-        jobId: job.jobId || undefined,
+  // Soft-delete địa điểm ngay lập tức (1 chạm, KHÔNG window.confirm, KHÔNG xóa file gốc)
+  const handleSoftDeletePlace = useCallback(
+    (place: NaverMapPlace) => {
+      setDeletedPlaceIds((prev) =>
+        prev.includes(place.placeId) ? prev : [...prev, place.placeId],
+      );
+      pushUndo({
+        type: 'delete_place',
+        placeId: place.placeId,
+        placeName: place.nameEn,
+      });
+      if (editingPlaceId === place.placeId) {
+        setEditingPlaceId(null);
+      }
+      if (lightbox?.placeId === place.placeId) {
+        setLightbox(null);
+      }
+      showUndoToast(`Đã xóa "${place.nameEn}"`);
+    },
+    [editingPlaceId, lightbox, pushUndo, showUndoToast],
+  );
+
+  // Soft-remove 1 ảnh .jpg lẻ bị lỗi/xấu (giữ lại địa điểm và giữ nguyên ảnh gốc trên đĩa)
+  const handleSoftRemovePhoto = useCallback(
+    (place: NaverMapPlace, photo: NaverMapPhoto, e?: React.MouseEvent) => {
+      e?.stopPropagation();
+      setDeletedPhotoIds((prev) =>
+        prev.includes(photo.photoId) ? prev : [...prev, photo.photoId],
+      );
+      pushUndo({
+        type: 'remove_photo',
         placeId: place.placeId,
         photoId: photo.photoId,
+        placeName: place.nameEn,
+        fileName: photo.fileName,
       });
-      setJob(updated);
-      onNotify?.('success', `Đã xóa ảnh ${photo.fileName}`);
 
-      const updatedPlace = updated.places.find(
-        (p) => p.placeId === place.placeId,
-      );
-      if (!updatedPlace || updatedPlace.photos.length === 0) {
-        setLightbox(null);
+      const remainingCount = place.photos.filter(
+        (ph) => ph.photoId !== photo.photoId,
+      ).length;
+      if (remainingCount <= 0) {
+        if (lightbox?.placeId === place.placeId) {
+          setLightbox(null);
+        }
       } else if (lightbox && lightbox.placeId === place.placeId) {
         setLightbox({
           placeId: place.placeId,
-          photoIndex: Math.min(
-            lightbox.photoIndex,
-            updatedPlace.photos.length - 1,
-          ),
+          photoIndex: Math.min(lightbox.photoIndex, remainingCount - 1),
         });
       }
+      showUndoToast(`Đã loại bỏ ảnh "${photo.fileName}" (${place.nameEn})`);
+    },
+    [lightbox, pushUndo, showUndoToast],
+  );
+
+  // Hoàn tác (LIFO tối đa 50 bước)
+  const handleUndo = useCallback(() => {
+    const stack = undoStackRef.current;
+    if (stack.length === 0) return;
+
+    const lastEntry = stack[stack.length - 1];
+    const nextStack = stack.slice(0, -1);
+    undoStackRef.current = nextStack;
+    setUndoStack(nextStack);
+
+    if (undoToastTimerRef.current) {
+      window.clearTimeout(undoToastTimerRef.current);
+      undoToastTimerRef.current = null;
+    }
+    setUndoToast(null);
+
+    if (lastEntry.type === 'delete_place') {
+      setDeletedPlaceIds((prev) =>
+        prev.filter((id) => id !== lastEntry.placeId),
+      );
+      onNotify?.('info', `Đã khôi phục "${lastEntry.placeName}"`);
+      return;
+    }
+
+    if (lastEntry.type === 'remove_photo') {
+      setDeletedPhotoIds((prev) =>
+        prev.filter((id) => id !== lastEntry.photoId),
+      );
+      onNotify?.(
+        'info',
+        `Đã khôi phục ảnh "${lastEntry.fileName}" (${lastEntry.placeName})`,
+      );
+      return;
+    }
+
+    if (lastEntry.type === 'rename_place') {
+      setJob((prev) => ({
+        ...prev,
+        places: prev.places.map((p) =>
+          p.placeId === lastEntry.placeId
+            ? { ...p, nameEn: lastEntry.prevNameEn }
+            : p,
+        ),
+      }));
+      renameNaverMapPlace({
+        jobId: job.jobId || undefined,
+        placeId: lastEntry.placeId,
+        newNameEn: lastEntry.prevNameEn,
+      })
+        .then((updated) => setJob(updated))
+        .catch(() => undefined);
+      onNotify?.(
+        'info',
+        `Đã hoàn tác đổi tên về "${lastEntry.prevNameEn}"`,
+      );
+      return;
+    }
+
+    if (lastEntry.type === 'bulk_selection') {
+      const selMap = lastEntry.prevSelectionMap;
+      setJob((prev) => ({
+        ...prev,
+        places: prev.places.map((p) =>
+          Object.prototype.hasOwnProperty.call(selMap, p.placeId)
+            ? { ...p, selected: selMap[p.placeId] }
+            : p,
+        ),
+      }));
+      restoreNaverMapSelection({
+        jobId: job.jobId || undefined,
+        selections: selMap,
+      })
+        .then((updated) => setJob(updated))
+        .catch(() => undefined);
+      onNotify?.('info', `Đã hoàn tác thao tác "${lastEntry.actionLabel}"`);
+    }
+  }, [job.jobId, onNotify]);
+
+  // Phím tắt Ctrl+Z / Cmd+Z (bỏ qua khi đang gõ trong input/textarea/select)
+  useEffect(() => {
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if (!rootRef.current || rootRef.current.offsetParent === null) return;
+      if (
+        !(e.ctrlKey || e.metaKey) ||
+        e.shiftKey ||
+        e.altKey ||
+        e.key.toLowerCase() !== 'z'
+      ) {
+        return;
+      }
+
+      const target = e.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName;
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target.isContentEditable
+        ) {
+          return;
+        }
+      }
+
+      if (undoStackRef.current.length > 0) {
+        e.preventDefault();
+        handleUndo();
+      }
+    };
+
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+  }, [handleUndo]);
+
+  const handleFinalizeImages = async () => {
+    if (finalizablePlaces.length === 0) {
+      onNotify?.(
+        'warning',
+        'Chưa có địa điểm nào đang được tích chọn để chốt danh sách.',
+      );
+      return;
+    }
+    if (finalizablePhotoCount === 0) {
+      onNotify?.(
+        'warning',
+        'Các địa điểm đang chọn chưa có ảnh .jpg hợp lệ nào để tổng hợp.',
+      );
+      return;
+    }
+
+    const cleanFolder = sanitizeExportFolderName(
+      finalizeFolderName,
+      'final_selected_images',
+    );
+    setFinalizeFolderName(cleanFolder);
+    setFinalizing(true);
+
+    try {
+      const canTryBackend =
+        window.location.protocol !== 'file:' && Boolean(job.jobId);
+
+      if (canTryBackend) {
+        try {
+          const result = await finalizeNaverMapImages({
+            jobId: job.jobId,
+            folderName: cleanFolder,
+            places: finalizablePlaces.map((p) => ({
+              placeId: p.placeId,
+              nameEn: p.nameEn,
+              photoIds: p.photos.map((ph) => ph.photoId),
+            })),
+          });
+          setFinalizeResult({
+            mode: 'backend',
+            folderName: result.folderName,
+            outputPath: result.outputDir,
+            totalPlaces: result.totalPlaces,
+            totalPhotosCopied: result.totalPhotosCopied,
+            skippedMissingPhotos: result.skippedMissingPhotos,
+          });
+          onNotify?.(
+            'success',
+            `Đã chốt & tạo thư mục "${result.folderName}" với ${result.totalPhotosCopied} ảnh từ ${result.totalPlaces} địa điểm!`,
+          );
+          return;
+        } catch (err) {
+          if (err instanceof NaverMapApiError && !err.isNetworkError) {
+            onNotify?.('error', err.message);
+            return;
+          }
+          // Lỗi mạng / server chưa bật -> tự động chuyển sang Fallback offline
+        }
+      }
+
+      const fallback = await finalizeImagesOfflineFallback({
+        places: finalizablePlaces,
+        folderName: cleanFolder,
+        jobMeta: {
+          jobId: job.jobId,
+          buildingNameEn: job.buildingNameEn,
+          buildingQuery: job.buildingQuery,
+        },
+      });
+      if (fallback.cancelled) {
+        onNotify?.('info', 'Đã hủy chọn thư mục lưu ảnh tổng hợp.');
+        return;
+      }
+
+      setFinalizeResult({
+        mode: fallback.mode || 'zip',
+        folderName: fallback.folderName,
+        outputPath: fallback.displayPath,
+        totalPlaces: fallback.totalPlaces,
+        totalPhotosCopied: fallback.totalPhotosCopied,
+        skippedMissingPhotos: fallback.skippedMissingPhotos,
+      });
+      onNotify?.(
+        'success',
+        fallback.mode === 'directory_picker'
+          ? `Đã tạo thư mục "${fallback.folderName}" (${fallback.totalPhotosCopied} ảnh .jpg)!`
+          : `Đã tải xuống "${fallback.displayPath}" chứa thư mục ảnh tổng hợp!`,
+      );
     } catch (err) {
       onNotify?.(
         'error',
-        err instanceof Error ? err.message : 'Không thể xóa ảnh.',
+        err instanceof Error
+          ? err.message
+          : 'Không thể tạo thư mục ảnh tổng hợp.',
       );
     } finally {
-      setDeletingPhotoId(null);
+      setFinalizing(false);
+    }
+  };
+
+  const handleCopyFinalizePath = async () => {
+    if (!finalizeResult?.outputPath) return;
+    try {
+      await navigator.clipboard.writeText(finalizeResult.outputPath);
+      setCopiedFinalizePath(true);
+      onNotify?.('success', 'Đã copy đường dẫn thư mục tổng hợp!');
+      setTimeout(() => setCopiedFinalizePath(false), 1800);
+    } catch {
+      onNotify?.('warning', 'Không copy được vào clipboard.');
     }
   };
 
@@ -763,7 +1296,7 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
   }, [job]);
 
   return (
-    <div className="space-y-5">
+    <div ref={rootRef} className="space-y-5">
       {/* 1. Thanh công cụ Chrome 9222 */}
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1319,63 +1852,200 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
             </div>
           </div>
 
-          {/* Thanh thống kê & Xuất file */}
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
-            <div>
-              <h3 className="text-base font-bold text-slate-900">
-                Kiểm duyệt kết quả quanh{' '}
-                <span className="text-blue-600">
-                  {job.buildingNameEn ||
-                    job.parsedInputKeyword ||
-                    job.buildingQuery ||
-                    'Naver Map'}
-                </span>
-              </h3>
-              <p className="text-xs text-slate-500">
-                Đã lấy <strong>{job.totalPlacesFound}</strong> địa điểm •{' '}
-                <strong>{job.totalPhotosSaved}</strong> ảnh .jpg • Đang chọn duyệt{' '}
-                <strong className="text-blue-700">
-                  {selectedCount}/{job.totalPlacesFound}
-                </strong>{' '}
-                địa điểm
-              </p>
+          {/* Thanh thống kê, Hoàn tác & Chốt thư mục tổng hợp (cố định khi cuộn) */}
+          <div
+            className={`mb-4 space-y-3 border-b border-slate-100 bg-white/95 pb-4 backdrop-blur ${
+              stickyTopOffset !== null ? 'sticky z-20 -mx-2 rounded-xl px-2 pt-2 shadow-xs' : ''
+            }`}
+            style={
+              stickyTopOffset !== null ? { top: `${stickyTopOffset}px` } : undefined
+            }
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Kiểm duyệt kết quả quanh{' '}
+                  <span className="text-blue-600">
+                    {job.buildingNameEn ||
+                      job.parsedInputKeyword ||
+                      job.buildingQuery ||
+                      'Naver Map'}
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Còn lại <strong>{activePlaces.length}</strong> địa điểm
+                  {deletedPlaceIds.length > 0 && (
+                    <span className="text-rose-600">
+                      {' '}
+                      (đã ẩn {deletedPlaceIds.length})
+                    </span>
+                  )}{' '}
+                  • <strong>{totalActivePhotos}</strong> ảnh .jpg • Đang chọn duyệt{' '}
+                  <strong className="text-blue-700">
+                    {selectedCount}/{activePlaces.length}
+                  </strong>{' '}
+                  địa điểm
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleUndo}
+                  disabled={undoStack.length === 0}
+                  title="Hoàn tác thao tác vừa rồi (Ctrl+Z / Cmd+Z)"
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                    undoStack.length > 0
+                      ? 'border-amber-300 bg-amber-50 text-amber-800 shadow-xs hover:bg-amber-100'
+                      : 'cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400 opacity-60'
+                  }`}
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                  ↩️ Hoàn tác{undoStack.length > 0 ? ` (${undoStack.length})` : ''}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleToggleAll(true)}
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <CheckSquare className="h-3.5 w-3.5 text-blue-600" />
+                  Chọn tất cả
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleToggleAll(false)}
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                >
+                  Bỏ chọn
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOpenFolder()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  Mở thư mục trên máy
+                </button>
+                {job.jobId && selectedCount > 0 && (
+                  <a
+                    href={getNaverMapZipUrl(job.jobId)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700"
+                  >
+                    <Archive className="h-3.5 w-3.5" />
+                    Tải file .ZIP ({selectedCount} quán đã duyệt)
+                  </a>
+                )}
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => handleToggleAll(true)}
-                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                <CheckSquare className="h-3.5 w-3.5 text-blue-600" />
-                Chọn tất cả
-              </button>
-              <button
-                type="button"
-                onClick={() => handleToggleAll(false)}
-                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
-              >
-                Bỏ chọn
-              </button>
-              <button
-                type="button"
-                onClick={handleOpenFolder}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
-              >
-                <FolderOpen className="h-3.5 w-3.5" />
-                Mở thư mục trên máy
-              </button>
-              {job.jobId && selectedCount > 0 && (
-                <a
-                  href={getNaverMapZipUrl(job.jobId)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700"
+            {/* Thanh Chốt danh sách & Tạo thư mục phẳng chứa ảnh tổng hợp */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-emerald-200/80 bg-emerald-50/50 px-3.5 py-2.5">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <label
+                  htmlFor="naver-finalize-folder-name"
+                  className="font-semibold text-emerald-900"
                 >
-                  <Archive className="h-3.5 w-3.5" />
-                  Tải file .ZIP ({selectedCount} quán đã duyệt)
-                </a>
-              )}
+                  📁 Thư mục tổng hợp:
+                </label>
+                <input
+                  id="naver-finalize-folder-name"
+                  type="text"
+                  value={finalizeFolderName}
+                  disabled={finalizing}
+                  onChange={(e) => setFinalizeFolderName(e.target.value)}
+                  placeholder="final_selected_images"
+                  className="w-52 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none"
+                />
+                <span className="hidden text-[11px] text-emerald-800/80 sm:inline">
+                  Chỉ chứa duy nhất file .jpg theo tên Tiếng Anh (giữ nguyên dữ liệu gốc)
+                </span>
+              </div>
+
+              <button
+                type="button"
+                disabled={
+                  finalizing ||
+                  finalizablePlaces.length === 0 ||
+                  finalizablePhotoCount === 0
+                }
+                onClick={handleFinalizeImages}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {finalizing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                )}
+                {finalizing
+                  ? 'Đang tạo thư mục tổng hợp...'
+                  : `✅ Chốt & Tạo thư mục ảnh tổng hợp (${finalizablePlaces.length} địa điểm • ${finalizablePhotoCount} ảnh)`}
+              </button>
             </div>
           </div>
+
+          {/* Thông báo kết quả sau khi Chốt thư mục tổng hợp */}
+          {finalizeResult && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs text-emerald-950">
+              <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                <FolderCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                <div className="min-w-0 space-y-0.5">
+                  <div className="font-bold">
+                    Đã chốt thành công {finalizeResult.totalPhotosCopied} ảnh .jpg từ{' '}
+                    {finalizeResult.totalPlaces} địa điểm vào thư mục{' '}
+                    <span className="text-emerald-700">
+                      {finalizeResult.folderName}
+                    </span>
+                    {finalizeResult.skippedMissingPhotos > 0 && (
+                      <span className="ml-1 font-normal text-amber-700">
+                        (bỏ qua {finalizeResult.skippedMissingPhotos} ảnh thiếu file)
+                      </span>
+                    )}
+                  </div>
+                  <div className="truncate font-mono text-[11px] text-emerald-800">
+                    {finalizeResult.outputPath}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleCopyFinalizePath}
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-100"
+                >
+                  {copiedFinalizePath ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      Đã copy
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      📋 Copy đường dẫn
+                    </>
+                  )}
+                </button>
+                {finalizeResult.mode === 'backend' && (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenFolder(finalizeResult.outputPath)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    📂 Mở thư mục
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setFinalizeResult(null)}
+                  title="Đóng thông báo"
+                  className="rounded-lg p-1 text-emerald-700 hover:bg-emerald-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Bộ lọc danh mục + Tìm kiếm nhanh */}
           <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
@@ -1389,7 +2059,7 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
                     : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                 }`}
               >
-                Tất cả ({job.places.length})
+                Tất cả ({activePlaces.length})
               </button>
               {categoryFilters.map((f) => (
                 <button
@@ -1511,6 +2181,15 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
                               onChange={(e) =>
                                 setEditingNameValue(e.target.value)
                               }
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  submitRename(place);
+                                } else if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  setEditingPlaceId(null);
+                                }
+                              }}
                               className="rounded-lg border border-blue-400 bg-white px-2.5 py-1 text-sm font-semibold text-slate-900 focus:outline-none"
                             />
                             <button
@@ -1696,9 +2375,20 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
                       )}
                     </div>
 
-                    <span className="shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700">
-                      {place.photos.length} ảnh .jpg
-                    </span>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <span className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700">
+                        {place.photos.length} ảnh .jpg
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleSoftDeletePlace(place)}
+                        title="Xóa địa điểm này khỏi danh sách (không xóa ảnh gốc, có thể Hoàn tác)"
+                        className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50/80 px-2.5 py-1 text-xs font-semibold text-rose-600 transition hover:border-rose-500 hover:bg-rose-600 hover:text-white"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Xóa
+                      </button>
+                    </div>
                   </div>
 
                   {/* Lưới Hình ảnh .jpg */}
@@ -1732,12 +2422,13 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
 
                           <button
                             type="button"
-                            disabled={deletingPhotoId === photo.photoId}
-                            onClick={(e) => handleDeletePhoto(place, photo, e)}
-                            title="Xóa ảnh này"
-                            className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-rose-600/90 text-white opacity-0 shadow-sm transition hover:bg-rose-700 group-hover:opacity-100 disabled:opacity-50"
+                            onClick={(e) =>
+                              handleSoftRemovePhoto(place, photo, e)
+                            }
+                            title="Loại bỏ ảnh này (giữ lại địa điểm & ảnh gốc, có thể Hoàn tác)"
+                            className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-rose-600/90 text-white opacity-0 shadow-sm transition hover:bg-rose-700 group-hover:opacity-100"
                           >
-                            <Trash2 className="h-3 w-3" />
+                            <X className="h-3.5 w-3.5" />
                           </button>
 
                           <div className="flex items-center justify-between px-1.5 py-1 text-[10px] text-slate-500">
@@ -1758,6 +2449,26 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
                 </article>
               );
             })}
+
+            {filteredPlaces.length === 0 && (
+              <div className="flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 px-4 py-8 text-center text-xs text-slate-500">
+                <p>
+                  {activePlaces.length === 0
+                    ? 'Tất cả địa điểm hiện tại đã bị xóa khỏi danh sách hiển thị.'
+                    : 'Không có địa điểm nào khớp với bộ lọc hiện tại.'}
+                </p>
+                {undoStack.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleUndo}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-1.5 font-semibold text-amber-800 transition hover:bg-amber-100"
+                  >
+                    <Undo2 className="h-3.5 w-3.5" />
+                    ↩️ Hoàn tác thao tác gần nhất
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </section>
       )}
@@ -1792,16 +2503,16 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  disabled={deletingPhotoId === activeLightboxPhoto.photoId}
                   onClick={() =>
-                    handleDeletePhoto(activeLightboxPlace, activeLightboxPhoto)
+                    handleSoftRemovePhoto(
+                      activeLightboxPlace,
+                      activeLightboxPhoto,
+                    )
                   }
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-700 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-700"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  {deletingPhotoId === activeLightboxPhoto.photoId
-                    ? 'Đang xóa...'
-                    : 'Xóa ảnh này & chuyển ảnh kế'}
+                  Loại bỏ ảnh này &amp; chuyển ảnh kế
                 </button>
                 <button
                   type="button"
@@ -1858,6 +2569,32 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
           places={filteredPlaces}
           focusedPlace={mapModal.focusedPlace}
         />
+      )}
+
+      {/* 7. Toast Hoàn tác nhanh ở góc dưới màn hình (4.5 giây) */}
+      {undoToast && (
+        <div
+          key={undoToast.id}
+          role="status"
+          className="fixed bottom-5 left-1/2 z-50 flex max-w-[92vw] -translate-x-1/2 items-center gap-3 rounded-2xl border border-slate-700 bg-slate-900 px-4 py-2.5 text-xs text-white shadow-xl"
+        >
+          <span className="truncate font-medium">{undoToast.message}</span>
+          <button
+            type="button"
+            onClick={handleUndo}
+            className="shrink-0 rounded-lg bg-amber-400 px-2.5 py-1 font-bold text-slate-950 transition hover:bg-amber-300"
+          >
+            Hoàn tác
+          </button>
+          <button
+            type="button"
+            onClick={() => setUndoToast(null)}
+            title="Đóng"
+            className="rounded p-0.5 text-slate-400 transition hover:bg-slate-800 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
       )}
     </div>
   );

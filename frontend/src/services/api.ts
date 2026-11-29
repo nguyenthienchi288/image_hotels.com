@@ -6,6 +6,8 @@ import {
   CleanDuplicatesDiskResponse,
   DeduplicateScope,
   DownloadedHotelSummary,
+  FinalizeNaverMapPayload,
+  FinalizeNaverMapResponse,
   FlowFallbackRecord,
   FlowGlobalState,
   FlowTask1Config,
@@ -598,12 +600,19 @@ export async function deleteNaverMapPhoto(params: {
   return res.json();
 }
 
-export async function openNaverMapFolder(jobId?: string): Promise<void> {
-  await fetch('/api/naver-map/open-folder', {
+export async function openNaverMapFolder(
+  jobId?: string,
+  folderPath?: string,
+): Promise<void> {
+  const res = await fetch('/api/naver-map/open-folder', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ jobId }),
+    body: JSON.stringify({ jobId, folderPath }),
   });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.message || 'Không mở được thư mục lưu trữ.');
+  }
 }
 
 export async function getNaverMapSession(): Promise<{
@@ -698,4 +707,61 @@ export async function recalculateNaverMapDistance(params: {
 
 export function getNaverMapZipUrl(jobId: string): string {
   return `/api/naver-map/download-zip/${encodeURIComponent(jobId)}`;
+}
+
+export class NaverMapApiError extends Error {
+  status?: number;
+  isNetworkError: boolean;
+
+  constructor(message: string, opts?: { status?: number; isNetworkError?: boolean }) {
+    super(message);
+    this.name = 'NaverMapApiError';
+    this.status = opts?.status;
+    this.isNetworkError = Boolean(opts?.isNetworkError);
+  }
+}
+
+export async function restoreNaverMapSelection(params: {
+  jobId?: string;
+  selections: Record<string, boolean>;
+}): Promise<NaverMapJobState> {
+  const res = await fetch('/api/naver-map/restore-selection', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.message || 'Không khôi phục được lựa chọn địa điểm.');
+  }
+  return res.json();
+}
+
+export async function finalizeNaverMapImages(
+  payload: FinalizeNaverMapPayload,
+): Promise<FinalizeNaverMapResponse> {
+  let res: Response;
+  try {
+    res = await fetch('/api/naver-map/finalize-images', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  } catch (err) {
+    throw new NaverMapApiError(
+      err instanceof Error ? err.message : 'Không kết nối được tới máy chủ.',
+      { isNetworkError: true },
+    );
+  }
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    const isUnavailable = [404, 502, 503, 504].includes(res.status);
+    throw new NaverMapApiError(
+      err.message || 'Không thể chốt và tạo thư mục ảnh tổng hợp.',
+      { status: res.status, isNetworkError: isUnavailable },
+    );
+  }
+
+  return res.json();
 }

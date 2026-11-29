@@ -533,3 +533,35 @@ export interface NaverMapJobState {
   completedAt?: number;
   error?: string;
 }
+
+export interface FinalizeNaverMapPlaceInput {
+  placeId: string;
+  nameEn?: string;
+  photoIds: string[];
+}
+
+export interface FinalizeNaverMapPayload {
+  jobId?: string;
+  folderName?: string;
+  places: FinalizeNaverMapPlaceInput[];
+}
+
+export interface FinalizeNaverMapCopiedFile {
+  placeId: string;
+  placeNameEn: string;
+  sourceFileName: string;
+  finalFileName: string;
+}
+
+export interface FinalizeNaverMapResponse {
+  success: boolean;
+  folderName: string;
+  outputDir: string;
+  parentDir: string;
+  manifestPath: string;
+  totalPlaces: number;
+  totalPhotosCopied: number;
+  skippedMissingPhotos: number;
+  files: FinalizeNaverMapCopiedFile[];
+  finalizedAt: string;
+}

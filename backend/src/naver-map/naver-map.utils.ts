@@ -254,3 +254,58 @@ export function toSafeAsciiName(input: string, fallback: string): string {
     .slice(0, 60);
   return clean || fallback;
 }
+
+const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
+/**
+ * Làm sạch tên thư mục đích để xuất ảnh tổng hợp trên hệ điều hành Windows/macOS/Linux.
+ */
+export function sanitizeExportFolderName(
+  raw?: string,
+  fallback = 'final_selected_images',
+): string {
+  let clean = (raw || '')
+    .normalize('NFC')
+    .trim()
+    .replace(/\.\.+/g, '_')
+    .replace(/[<>:"/\\|?*\x00-\x1F]+/g, '_')
+    .replace(/\s+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^[._]+|[._]+$/g, '')
+    .slice(0, 80)
+    .replace(/^[._]+|[._]+$/g, '');
+
+  if (!clean) {
+    clean = fallback;
+  }
+  if (WINDOWS_RESERVED_NAME_RE.test(clean)) {
+    clean = `${clean}_dir`;
+  }
+  return clean;
+}
+
+/**
+ * Làm sạch tên Tiếng Anh của địa điểm thành tên file an toàn, giữ nguyên khoảng trắng đã chuyển thành '_' và loại bỏ ký tự cấm của OS.
+ */
+export function sanitizeExportFileBaseName(
+  rawNameEn: string,
+  fallbackId: string,
+): string {
+  let clean = (rawNameEn || '')
+    .normalize('NFC')
+    .trim()
+    .replace(/[<>:"/\\|?*\x00-\x1F]+/g, '_')
+    .replace(/\s+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^[._]+|[._]+$/g, '')
+    .slice(0, 80)
+    .replace(/^[._]+|[._]+$/g, '');
+
+  if (!clean) {
+    clean = `Place_${fallbackId}`;
+  }
+  if (WINDOWS_RESERVED_NAME_RE.test(clean)) {
+    clean = `${clean}_place`;
+  }
+  return clean;
+}
