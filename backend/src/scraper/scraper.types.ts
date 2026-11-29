@@ -76,3 +76,29 @@ export interface JobState {
   startedAt: number;
   completedAt?: number;
 }
+
+export interface ScraperBatchRunOptions {
+  resolveSharedOutputDir: (detectedHotelName?: string) => Promise<{
+    rootFolder: string;
+    outputPath: string;
+  }>;
+  seenPreviousLinkUrls: Set<string>;
+  seenInFolderUrls: Map<string, Set<string>>;
+  reservedFilesByDir: Map<string, Set<string>>;
+  onLog?: (entry: LogEntry) => void;
+  onStep?: (step: string) => void;
+  onVerificationChange?: (waiting: boolean, message?: string) => void;
+  onHotelDetected?: (hotelName: string) => void;
+  onFolderStarted?: (
+    folderName: string,
+    categoryName: string,
+    expectedDelta: number,
+  ) => void;
+  onImageDownloaded?: (
+    folderName: string,
+    categoryName: string,
+    image: DownloadedImage,
+  ) => void;
+  onImageFailed?: (folderName: string, categoryName: string) => void;
+  onDuplicateSkipped?: () => void;
+}

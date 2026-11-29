@@ -66,3 +66,29 @@ export interface YanoljaJobState {
   completedAt?: number;
   error?: string;
 }
+
+export interface YanoljaBatchRunOptions {
+  resolveSharedOutputDir: (detectedHotelName?: string) => Promise<{
+    rootFolder: string;
+    outputPath: string;
+  }>;
+  seenPreviousLinkUrls: Set<string>;
+  seenInFolderUrls: Map<string, Set<string>>;
+  reservedFilesByDir: Map<string, Set<string>>;
+  onLog?: (entry: YanoljaLogEntry) => void;
+  onStep?: (step: string) => void;
+  onVerificationChange?: (waiting: boolean, message?: string) => void;
+  onHotelDetected?: (hotelName: string) => void;
+  onFolderStarted?: (
+    folderName: string,
+    categoryName: string,
+    expectedDelta: number,
+  ) => void;
+  onImageDownloaded?: (
+    folderName: string,
+    categoryName: string,
+    image: YanoljaDownloadedImage,
+  ) => void;
+  onImageFailed?: (folderName: string, categoryName: string) => void;
+  onDuplicateSkipped?: () => void;
+}

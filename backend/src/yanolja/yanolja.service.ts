@@ -4,9 +4,16 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { BrowserContext, chromium, Page } from 'playwright';
 import sharp from 'sharp';
+import { FolderTranslatorService } from '../image-tools/folder-translator.service';
+import {
+  getNextSequenceStartInDir,
+  reserveUniqueFileName,
+  resolveUnifiedCategoryFolder,
+} from '../scraper/utils/category-merge.util';
 import { YanoljaGateway } from './yanolja.gateway';
 import {
   StartYanoljaDto,
+  YanoljaBatchRunOptions,
   YanoljaDownloadedImage,
   YanoljaGroupProgress,
   YanoljaJobState,
@@ -54,8 +61,12 @@ export class YanoljaService {
   private manualResumeResolver: (() => void) | null = null;
   private pauseRequested = false;
   private pauseResumeResolver: (() => void) | null = null;
+  private activeBatchOptions: YanoljaBatchRunOptions | null = null;
 
-  constructor(private readonly gateway: YanoljaGateway) {
+  constructor(
+    private readonly gateway: YanoljaGateway,
+    private readonly folderTranslator: FolderTranslatorService,
+  ) {
     fs.mkdirSync(this.downloadsRoot, { recursive: true });
     fs.mkdirSync(this.chromeProfileDir, { recursive: true });
     this.gateway.registerStateProvider(() => this.currentJob);
@@ -129,6 +140,70 @@ export class YanoljaService {
     });
 
     return job;
+  }
+
+  async runForBatch(
+    dto: StartYanoljaDto,
+    batchOptions: YanoljaBatchRunOptions,
+  ): Promise<YanoljaJobState> {
+    if (
+      this.currentJob?.status === 'running' ||
+      this.currentJob?.status === 'paused' ||
+      this.currentJob?.status === 'waiting_verification'
+    ) {
+      throw new BadRequestException(
+        'Đang có một tiến trình tải NOL Yanolja chạy. Vui lòng chờ hoàn tất hoặc bấm Dừng.',
+      );
+    }
+
+    const parsedUrl = this.validateUrl(dto.url);
+    const preserveOriginal = dto.preserveOriginal ?? true;
+    const convertToJpg = preserveOriginal ? false : (dto.convertToJpg ?? false);
+    const keepCountInFolderName = false;
+
+    const jobId = `yanolja_batch_${Date.now()}`;
+    const job: YanoljaJobState = {
+      jobId,
+      url: parsedUrl.toString(),
+      status: 'running',
+      step: 'Đang mở cửa sổ Google Chrome thật...',
+      hotelName: '',
+      hotelFolder: '',
+      outputPath: '',
+      groups: [],
+      totalImages: 0,
+      downloadedImages: 0,
+      failedImages: 0,
+      totalBytes: 0,
+      logs: [],
+      startedAt: Date.now(),
+    };
+
+    this.currentJob = job;
+    this.jobHistory.set(jobId, job);
+    this.abortController = new AbortController();
+    this.manualResumeResolver = null;
+    this.pauseRequested = false;
+    this.pauseResumeResolver = null;
+    this.activeBatchOptions = batchOptions;
+
+    this.gateway.emitStatus({ ...job });
+    this.addLog(
+      'info',
+      'Khởi động NOL Yanolja (Batch Mode — tự động dịch & gộp chung 1 thư mục)...',
+    );
+
+    try {
+      await this.runPipeline(job, {
+        preserveOriginal,
+        convertToJpg,
+        keepCountInFolderName,
+        batchOptions,
+      });
+      return job;
+    } finally {
+      this.activeBatchOptions = null;
+    }
   }
 
   pauseJob(): { paused: boolean; message: string } {
@@ -378,12 +453,14 @@ export class YanoljaService {
       this.currentJob.logs.shift();
     }
     this.gateway.emitLog(entry);
+    this.activeBatchOptions?.onLog?.(entry);
   }
 
   private updateStep(step: string) {
     if (!this.currentJob) return;
     this.currentJob.step = step;
     this.gateway.emitStatus({ ...this.currentJob });
+    this.activeBatchOptions?.onStep?.(step);
   }
 
   private async checkPauseOrStop() {
@@ -478,6 +555,7 @@ export class YanoljaService {
     job.step =
       'Phát hiện màn hình xác minh trên NOL Yanolja! Hãy thao tác trực tiếp trên Chrome rồi bấm Tiếp tục.';
     this.gateway.emitStatus({ ...job });
+    this.activeBatchOptions?.onVerificationChange?.(true, job.step);
     this.addLog(
       'warn',
       'Phát hiện xác minh/CAPTCHA trên NOL Yanolja. Giữ nguyên cửa sổ Chrome để bạn xử lý...',
@@ -486,7 +564,12 @@ export class YanoljaService {
     const maxWaitMs = 5 * 60 * 1000;
     const deadline = Date.now() + maxWaitMs;
     while (Date.now() < deadline) {
-      await this.checkPauseOrStop();
+      try {
+        await this.checkPauseOrStop();
+      } catch (err) {
+        this.activeBatchOptions?.onVerificationChange?.(false);
+        throw err;
+      }
 
       let manualTriggered = false;
       await Promise.race([
@@ -500,7 +583,12 @@ export class YanoljaService {
       ]);
       this.manualResumeResolver = null;
 
-      await this.checkPauseOrStop();
+      try {
+        await this.checkPauseOrStop();
+      } catch (err) {
+        this.activeBatchOptions?.onVerificationChange?.(false);
+        throw err;
+      }
       const stillBlocked = await this.detectBotChallenge(page);
       if (!stillBlocked || manualTriggered) {
         if (!stillBlocked) break;
@@ -512,6 +600,7 @@ export class YanoljaService {
     }
 
     job.status = 'running';
+    this.activeBatchOptions?.onVerificationChange?.(false);
     this.gateway.emitStatus({ ...job });
     this.addLog('success', 'Đã vượt qua màn hình xác minh, tiếp tục cào ảnh...');
   }
@@ -1504,8 +1593,10 @@ export class YanoljaService {
       preserveOriginal: boolean;
       convertToJpg: boolean;
       keepCountInFolderName: boolean;
+      batchOptions?: YanoljaBatchRunOptions;
     },
   ) {
+    const batchOptions = options.batchOptions;
     const capturedPayloads: any[] = [];
 
     try {
@@ -1568,13 +1659,21 @@ export class YanoljaService {
       const rawHotelName =
         modalMeta.hotelName || apiExtracted.hotelName || `Yanolja_${Date.now()}`;
       job.hotelName = rawHotelName.normalize('NFC');
-      job.hotelFolder = this.sanitizeFolderNameNfc(
-        job.hotelName,
-        `Yanolja_${Date.now()}`,
-      );
-      job.outputPath = path.join(this.downloadsRoot, job.hotelFolder);
+      batchOptions?.onHotelDetected?.(job.hotelName);
+
+      if (batchOptions) {
+        const shared = await batchOptions.resolveSharedOutputDir(job.hotelName);
+        job.hotelFolder = shared.rootFolder;
+        job.outputPath = shared.outputPath;
+      } else {
+        job.hotelFolder = this.sanitizeFolderNameNfc(
+          job.hotelName,
+          `Yanolja_${Date.now()}`,
+        );
+        job.outputPath = path.join(this.downloadsRoot, job.hotelFolder);
+        await fs.promises.mkdir(job.outputPath, { recursive: true });
+      }
       job.expectedTotalPhotos = modalMeta.expectedTotalPhotos;
-      await fs.promises.mkdir(job.outputPath, { recursive: true });
 
       this.gateway.emitStatus({ ...job });
       this.addLog(
@@ -1684,7 +1783,7 @@ export class YanoljaService {
         }
       }
 
-      const finalGroupsList = Array.from(domGroupMap.values()).filter(
+      let finalGroupsList = Array.from(domGroupMap.values()).filter(
         (g) => g.urls.size > 0,
       );
 
@@ -1694,26 +1793,93 @@ export class YanoljaService {
         );
       }
 
+      // Nếu chạy Batch: dịch & đồng bộ tên hạng mục sang tiếng Anh chuẩn rồi gộp nhóm trùng tên
+      const currentLinkSeenUrls = new Set<string>();
+      let resolvedFolderNames: string[] = [];
+
+      if (batchOptions) {
+        const mergedByFolder = new Map<
+          string,
+          { group: CollectedGroupTemp; folderName: string }
+        >();
+
+        for (const g of finalGroupsList) {
+          const unifiedFolder = await resolveUnifiedCategoryFolder({
+            rawName: g.baseName,
+            translator: this.folderTranslator,
+            outputPath: job.outputPath,
+          });
+          const folderKey = unifiedFolder.toLowerCase();
+          let folderUrlSet = batchOptions.seenInFolderUrls.get(folderKey);
+          if (!folderUrlSet) {
+            folderUrlSet = new Set<string>();
+            batchOptions.seenInFolderUrls.set(folderKey, folderUrlSet);
+          }
+
+          let entry = mergedByFolder.get(folderKey);
+          if (!entry) {
+            entry = {
+              folderName: unifiedFolder,
+              group: {
+                rawTitle: unifiedFolder.replace(/_/g, ' '),
+                baseName: unifiedFolder,
+                urls: new Map<string, string>(),
+                firstAbsTop: g.firstAbsTop,
+              },
+            };
+            mergedByFolder.set(folderKey, entry);
+          }
+
+          for (const [cKey, bestUrl] of g.urls.entries()) {
+            const canonical = this.buildCanonicalKey(bestUrl);
+            if (
+              batchOptions.seenPreviousLinkUrls.has(canonical) ||
+              folderUrlSet.has(canonical)
+            ) {
+              batchOptions.onDuplicateSkipped?.();
+              continue;
+            }
+            if (!entry.group.urls.has(cKey)) {
+              entry.group.urls.set(cKey, bestUrl);
+              folderUrlSet.add(canonical);
+              currentLinkSeenUrls.add(canonical);
+            }
+          }
+        }
+
+        const mergedEntries = Array.from(mergedByFolder.values()).filter(
+          (e) => e.group.urls.size > 0,
+        );
+        finalGroupsList = mergedEntries.map((e) => e.group);
+        resolvedFolderNames = mergedEntries.map((e) => e.folderName);
+      }
+
       // Khởi tạo tiến độ từng nhóm
       const usedFolderNames = new Set<string>();
       job.groups = finalGroupsList.map((g, idx) => {
-        const baseClean = this.sanitizeFolderNameNfc(
-          g.baseName,
-          `Group_${idx + 1}`,
-        );
-        const rawWithCount = g.expectedCount
-          ? `${baseClean} (${g.expectedCount})`
-          : this.sanitizeFolderNameNfc(g.rawTitle, baseClean);
+        let folderName: string;
+        if (batchOptions) {
+          folderName = resolvedFolderNames[idx] || g.baseName;
+        } else {
+          const baseClean = this.sanitizeFolderNameNfc(
+            g.baseName,
+            `Group_${idx + 1}`,
+          );
+          const rawWithCount = g.expectedCount
+            ? `${baseClean} (${g.expectedCount})`
+            : this.sanitizeFolderNameNfc(g.rawTitle, baseClean);
 
-        let folderName = options.keepCountInFolderName
-          ? rawWithCount
-          : baseClean;
-        folderName = this.sanitizeFolderNameNfc(folderName, `Group_${idx + 1}`);
+          folderName = options.keepCountInFolderName ? rawWithCount : baseClean;
+          folderName = this.sanitizeFolderNameNfc(
+            folderName,
+            `Group_${idx + 1}`,
+          );
 
-        if (usedFolderNames.has(folderName.toLowerCase())) {
-          folderName = `${folderName} (${idx + 1})`;
+          if (usedFolderNames.has(folderName.toLowerCase())) {
+            folderName = `${folderName} (${idx + 1})`;
+          }
+          usedFolderNames.add(folderName.toLowerCase());
         }
-        usedFolderNames.add(folderName.toLowerCase());
 
         return {
           groupIndex: idx,
@@ -1747,6 +1913,20 @@ export class YanoljaService {
         const groupDir = path.join(job.outputPath, groupState.folderName);
         await fs.promises.mkdir(groupDir, { recursive: true });
 
+        const startSeq = batchOptions ? getNextSequenceStartInDir(groupDir) : 1;
+        const groupDirKey = path.resolve(groupDir).toLowerCase();
+        let reservedInDir = batchOptions?.reservedFilesByDir.get(groupDirKey);
+        if (batchOptions && !reservedInDir) {
+          reservedInDir = new Set<string>();
+          batchOptions.reservedFilesByDir.set(groupDirKey, reservedInDir);
+        }
+
+        batchOptions?.onFolderStarted?.(
+          groupState.folderName,
+          groupState.groupName,
+          groupState.total,
+        );
+
         this.updateStep(
           `Đang tải nhóm ${gIdx + 1}/${finalGroupsList.length}: ${groupState.folderName} (${groupState.total} ảnh)`,
         );
@@ -1761,7 +1941,7 @@ export class YanoljaService {
 
         const urlList = Array.from(rawGroup.urls.values());
         await this.runWithConcurrency(urlList, 6, async (imgUrl, itemIdx) => {
-          const indexNum = itemIdx + 1;
+          const indexNum = startSeq + itemIdx;
           try {
             const { buffer, resolvedUrl, contentType } =
               await this.downloadOriginalWithFallback(imgUrl);
@@ -1795,7 +1975,11 @@ export class YanoljaService {
               }
             }
 
-            const fileName = `${String(indexNum).padStart(3, '0')}${ext}`;
+            const desiredFileName = `${String(indexNum).padStart(3, '0')}${ext}`;
+            const fileName =
+              batchOptions && reservedInDir
+                ? reserveUniqueFileName(groupDir, desiredFileName, reservedInDir)
+                : desiredFileName;
             const destPath = path.join(groupDir, fileName);
             await fs.promises.writeFile(destPath, outBuffer);
 
@@ -1821,9 +2005,18 @@ export class YanoljaService {
 
             job.downloadedImages += 1;
             job.totalBytes += outBuffer.length;
+            batchOptions?.onImageDownloaded?.(
+              groupState.folderName,
+              groupState.groupName,
+              downloadedItem,
+            );
           } catch (err) {
             groupState.failed += 1;
             job.failedImages += 1;
+            batchOptions?.onImageFailed?.(
+              groupState.folderName,
+              groupState.groupName,
+            );
             this.addLog(
               'error',
               `Lỗi tải ảnh #${indexNum} (${groupState.folderName}): ${
@@ -1860,6 +2053,12 @@ export class YanoljaService {
           'success',
           `✓ Xong nhóm "${groupState.folderName}": ${groupState.downloaded}/${groupState.total} ảnh${groupState.sampleResolution ? ` (${groupState.sampleResolution})` : ''}`,
         );
+      }
+
+      if (batchOptions) {
+        for (const u of currentLinkSeenUrls) {
+          batchOptions.seenPreviousLinkUrls.add(u);
+        }
       }
 
       job.status = 'completed';

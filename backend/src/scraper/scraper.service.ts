@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
 import { BrowserContext, chromium, Page } from 'playwright';
+import { FolderTranslatorService } from '../image-tools/folder-translator.service';
 import { ScraperGateway } from './scraper.gateway';
 import {
   AutoRenameConfig,
@@ -10,9 +11,15 @@ import {
   LogEntry,
   ScrapedImage,
   ScrapedTab,
+  ScraperBatchRunOptions,
   StartScrapeDto,
   TabProgress,
 } from './scraper.types';
+import {
+  getNextSequenceStartInDir,
+  reserveUniqueFileName,
+  resolveUnifiedCategoryFolder,
+} from './utils/category-merge.util';
 import {
   downloadImageFile,
   normalizeImageUrl,
@@ -43,8 +50,12 @@ export class ScraperService {
   private activeContext: BrowserContext | null = null;
   private abortController: AbortController | null = null;
   private manualResumeResolver: (() => void) | null = null;
+  private activeBatchOptions: ScraperBatchRunOptions | null = null;
 
-  constructor(private readonly gateway: ScraperGateway) {
+  constructor(
+    private readonly gateway: ScraperGateway,
+    private readonly folderTranslator: FolderTranslatorService,
+  ) {
     fs.mkdirSync(this.downloadsRoot, { recursive: true });
     fs.mkdirSync(this.chromeProfileDir, { recursive: true });
     this.gateway.registerStateProvider(() => this.currentJob);
@@ -124,6 +135,69 @@ export class ScraperService {
       autoRename,
     );
     return job;
+  }
+
+  async runForBatch(
+    dto: StartScrapeDto,
+    batchOptions: ScraperBatchRunOptions,
+  ): Promise<JobState> {
+    if (
+      this.currentJob?.status === 'running' ||
+      this.currentJob?.status === 'waiting_verification'
+    ) {
+      throw new BadRequestException(
+        'Đang có một tiến trình Hotels.com chạy. Vui lòng chờ hoàn tất hoặc bấm Dừng.',
+      );
+    }
+
+    const parsedUrl = this.validateUrl(dto.url);
+    const englishUrl = normalizeToEnglishHotelsUrl(parsedUrl.toString());
+    const headless = dto.headless ?? false;
+    const includeAllPhotos = dto.includeAllPhotos ?? true;
+    const convertToJpg = dto.convertToJpg ?? true;
+    const autoRename = dto.autoRename;
+
+    const jobId = `job_batch_${Date.now()}`;
+    const job: JobState = {
+      jobId,
+      url: englishUrl,
+      status: 'running',
+      step: 'Đang mở cửa sổ Google Chrome độc lập...',
+      hotelName: '',
+      hotelFolder: '',
+      outputPath: '',
+      tabs: [],
+      totalImages: 0,
+      downloadedImages: 0,
+      failedImages: 0,
+      logs: [],
+      startedAt: Date.now(),
+    };
+
+    this.currentJob = job;
+    this.jobHistory.set(jobId, job);
+    this.abortController = new AbortController();
+    this.manualResumeResolver = null;
+    this.activeBatchOptions = batchOptions;
+
+    this.gateway.emitStatus({ ...job });
+    if (englishUrl !== parsedUrl.toString()) {
+      this.addLog('info', `Đã chuyển URL sang Tiếng Anh: ${englishUrl}`);
+    }
+
+    try {
+      await this.runPipeline(
+        job,
+        headless,
+        includeAllPhotos,
+        convertToJpg,
+        autoRename,
+        batchOptions,
+      );
+      return job;
+    } finally {
+      this.activeBatchOptions = null;
+    }
   }
 
   confirmVerificationDone(): { resumed: boolean; message: string } {
@@ -220,6 +294,7 @@ export class ScraperService {
       this.currentJob.logs.shift();
     }
     this.gateway.emitLog(entry);
+    this.activeBatchOptions?.onLog?.(entry);
     this.logger.log(`[${level.toUpperCase()}] ${message}`);
   }
 
@@ -233,6 +308,7 @@ export class ScraperService {
       step,
       ...extra,
     });
+    this.activeBatchOptions?.onStep?.(step);
   }
 
   private async launchPersistentBrowser(
@@ -304,6 +380,10 @@ export class ScraperService {
       'Đang chờ bạn tự xác minh trên cửa sổ Google Chrome thật (tối đa 5 phút)...',
       { status: 'waiting_verification' },
     );
+    this.activeBatchOptions?.onVerificationChange?.(
+      true,
+      'Hotels.com đang yêu cầu xác minh trên cửa sổ Google Chrome thật. Hãy hoàn tất rồi bấm Tiếp tục.',
+    );
     this.addLog(
       'warn',
       'Chưa thấy #Overview (có thể Hotels.com đang hiện trang "Hãy thể hiện mình là con người..."). Cửa sổ Chrome vẫn được giữ mở — vui lòng tự kéo xác minh trực tiếp trên Chrome, hoặc bấm "Tôi đã xác minh xong, chạy tiếp".',
@@ -316,14 +396,17 @@ export class ScraperService {
 
     while (Date.now() < deadline) {
       if (signal?.aborted) {
+        this.activeBatchOptions?.onVerificationChange?.(false);
         throw new Error('Đã hủy tiến trình');
       }
       if (page.isClosed()) {
+        this.activeBatchOptions?.onVerificationChange?.(false);
         throw new Error('Cửa sổ Chrome đã bị đóng trước khi hoàn tất xác minh.');
       }
 
       if (await isOverviewVisible()) {
         job.status = 'running';
+        this.activeBatchOptions?.onVerificationChange?.(false);
         this.updateStep(
           'Đã vượt qua xác minh! Đang lấy thông tin khách sạn...',
           { status: 'running' },
@@ -353,6 +436,7 @@ export class ScraperService {
       });
 
       if (signal?.aborted) {
+        this.activeBatchOptions?.onVerificationChange?.(false);
         throw new Error('Đã hủy tiến trình');
       }
 
@@ -368,6 +452,7 @@ export class ScraperService {
 
         if (quickAppear) {
           job.status = 'running';
+          this.activeBatchOptions?.onVerificationChange?.(false);
           this.updateStep(
             'Đã xác minh xong! Đang lấy thông tin khách sạn...',
             { status: 'running' },
@@ -396,6 +481,7 @@ export class ScraperService {
       }
     }
 
+    this.activeBatchOptions?.onVerificationChange?.(false);
     throw new Error(
       'Hết thời gian chờ 5 phút nhưng trang khách sạn (#Overview) chưa xuất hiện.',
     );
@@ -407,6 +493,7 @@ export class ScraperService {
     includeAllPhotos: boolean,
     convertToJpg: boolean,
     autoRename?: AutoRenameConfig,
+    batchOptions?: ScraperBatchRunOptions,
   ) {
     let context: BrowserContext | null = null;
     const signal = this.abortController?.signal;
@@ -457,9 +544,17 @@ export class ScraperService {
       });
 
       const hotelName = rawHotelName.normalize('NFC').trim() || 'Khach_san';
-      const hotelFolder = sanitizeFolderName(hotelName);
-      const outputPath = path.join(this.downloadsRoot, hotelFolder);
-      fs.mkdirSync(outputPath, { recursive: true });
+      batchOptions?.onHotelDetected?.(hotelName);
+
+      let hotelFolder = sanitizeFolderName(hotelName);
+      let outputPath = path.join(this.downloadsRoot, hotelFolder);
+      if (batchOptions) {
+        const shared = await batchOptions.resolveSharedOutputDir(hotelName);
+        hotelFolder = shared.rootFolder;
+        outputPath = shared.outputPath;
+      } else {
+        fs.mkdirSync(outputPath, { recursive: true });
+      }
 
       this.updateStep('Đã xác định thông tin khách sạn', {
         hotelName,
@@ -543,16 +638,50 @@ export class ScraperService {
         );
       }
 
-      // Đảm bảo tên folder không trùng nhau nếu sau sanitize có 2 tab giống nhau
-      const usedFolders = new Set<string>();
-      for (const tab of scrapedTabs) {
-        let folder = sanitizeFolderName(tab.categoryName);
-        let counter = 2;
-        while (usedFolders.has(folder.toLowerCase())) {
-          folder = `${sanitizeFolderName(tab.categoryName)} (${counter++})`;
+      // Đảm bảo tên folder thống nhất khi chạy Batch hoặc chống trùng trong chế độ đơn lẻ
+      if (batchOptions) {
+        const mergedMap = new Map<string, ScrapedTab>();
+        for (const tab of scrapedTabs) {
+          const unifiedFolder = await resolveUnifiedCategoryFolder({
+            rawName: tab.categoryName,
+            categoryId: tab.categoryId,
+            translator: this.folderTranslator,
+            outputPath,
+          });
+          const key = unifiedFolder.toLowerCase();
+          const existingTab = mergedMap.get(key);
+          if (!existingTab) {
+            mergedMap.set(key, {
+              categoryId: tab.categoryId,
+              categoryName: unifiedFolder.replace(/_/g, ' '),
+              folderName: unifiedFolder,
+              images: [...tab.images],
+            });
+          } else {
+            const seenInTab = new Set(
+              existingTab.images.map((im) => normalizeImageUrl(im.url)),
+            );
+            for (const im of tab.images) {
+              const normU = normalizeImageUrl(im.url);
+              if (!seenInTab.has(normU)) {
+                seenInTab.add(normU);
+                existingTab.images.push(im);
+              }
+            }
+          }
         }
-        usedFolders.add(folder.toLowerCase());
-        tab.folderName = folder;
+        scrapedTabs = Array.from(mergedMap.values());
+      } else {
+        const usedFolders = new Set<string>();
+        for (const tab of scrapedTabs) {
+          let folder = sanitizeFolderName(tab.categoryName);
+          let counter = 2;
+          while (usedFolders.has(folder.toLowerCase())) {
+            folder = `${sanitizeFolderName(tab.categoryName)} (${counter++})`;
+          }
+          usedFolders.add(folder.toLowerCase());
+          tab.folderName = folder;
+        }
       }
 
       // Đóng persistent context ngay sau khi quét xong để giải phóng profile & tài nguyên
@@ -562,12 +691,38 @@ export class ScraperService {
         context = null;
       }
 
+      const currentLinkSeenUrls = new Set<string>();
+      const preparedTabImages: ScrapedImage[][] = scrapedTabs.map((t) => {
+        if (!batchOptions) return t.images;
+        const folderKey = t.folderName.toLowerCase();
+        let folderUrlSet = batchOptions.seenInFolderUrls.get(folderKey);
+        if (!folderUrlSet) {
+          folderUrlSet = new Set<string>();
+          batchOptions.seenInFolderUrls.set(folderKey, folderUrlSet);
+        }
+        const filtered: ScrapedImage[] = [];
+        for (const im of t.images) {
+          const normUrl = normalizeImageUrl(im.url);
+          if (
+            batchOptions.seenPreviousLinkUrls.has(normUrl) ||
+            folderUrlSet.has(normUrl)
+          ) {
+            batchOptions.onDuplicateSkipped?.();
+            continue;
+          }
+          folderUrlSet.add(normUrl);
+          currentLinkSeenUrls.add(normUrl);
+          filtered.push(im);
+        }
+        return filtered;
+      });
+
       // Khởi tạo tiến trình các tab
       const tabProgressList: TabProgress[] = scrapedTabs.map((t, idx) => ({
         tabIndex: idx,
         categoryName: t.categoryName,
         folderName: t.folderName,
-        total: t.images.length,
+        total: preparedTabImages[idx].length,
         downloaded: 0,
         failed: 0,
         status: 'pending',
@@ -592,10 +747,28 @@ export class ScraperService {
       for (let i = 0; i < scrapedTabs.length; i++) {
         if (signal?.aborted) throw new Error('Đã hủy tiến trình');
 
-        const scrapedTab = scrapedTabs[i];
+        const imagesForTab = preparedTabImages[i];
         const tabProgress = job.tabs[i];
+        if (imagesForTab.length === 0) {
+          tabProgress.status = 'done';
+          continue;
+        }
         const tabDir = path.join(outputPath, tabProgress.folderName);
         fs.mkdirSync(tabDir, { recursive: true });
+
+        const startSeq = batchOptions ? getNextSequenceStartInDir(tabDir) : 1;
+        const tabDirKey = path.resolve(tabDir).toLowerCase();
+        let reservedInDir = batchOptions?.reservedFilesByDir.get(tabDirKey);
+        if (batchOptions && !reservedInDir) {
+          reservedInDir = new Set<string>();
+          batchOptions.reservedFilesByDir.set(tabDirKey, reservedInDir);
+        }
+
+        batchOptions?.onFolderStarted?.(
+          tabProgress.folderName,
+          tabProgress.categoryName,
+          imagesForTab.length,
+        );
 
         tabProgress.status = 'downloading';
         this.gateway.emitProgress({
@@ -607,21 +780,21 @@ export class ScraperService {
         });
         this.addLog(
           'info',
-          `Đang tải folder "${tabProgress.folderName}" (${scrapedTab.images.length} ảnh)...`,
+          `Đang tải folder "${tabProgress.folderName}" (${imagesForTab.length} ảnh)...`,
         );
 
         const downloadedItems: (DownloadedImage | null)[] = new Array(
-          scrapedTab.images.length,
+          imagesForTab.length,
         ).fill(null);
 
-        await runWithConcurrency(scrapedTab.images, 5, async (img, idx) => {
+        await runWithConcurrency(imagesForTab, 5, async (img, idx) => {
           if (signal?.aborted) return;
-          const seq = idx + 1;
+          const seq = startSeq + idx;
           const makeFileName = (ext: string) =>
             autoRename?.enabled
               ? buildAutoRenamedFileName(
                   tabProgress.folderName,
-                  idx,
+                  seq - 1,
                   autoRename,
                   ext,
                 )
@@ -634,12 +807,21 @@ export class ScraperService {
             let sizeBytes = 0;
             let finalExt = '.jpg';
             const cached = downloadedUrlCache.get(normalizedUrl);
-            let finalFileName = baseName;
+            let finalFileName =
+              batchOptions && reservedInDir
+                ? reserveUniqueFileName(tabDir, baseName, reservedInDir)
+                : baseName;
             let destPath = path.join(tabDir, finalFileName);
 
             if (cached && fs.existsSync(cached.filePath)) {
               finalExt = convertToJpg ? '.jpg' : cached.ext;
-              finalFileName = makeFileName(finalExt);
+              const desiredWithExt = makeFileName(finalExt);
+              finalFileName =
+                finalExt === '.jpg'
+                  ? finalFileName
+                  : batchOptions && reservedInDir
+                    ? reserveUniqueFileName(tabDir, desiredWithExt, reservedInDir)
+                    : desiredWithExt;
               destPath = path.join(tabDir, finalFileName);
               await fs.promises.copyFile(cached.filePath, destPath);
               sizeBytes = cached.sizeBytes;
@@ -654,7 +836,11 @@ export class ScraperService {
               sizeBytes = res.sizeBytes;
               finalExt = res.ext;
               if (finalExt !== '.jpg') {
-                const correctedName = makeFileName(finalExt);
+                const desiredWithExt = makeFileName(finalExt);
+                const correctedName =
+                  batchOptions && reservedInDir
+                    ? reserveUniqueFileName(tabDir, desiredWithExt, reservedInDir)
+                    : desiredWithExt;
                 const correctedPath = path.join(tabDir, correctedName);
                 await fs.promises.rename(destPath, correctedPath);
                 finalFileName = correctedName;
@@ -673,7 +859,7 @@ export class ScraperService {
               finalFileName,
             )}`;
 
-            downloadedItems[idx] = {
+            const downloadedObj: DownloadedImage = {
               index: seq,
               fileName: finalFileName,
               filePath: destPath,
@@ -682,12 +868,22 @@ export class ScraperService {
               description: img.description,
               sizeBytes,
             };
+            downloadedItems[idx] = downloadedObj;
 
             tabProgress.downloaded += 1;
             job.downloadedImages += 1;
+            batchOptions?.onImageDownloaded?.(
+              tabProgress.folderName,
+              tabProgress.categoryName,
+              downloadedObj,
+            );
           } catch (err) {
             tabProgress.failed += 1;
             job.failedImages += 1;
+            batchOptions?.onImageFailed?.(
+              tabProgress.folderName,
+              tabProgress.categoryName,
+            );
             this.logger.warn(
               `Lỗi tải ảnh #${seq} (${normalizedUrl}): ${
                 err instanceof Error ? err.message : String(err)
@@ -726,6 +922,12 @@ export class ScraperService {
           `Hoàn thành folder "${tabProgress.folderName}": ${tabProgress.downloaded}/${tabProgress.total} ảnh` +
             (tabProgress.failed > 0 ? ` (lỗi ${tabProgress.failed})` : ''),
         );
+      }
+
+      if (batchOptions) {
+        for (const u of currentLinkSeenUrls) {
+          batchOptions.seenPreviousLinkUrls.add(u);
+        }
       }
 
       if (signal?.aborted) {

@@ -92,44 +92,31 @@ export function normalizeToEnglishHotelsUrl(rawUrl: string): string {
   const url = new URL((rawUrl || '').trim());
   const host = url.hostname.toLowerCase();
 
-  if (host === 'vi.hotels.com') {
-    if (!url.pathname.toLowerCase().startsWith('/en/')) {
-      const hoMatch = url.pathname.match(/\/ho\d+.*$/i);
-      if (hoMatch) {
-        url.pathname = `/en${hoMatch[0]}`;
-      } else {
-        url.pathname = `/en${url.pathname.startsWith('/') ? '' : '/'}${url.pathname}`;
-      }
-    }
-    url.searchParams.delete('locale');
-    url.searchParams.set('locale', 'en_GB');
-    return url.toString();
-  }
-
-  const englishSubdomains = new Set([
-    'www.hotels.com',
-    'uk.hotels.com',
-    'us.hotels.com',
-    'au.hotels.com',
-    'ca.hotels.com',
-  ]);
-
-  if (!englishSubdomains.has(host) && host.endsWith('hotels.com')) {
+  if (host.endsWith('hotels.com')) {
     const match = url.pathname.match(/\/ho(\d+)(?:\/([^/?#]+))?/i);
     if (match) {
       const hotelId = match[1];
-      const slug = match[2] ? `${match[2]}/` : '';
+      const rawSlug = match[2] || '';
+      const slug =
+        rawSlug && rawSlug.toLowerCase() !== 'en' ? `${rawSlug}/` : '';
       return `https://www.hotels.com/ho${hotelId}/${slug}?locale=en_US`;
     }
-    url.hostname = 'www.hotels.com';
+
+    const englishSubdomains = new Set([
+      'www.hotels.com',
+      'uk.hotels.com',
+      'us.hotels.com',
+      'au.hotels.com',
+      'ca.hotels.com',
+    ]);
+    if (!englishSubdomains.has(host)) {
+      url.hostname = 'www.hotels.com';
+      url.pathname = url.pathname.replace(/^\/en(?=\/|$)/i, '') || '/';
+    }
     url.searchParams.set('locale', 'en_US');
     return url.toString();
   }
 
-  const currentLocale = (url.searchParams.get('locale') || '').toLowerCase();
-  if (currentLocale && !currentLocale.startsWith('en')) {
-    url.searchParams.set('locale', 'en_US');
-  }
   return url.toString();
 }
 

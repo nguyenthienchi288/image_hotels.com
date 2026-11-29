@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
+  CopyCheck,
   Download,
+  FileImage,
   FolderOpen,
   Images,
   Maximize2,
@@ -13,11 +15,19 @@ import { DownloadedImage, JobState } from '../types';
 interface GalleryPreviewProps {
   job: JobState;
   onOpenInRenamer?: (hotelFolder: string) => void;
+  onOpenInConverter?: (hotelFolder: string) => void;
+  onOpenInDeduplicator?: (hotelFolder: string) => void;
+  onOpenFolderOverride?: () => Promise<{ path: string }>;
+  getZipUrlOverride?: (tabFolder?: string) => string;
 }
 
 export const GalleryPreview: React.FC<GalleryPreviewProps> = ({
   job,
   onOpenInRenamer,
+  onOpenInConverter,
+  onOpenInDeduplicator,
+  onOpenFolderOverride,
+  getZipUrlOverride,
 }) => {
   const [activeTabIdx, setActiveTabIdx] = useState(0);
   const [lightboxImg, setLightboxImg] = useState<DownloadedImage | null>(null);
@@ -36,7 +46,9 @@ export const GalleryPreview: React.FC<GalleryPreviewProps> = ({
 
   const handleOpenFolder = async () => {
     try {
-      const res = await openLocalFolder(job.jobId);
+      const res = onOpenFolderOverride
+        ? await onOpenFolderOverride()
+        : await openLocalFolder(job.jobId);
       setOpenNotice(`Đã mở thư mục: ${res.path}`);
       setTimeout(() => setOpenNotice(null), 4000);
     } catch (err) {
@@ -45,6 +57,11 @@ export const GalleryPreview: React.FC<GalleryPreviewProps> = ({
       );
     }
   };
+
+  const resolveZipUrl = (tabFolder?: string) =>
+    getZipUrlOverride
+      ? getZipUrlOverride(tabFolder)
+      : getZipUrl(job.jobId, tabFolder);
 
   return (
     <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -69,6 +86,28 @@ export const GalleryPreview: React.FC<GalleryPreviewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {hasAnyDownloaded && job.hotelFolder && onOpenInConverter && (
+            <button
+              type="button"
+              onClick={() => onOpenInConverter(job.hotelFolder)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+            >
+              <FileImage className="h-4 w-4 text-blue-600" />
+              Đẩy sang Bước 2 (.JPG)
+            </button>
+          )}
+
+          {hasAnyDownloaded && job.hotelFolder && onOpenInDeduplicator && (
+            <button
+              type="button"
+              onClick={() => onOpenInDeduplicator(job.hotelFolder)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+            >
+              <CopyCheck className="h-4 w-4 text-emerald-600" />
+              Lọc trùng (Bước 2)
+            </button>
+          )}
+
           {hasAnyDownloaded && job.hotelFolder && onOpenInRenamer && (
             <button
               type="button"
@@ -91,7 +130,7 @@ export const GalleryPreview: React.FC<GalleryPreviewProps> = ({
 
           {hasAnyDownloaded && (
             <a
-              href={getZipUrl(job.jobId)}
+              href={resolveZipUrl()}
               className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700"
             >
               <Download className="h-4 w-4" />
@@ -137,7 +176,7 @@ export const GalleryPreview: React.FC<GalleryPreviewProps> = ({
           </div>
           {activeTab.images.length > 0 && (
             <a
-              href={getZipUrl(job.jobId, activeTab.folderName)}
+              href={resolveZipUrl(activeTab.folderName)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1 font-medium text-blue-700 transition hover:bg-blue-50"
             >
               <Download className="h-3.5 w-3.5" />

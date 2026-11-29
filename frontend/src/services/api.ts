@@ -19,6 +19,8 @@ import {
   ReplyResolutionFallbackPayload,
   ScanDuplicatesResponse,
   StartNaverMapPayload,
+  StartStayBatchPayload,
+  StayBatchJobState,
   Task2DownloadMode,
   TranslateFoldersResponse,
   WorkspaceImageFile,
@@ -506,6 +508,83 @@ export async function openYanoljaFolder(jobId?: string): Promise<void> {
 
 export function getYanoljaZipUrl(jobId: string): string {
   return `/api/yanolja/download-zip/${encodeURIComponent(jobId)}`;
+}
+
+// ==================== MULTI-LINK STAY BATCH API ====================
+
+export function createStayBatchSocket(): Socket {
+  return io('/stay-batch', {
+    path: '/socket.io',
+    transports: ['websocket', 'polling'],
+  });
+}
+
+export async function getStayBatchStatus(): Promise<StayBatchJobState> {
+  const res = await fetch('/api/stay-batch/status');
+  if (!res.ok) {
+    throw new Error('Không lấy được trạng thái phiên tải hàng loạt.');
+  }
+  return res.json();
+}
+
+export async function startStayBatch(
+  payload: StartStayBatchPayload,
+): Promise<StayBatchJobState> {
+  const res = await fetch('/api/stay-batch/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(
+      err.message || 'Không bắt đầu được tiến trình tải đa link.',
+    );
+  }
+  return res.json();
+}
+
+export async function stopStayBatch(): Promise<{
+  stopped: boolean;
+  message: string;
+}> {
+  const res = await fetch('/api/stay-batch/stop', { method: 'POST' });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.message || 'Không thể dừng tiến trình tải hàng loạt.');
+  }
+  return res.json();
+}
+
+export async function continueStayBatchVerification(): Promise<{
+  resumed: boolean;
+  message: string;
+}> {
+  const res = await fetch('/api/stay-batch/continue', { method: 'POST' });
+  if (!res.ok) {
+    throw new Error('Không thể gửi tín hiệu tiếp tục xác minh.');
+  }
+  return res.json();
+}
+
+export async function openStayBatchFolder(
+  batchId?: string,
+): Promise<{ opened: boolean; path: string }> {
+  const res = await fetch('/api/stay-batch/open-folder', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ batchId }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.message || 'Không mở được thư mục hợp nhất trên máy.');
+  }
+  return res.json();
+}
+
+export function getStayBatchZipUrl(batchId: string, folder?: string): string {
+  const base = `/api/stay-batch/download-zip/${encodeURIComponent(batchId)}`;
+  return folder ? `${base}?folder=${encodeURIComponent(folder)}` : base;
 }
 
 // ==================== NAVER MAP NEARBY API ====================

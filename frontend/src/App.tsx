@@ -21,6 +21,7 @@ import { ImageToJpgConverter } from './components/ImageToJpgConverter';
 import { LiveMonitor } from './components/LiveMonitor';
 import { NaverMapScraper } from './components/NaverMapScraper';
 import { ProgressPanel } from './components/ProgressPanel';
+import { StayBatchDownloader } from './components/StayBatchDownloader';
 import { ToastContainer } from './components/ToastContainer';
 import { YanoljaDownloader } from './components/YanoljaDownloader';
 import {
@@ -65,7 +66,7 @@ const INITIAL_JOB: JobState = {
 export function App() {
   const [activeStep, setActiveStep] = useState<WorkspaceStep>('step1-download');
   const [downloadSource, setDownloadSource] =
-    useState<DownloadSourceTab>('hotels');
+    useState<DownloadSourceTab>('batch');
   const [processSubTab, setProcessSubTab] =
     useState<ProcessSubTab>('converter');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -291,6 +292,16 @@ export function App() {
     );
   };
 
+  const handleOpenHotelInDeduplicator = (hotelFolder: string) => {
+    refreshDownloadedHotels();
+    setActiveStep('step2-process');
+    setProcessSubTab('deduplicator');
+    pushToast(
+      'info',
+      `Đã chuyển sang Bước 2 • Lọc trùng! Hãy chọn thư mục "${hotelFolder}" trong danh sách để quét.`,
+    );
+  };
+
   const handleSwitchToYanolja = (yanoljaUrl: string) => {
     setYanoljaIncomingUrl(yanoljaUrl);
     setActiveStep('step1-download');
@@ -443,7 +454,18 @@ export function App() {
         >
           {/* Thanh chuyển nguồn tải gọn */}
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
-            <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1 text-xs font-semibold">
+            <div className="inline-flex flex-wrap rounded-xl border border-slate-200 bg-slate-50 p-1 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setDownloadSource('batch')}
+                className={`rounded-lg px-4 py-2 transition ${
+                  downloadSource === 'batch'
+                    ? 'bg-blue-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Đa link hỗn hợp (Gộp 1 thư mục)
+              </button>
               <button
                 type="button"
                 onClick={() => setDownloadSource('hotels')}
@@ -453,7 +475,7 @@ export function App() {
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Hotels.com (Tiếng Anh)
+                Hotels.com (Đơn lẻ)
               </button>
               <button
                 type="button"
@@ -464,13 +486,23 @@ export function App() {
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                NOL Yanolja (Ảnh gốc Hàn Quốc)
+                NOL Yanolja (Đơn lẻ)
               </button>
             </div>
             <span className="text-xs text-slate-500">
-              Dán link bất kỳ — hệ thống tự nhận diện <code>hotels.com</code> hoặc{' '}
-              <code>yanolja.com</code>
+              Hỗ trợ dán cùng lúc nhiều link <code>hotels.com</code> &amp;{' '}
+              <code>nol.yanolja.com</code> gộp vào 1 cây thư mục
             </span>
+          </div>
+
+          <div className={downloadSource === 'batch' ? 'block' : 'hidden'}>
+            <StayBatchDownloader
+              onOpenInConverter={handleOpenHotelInConverter}
+              onOpenInDeduplicator={handleOpenHotelInDeduplicator}
+              onOpenInRenamer={handleOpenHotelInRenamer}
+              onBatchComplete={refreshDownloadedHotels}
+              onNotify={pushToast}
+            />
           </div>
 
           <div
