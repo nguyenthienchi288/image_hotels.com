@@ -18,6 +18,8 @@ backend/downloads/
 backend/uploads/
 backend/output/
 backend/temp/
+backend/.models-cache/
+**/.models-cache/
 **/naver_places_output/
 **/chrome-profile*/
 **/.chrome-data/

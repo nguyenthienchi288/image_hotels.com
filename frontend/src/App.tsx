@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Brain,
   Building2,
   CopyCheck,
   Download,
@@ -21,6 +22,7 @@ import { ImageToJpgConverter } from './components/ImageToJpgConverter';
 import { LiveMonitor } from './components/LiveMonitor';
 import { NaverMapScraper } from './components/NaverMapScraper';
 import { ProgressPanel } from './components/ProgressPanel';
+import { SceneClassifier } from './components/SceneClassifier';
 import { StayBatchDownloader } from './components/StayBatchDownloader';
 import { ToastContainer } from './components/ToastContainer';
 import { YanoljaDownloader } from './components/YanoljaDownloader';
@@ -99,6 +101,9 @@ export function App() {
   const [yanoljaIncomingUrl, setYanoljaIncomingUrl] = useState<string | null>(
     null,
   );
+  const [classifierFolderPath, setClassifierFolderPath] = useState<
+    string | undefined
+  >(undefined);
 
   const pushToast = useCallback(
     (type: ToastMessage['type'], text: string) => {
@@ -302,6 +307,38 @@ export function App() {
     );
   };
 
+  const handleOpenHotelInClassifier = (
+    hotelFolder: string,
+    outputPath?: string,
+  ) => {
+    refreshDownloadedHotels();
+    const matched = downloadedHotels.find(
+      (h) => h.hotelFolder === hotelFolder,
+    );
+    setClassifierFolderPath(
+      outputPath || matched?.outputPath || hotelFolder,
+    );
+    setActiveStep('step2-process');
+    setProcessSubTab('classifier');
+    pushToast(
+      'info',
+      `Đã nạp "${hotelFolder}" vào Bước 2 • Phân loại Không gian & OTA!`,
+    );
+  };
+
+  const handleClassifierToGoogleFlow = async (classifiedDirPath: string) => {
+    try {
+      await navigator.clipboard.writeText(classifiedDirPath);
+      pushToast(
+        'success',
+        `Đã copy đường dẫn "${classifiedDirPath}" và chuyển sang Bước 3 (Google Flow)!`,
+      );
+    } catch {
+      pushToast('info', 'Đã chuyển sang Bước 3 (Google Flow).');
+    }
+    setActiveStep('step3-flow');
+  };
+
   const handleSwitchToYanolja = (yanoljaUrl: string) => {
     setYanoljaIncomingUrl(yanoljaUrl);
     setActiveStep('step1-download');
@@ -499,6 +536,7 @@ export function App() {
             <StayBatchDownloader
               onOpenInConverter={handleOpenHotelInConverter}
               onOpenInDeduplicator={handleOpenHotelInDeduplicator}
+              onOpenInClassifier={handleOpenHotelInClassifier}
               onOpenInRenamer={handleOpenHotelInRenamer}
               onBatchComplete={refreshDownloadedHotels}
               onNotify={pushToast}
@@ -603,9 +641,9 @@ export function App() {
             activeStep === 'step2-process' ? 'block space-y-5' : 'hidden'
           }
         >
-          {/* Segmented Control 3 bước con */}
+          {/* Segmented Control 4 bước con */}
           <div className="rounded-xl border border-slate-200 bg-white p-2 shadow-sm">
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
               <button
                 type="button"
                 onClick={() => setProcessSubTab('converter')}
@@ -632,6 +670,18 @@ export function App() {
               </button>
               <button
                 type="button"
+                onClick={() => setProcessSubTab('classifier')}
+                className={`flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-xs font-semibold transition ${
+                  processSubTab === 'classifier'
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : 'bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <Brain className="h-4 w-4" />
+                3. 🧠 Phân loại Không gian &amp; OTA
+              </button>
+              <button
+                type="button"
                 onClick={() => setProcessSubTab('renamer')}
                 className={`flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-xs font-semibold transition ${
                   processSubTab === 'renamer'
@@ -640,7 +690,7 @@ export function App() {
                 }`}
               >
                 <Sparkles className="h-4 w-4" />
-                3. Dịch Tiếng Anh &amp; Đổi tên _ai.jpg
+                4. Dịch Tiếng Anh &amp; Đổi tên _ai.jpg
               </button>
             </div>
           </div>
@@ -662,6 +712,22 @@ export function App() {
               onSendToRenamer={handleConverterSendToRenamer}
               onNotify={pushToast}
               onDiskCleaned={refreshDownloadedHotels}
+            />
+          </div>
+
+          <div
+            className={processSubTab === 'classifier' ? 'block' : 'hidden'}
+          >
+            <SceneClassifier
+              defaultFolderPath={
+                classifierFolderPath ||
+                job.outputPath ||
+                downloadedHotels[0]?.outputPath
+              }
+              downloadedHotels={downloadedHotels}
+              onNotify={pushToast}
+              onGoToGoogleFlow={handleClassifierToGoogleFlow}
+              onDiskUpdated={refreshDownloadedHotels}
             />
           </div>
 

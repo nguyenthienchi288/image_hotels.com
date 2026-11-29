@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Archive,
+  Brain,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -48,6 +49,7 @@ import { ProgressPanel } from './ProgressPanel';
 interface StayBatchDownloaderProps {
   onOpenInConverter: (hotelFolder: string) => void;
   onOpenInDeduplicator: (hotelFolder: string) => void;
+  onOpenInClassifier?: (hotelFolder: string, outputPath?: string) => void;
   onOpenInRenamer: (hotelFolder: string) => void;
   onBatchComplete?: () => void;
   onNotify: (type: ToastMessage['type'], text: string) => void;
@@ -76,6 +78,7 @@ const INITIAL_BATCH_STATE: StayBatchJobState = {
 export const StayBatchDownloader: React.FC<StayBatchDownloaderProps> = ({
   onOpenInConverter,
   onOpenInDeduplicator,
+  onOpenInClassifier,
   onOpenInRenamer,
   onBatchComplete,
   onNotify,
@@ -916,6 +919,18 @@ export const StayBatchDownloader: React.FC<StayBatchDownloaderProps> = ({
                 <CopyCheck className="h-3.5 w-3.5" />
                 Bước 2: Lọc trùng
               </button>
+              {onOpenInClassifier && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenInClassifier(batch.rootFolder, batch.outputPath)
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700"
+                >
+                  <Brain className="h-3.5 w-3.5" />
+                  Bước 2: Phân loại AI
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onOpenInRenamer(batch.rootFolder)}

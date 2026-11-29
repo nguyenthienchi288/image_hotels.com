@@ -12,7 +12,114 @@ export type WorkspaceStep =
   | 'step3-flow'
   | 'naver-map';
 export type DownloadSourceTab = 'batch' | 'hotels' | 'yanolja';
-export type ProcessSubTab = 'converter' | 'deduplicator' | 'renamer';
+export type ProcessSubTab =
+  | 'converter'
+  | 'deduplicator'
+  | 'classifier'
+  | 'renamer';
+
+export type SceneCategoryKey =
+  | 'exterior'
+  | 'bedroom'
+  | 'living_room'
+  | 'bathroom'
+  | 'kitchen'
+  | 'dining_area'
+  | 'dining_food'
+  | 'recreation'
+  | 'business'
+  | 'family'
+  | 'public_areas'
+  | 'surrounding_views'
+  | 'other';
+
+export interface SceneCategoryMeta {
+  key: SceneCategoryKey;
+  labelVi: string;
+  shortLabelVi: string;
+  otaGroupVi: string;
+  otaFolderPath: string;
+  flatFolderPath: string;
+  fileSlug: string;
+}
+
+export interface ClassifiedImageItem {
+  id: string;
+  filePath: string;
+  relativePath: string;
+  fileName: string;
+  sourceFolder: string;
+  sizeBytes: number;
+  width: number;
+  height: number;
+  category: SceneCategoryKey;
+  confidence: number;
+  runnerUpCategory: SceneCategoryKey;
+  runnerUpConfidence: number;
+  needsReview: boolean;
+  refinedByGemini?: boolean;
+  previewUrl: string;
+}
+
+export interface SceneClassifyProgressEvent {
+  scanId: string;
+  phase:
+    | 'loading_model'
+    | 'scanning'
+    | 'gemini_refining'
+    | 'completed'
+    | 'cancelled'
+    | 'error';
+  message: string;
+  modelName: string;
+  modelProgress?: number;
+  processed: number;
+  total: number;
+  percent: number;
+  imagesPerSecond: number;
+  currentFileName?: string;
+}
+
+export interface SceneClassifyScanResponse {
+  scanId: string;
+  rootDirPath: string;
+  rootFolderName: string;
+  modelUsed: string;
+  usedCenterCrop: boolean;
+  usedGeminiFallback: boolean;
+  totalScanned: number;
+  needsReviewCount: number;
+  durationMs: number;
+  countsByCategory: Record<SceneCategoryKey, number>;
+  items: ClassifiedImageItem[];
+}
+
+export type SceneStructureMode = 'ota_tree' | 'flat_space';
+export type SceneOperationMode = 'copy' | 'move';
+
+export interface SceneClassifyApplyRequest {
+  rootDirPath: string;
+  outputDirPath?: string;
+  structureMode: SceneStructureMode;
+  operationMode: SceneOperationMode;
+  keepRoomFolderPrefix?: boolean;
+  items: Array<{
+    id: string;
+    filePath: string;
+    sourceFolder: string;
+    category: SceneCategoryKey;
+  }>;
+}
+
+export interface SceneClassifyApplyResponse {
+  success: boolean;
+  outputDir: string;
+  structureMode: SceneStructureMode;
+  operationMode: SceneOperationMode;
+  totalProcessed: number;
+  skippedMissing: number;
+  folderCounts: Record<string, number>;
+}
 
 export type StayLinkSource = 'hotels' | 'yanolja';
 

@@ -5,12 +5,17 @@ import {
   Get,
   Post,
   Query,
+  Req,
   Res,
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { Response } from 'express';
+import { spawn } from 'child_process';
+import { Request, Response } from 'express';
+import * as fs from 'fs';
+import * as path from 'path';
+import sharp from 'sharp';
 import { FolderTranslatorService } from './folder-translator.service';
 import {
   CleanDuplicatesDiskRequest,
@@ -21,6 +26,11 @@ import {
   ApplyRenameLocalRequest,
   ImageToolsService,
 } from './image-tools.service';
+import { SceneClassifierService } from './scene-classifier.service';
+import {
+  SceneClassifyApplyRequest,
+  SceneClassifyScanRequest,
+} from './scene-classifier.types';
 
 @Controller('api/image-tools')
 export class ImageToolsController {
@@ -28,6 +38,7 @@ export class ImageToolsController {
     private readonly imageToolsService: ImageToolsService,
     private readonly folderTranslatorService: FolderTranslatorService,
     private readonly imageDeduplicatorService: ImageDeduplicatorService,
+    private readonly sceneClassifierService: SceneClassifierService,
   ) {}
 
   @Post('convert-to-jpg')
@@ -105,5 +116,80 @@ export class ImageToolsController {
   @Post('clean-duplicates-disk')
   async cleanDuplicatesDisk(@Body() body: CleanDuplicatesDiskRequest) {
     return this.imageDeduplicatorService.cleanDuplicatesOnDisk(body);
+  }
+
+  @Get('preview')
+  async previewThumbnail(
+    @Query('path') imgPath: string,
+    @Query('w') widthRaw: string | undefined,
+    @Query('full') fullRaw: string | undefined,
+    @Res() res: Response,
+  ) {
+    const resolved = this.imageToolsService.resolveLocalPreviewFile(imgPath);
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+
+    const width = widthRaw ? Number(widthRaw) : 0;
+    if (fullRaw === '1' || !Number.isFinite(width) || width <= 0) {
+      return res.sendFile(resolved);
+    }
+
+    const safeW = Math.min(1200, Math.max(80, Math.round(width)));
+    try {
+      const thumbBuffer = await sharp(resolved)
+        .rotate()
+        .resize(safeW, safeW, { fit: 'inside', withoutEnlargement: true })
+        .jpeg({ quality: 80 })
+        .toBuffer();
+      res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader('Content-Length', String(thumbBuffer.length));
+      return res.send(thumbBuffer);
+    } catch {
+      return res.sendFile(resolved);
+    }
+  }
+
+  @Get('classify-status')
+  getClassifyStatus() {
+    return this.sceneClassifierService.getStatus();
+  }
+
+  @Post('classify-scan')
+  async classifyScan(
+    @Body() body: SceneClassifyScanRequest,
+    @Req() req: Request,
+  ) {
+    // Quét AI thư mục hàng trăm ảnh có thể mất vài phút (đặc biệt lần đầu nạp model)
+    req.setTimeout(0);
+    return this.sceneClassifierService.scanFolder(body);
+  }
+
+  @Post('classify-cancel')
+  classifyCancel(@Body() body?: { scanId?: string }) {
+    return this.sceneClassifierService.cancelScan(body?.scanId);
+  }
+
+  @Post('classify-apply')
+  async classifyApply(@Body() body: SceneClassifyApplyRequest) {
+    return this.sceneClassifierService.applyClassification(body);
+  }
+
+  @Post('open-local-folder')
+  openLocalFolder(@Body() body: { folderPath: string }) {
+    const raw = (body?.folderPath || '').trim();
+    if (!raw || !path.isAbsolute(raw)) {
+      throw new BadRequestException('Đường dẫn thư mục không hợp lệ.');
+    }
+    const targetDir = path.resolve(raw);
+    if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
+      throw new BadRequestException(`Thư mục không tồn tại: ${targetDir}`);
+    }
+    if (process.platform === 'win32') {
+      const child = spawn('explorer.exe', [targetDir], {
+        detached: true,
+        stdio: 'ignore',
+      });
+      child.unref();
+    }
+    return { opened: true, path: targetDir };
   }
 }

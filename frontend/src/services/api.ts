@@ -18,6 +18,9 @@ import {
   NaverMapJobState,
   ReplyResolutionFallbackPayload,
   ScanDuplicatesResponse,
+  SceneClassifyApplyRequest,
+  SceneClassifyApplyResponse,
+  SceneClassifyScanResponse,
   StartNaverMapPayload,
   StartStayBatchPayload,
   StayBatchJobState,
@@ -585,6 +588,93 @@ export async function openStayBatchFolder(
 export function getStayBatchZipUrl(batchId: string, folder?: string): string {
   const base = `/api/stay-batch/download-zip/${encodeURIComponent(batchId)}`;
   return folder ? `${base}?folder=${encodeURIComponent(folder)}` : base;
+}
+
+// ==================== AI SCENE & ROOM CLASSIFIER API ====================
+
+export function createSceneClassifierSocket(): Socket {
+  return io('/scene-classifier', {
+    path: '/socket.io',
+    transports: ['websocket', 'polling'],
+  });
+}
+
+export function getScenePreviewUrl(
+  filePath: string,
+  opts?: { w?: number; full?: boolean },
+): string {
+  const params = new URLSearchParams({ path: filePath });
+  if (opts?.full) {
+    params.set('full', '1');
+  } else if (opts?.w) {
+    params.set('w', String(opts.w));
+  }
+  return `/api/image-tools/preview?${params.toString()}`;
+}
+
+export async function scanSceneClassification(payload: {
+  rootDirPath: string;
+  useCenterCrop?: boolean;
+  geminiApiKey?: string;
+}): Promise<SceneClassifyScanResponse> {
+  const res = await fetch('/api/image-tools/classify-scan', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(
+      err.message || 'Không thể quét phân loại AI cho thư mục ảnh.',
+    );
+  }
+  return res.json();
+}
+
+export async function cancelSceneClassification(
+  scanId?: string,
+): Promise<{ cancelled: boolean; message: string }> {
+  const res = await fetch('/api/image-tools/classify-cancel', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scanId }),
+  });
+  if (!res.ok) {
+    throw new Error('Không thể gửi lệnh dừng quét AI.');
+  }
+  return res.json();
+}
+
+export async function applySceneClassification(
+  payload: SceneClassifyApplyRequest,
+): Promise<SceneClassifyApplyResponse> {
+  const res = await fetch('/api/image-tools/classify-apply', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(
+      err.message || 'Không thể xuất thư mục đã phân loại.',
+    );
+  }
+  return res.json();
+}
+
+export async function openImageToolsLocalFolder(
+  folderPath: string,
+): Promise<{ opened: boolean; path: string }> {
+  const res = await fetch('/api/image-tools/open-local-folder', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ folderPath }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.message || 'Không mở được thư mục trên máy.');
+  }
+  return res.json();
 }
 
 // ==================== NAVER MAP NEARBY API ====================
