@@ -22,6 +22,7 @@ import { GalleryPreview } from './components/GalleryPreview';
 import { GoogleFlowAutomation } from './components/GoogleFlowAutomation';
 import { ImageToJpgConverter } from './components/ImageToJpgConverter';
 import { LiveMonitor } from './components/LiveMonitor';
+import { NanoBananaApiStudio } from './components/NanoBananaApiStudio';
 import { NaverMapScraper } from './components/NaverMapScraper';
 import { ProgressPanel } from './components/ProgressPanel';
 import { SceneClassifier } from './components/SceneClassifier';
@@ -75,6 +76,12 @@ export function App() {
     useState<ProcessSubTab>('converter');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [step3Tab, setStep3Tab] = useState<'api-studio' | 'chrome-flow'>(
+    'chrome-flow',
+  );
+  const [apiStudioFolderPath, setApiStudioFolderPath] = useState<
+    string | undefined
+  >(undefined);
 
   // State cho Hotels.com
   const [url, setUrl] = useState(DEFAULT_HOTELS_URL);
@@ -330,14 +337,19 @@ export function App() {
   };
 
   const handleClassifierToGoogleFlow = async (classifiedDirPath: string) => {
+    setApiStudioFolderPath(classifiedDirPath);
+    setStep3Tab('chrome-flow');
     try {
       await navigator.clipboard.writeText(classifiedDirPath);
       pushToast(
         'success',
-        `Đã copy đường dẫn "${classifiedDirPath}" và chuyển sang Bước 3 (Google Flow)!`,
+        `Đã nạp đường dẫn "${classifiedDirPath}" vào Bước 3 (Google Flow ULTRA)!`,
       );
     } catch {
-      pushToast('info', 'Đã chuyển sang Bước 3 (Google Flow).');
+      pushToast(
+        'info',
+        'Đã nạp thư mục sang Bước 3 (Google Flow ULTRA).',
+      );
     }
     setActiveStep('step3-flow');
   };
@@ -755,9 +767,61 @@ export function App() {
           </div>
         </div>
 
-        {/* BƯỚC 3: Tự động hóa Google Flow */}
-        <div className={activeStep === 'step3-flow' ? 'block' : 'hidden'}>
-          <GoogleFlowAutomation onNotify={pushToast} />
+        {/* BƯỚC 3: Tự động hóa Google Flow ULTRA & Nano Banana 2K API Studio */}
+        <div className={activeStep === 'step3-flow' ? 'block space-y-5' : 'hidden'}>
+          <div className="flex flex-wrap gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm">
+            <button
+              type="button"
+              onClick={() => setStep3Tab('chrome-flow')}
+              className={`flex-1 min-w-[260px] rounded-xl px-4 py-2.5 text-left text-xs font-bold transition cursor-pointer ${
+                step3Tab === 'chrome-flow'
+                  ? 'bg-slate-900 text-white shadow-sm'
+                  : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              🌐 Tự động hóa Google Flow ULTRA (Chrome Port 9222 — 0đ API)
+            </button>
+            <button
+              type="button"
+              onClick={() => setStep3Tab('api-studio')}
+              className={`flex-1 min-w-[260px] rounded-xl px-4 py-2.5 text-left text-xs font-bold transition cursor-pointer ${
+                step3Tab === 'api-studio'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              🍌 Nano Banana 2K API Studio (Trực tiếp qua API - Tự động theo Thư mục)
+            </button>
+          </div>
+
+          <div className={step3Tab === 'chrome-flow' ? 'block' : 'hidden'}>
+            <GoogleFlowAutomation
+              onNotify={pushToast}
+              defaultFolderPath={
+                apiStudioFolderPath ||
+                classifierFolderPath ||
+                job.outputPath ||
+                downloadedHotels[0]?.outputPath
+              }
+              downloadedHotels={downloadedHotels}
+              onDiskUpdated={refreshDownloadedHotels}
+            />
+          </div>
+
+          <div className={step3Tab === 'api-studio' ? 'block' : 'hidden'}>
+            <NanoBananaApiStudio
+              defaultFolderPath={
+                apiStudioFolderPath ||
+                classifierFolderPath ||
+                job.outputPath ||
+                downloadedHotels[0]?.outputPath
+              }
+              downloadedHotels={downloadedHotels}
+              onNotify={pushToast}
+              onSwitchToChromeTab={() => setStep3Tab('chrome-flow')}
+              onDiskUpdated={refreshDownloadedHotels}
+            />
+          </div>
         </div>
 
         {/* CÔNG CỤ: Naver Map Nearby Scraper */}

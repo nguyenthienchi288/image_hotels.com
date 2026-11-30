@@ -16,6 +16,14 @@ import {
   ReplyResolutionFallbackPayload,
   Task2DownloadMode,
 } from './google-flow.types';
+import {
+  NanoBananaJobState,
+  NanoBananaLogEntry,
+} from './nano-banana-api.types';
+import {
+  MultiStationLogEntry,
+  MultiStationState,
+} from './multi-folder-ultra.types';
 
 @WebSocketGateway({
   namespace: '/google-flow',
@@ -34,9 +42,19 @@ export class GoogleFlowGateway implements OnGatewayConnection {
   private setModeHandler?: (
     mode: Task2DownloadMode,
   ) => { downloadMode: Task2DownloadMode };
+  private apiStudioStateProvider?: () => NanoBananaJobState;
+  private multiStationStateProvider?: () => MultiStationState;
 
   registerStateProvider(provider: () => FlowGlobalState) {
     this.stateProvider = provider;
+  }
+
+  registerApiStudioStateProvider(provider: () => NanoBananaJobState) {
+    this.apiStudioStateProvider = provider;
+  }
+
+  registerMultiStationStateProvider(provider: () => MultiStationState) {
+    this.multiStationStateProvider = provider;
   }
 
   registerFallbackReplyHandler(
@@ -54,6 +72,12 @@ export class GoogleFlowGateway implements OnGatewayConnection {
   handleConnection(client: Socket) {
     if (this.stateProvider) {
       client.emit('flow:sync', this.stateProvider());
+    }
+    if (this.apiStudioStateProvider) {
+      client.emit('api-studio:sync', this.apiStudioStateProvider());
+    }
+    if (this.multiStationStateProvider) {
+      client.emit('multi-station:sync', this.multiStationStateProvider());
     }
   }
 
@@ -110,5 +134,21 @@ export class GoogleFlowGateway implements OnGatewayConnection {
     state: FlowTaskState;
   }) {
     this.server?.emit('flow:complete', payload);
+  }
+
+  emitApiStudioState(state: NanoBananaJobState) {
+    this.server?.emit('api-studio:state', state);
+  }
+
+  emitApiStudioLog(entry: NanoBananaLogEntry) {
+    this.server?.emit('api-studio:log', entry);
+  }
+
+  emitMultiStationState(state: MultiStationState) {
+    this.server?.emit('multi-station:state', state);
+  }
+
+  emitMultiStationLog(entry: MultiStationLogEntry) {
+    this.server?.emit('multi-station:log', entry);
   }
 }

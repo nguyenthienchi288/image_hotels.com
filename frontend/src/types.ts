@@ -800,3 +800,289 @@ export interface FinalizeNaverMapResponse {
   files: FinalizeNaverMapCopiedFile[];
   finalizedAt: string;
 }
+
+// ==================== NANO BANANA 2K API STUDIO TYPES ====================
+
+export type BananaSlot = 'banana_pro' | 'banana_2_1';
+export type BananaRoutingMode = 'smart_hybrid' | 'eco_2_1' | 'quality_pro';
+export type FolderModelOverride = 'auto' | 'banana_2_1' | 'banana_pro';
+
+export type StudioAspectRatio =
+  | '16:9'
+  | '4:3'
+  | '3:2'
+  | '1:1'
+  | '9:16'
+  | '3:4'
+  | 'original';
+
+export type StudioOutputResolution = '1K' | '2K' | '4K';
+
+export type StudioLightingPreset =
+  | 'default'
+  | 'morning_sun'
+  | 'warm_sunset'
+  | 'blue_hour'
+  | 'spa_warm_3200k';
+
+export type StudioSaveMode = 'in_place_backup' | 'parallel_2k_flow';
+
+export interface StudioGenerationConfig {
+  aspectRatio: StudioAspectRatio;
+  syncAspectRatioToPrompt: boolean;
+  outputResolution: StudioOutputResolution;
+  globalLightingPreset: StudioLightingPreset;
+  keepBathroomWarm3200k: boolean;
+  jpegQuality: number;
+  concurrency: number;
+  delayBetweenRequestsMs: number;
+  temperature: number;
+}
+
+export interface ScannedStudioFolder {
+  relativePath: string;
+  displayName: string;
+  category: SceneCategoryKey;
+  categoryLabelVi: string;
+  imageCount: number;
+  alreadyCompletedCount: number;
+  recommendedSlot: BananaSlot;
+  defaultPrompt: string;
+  samplePreviewUrl?: string;
+}
+
+export interface ScanStudioFoldersResponse {
+  rootDirPath: string;
+  rootFolderName: string;
+  totalImages: number;
+  totalCompletedInManifest: number;
+  folders: ScannedStudioFolder[];
+}
+
+export interface StudioFolderRunItem {
+  relativePath: string;
+  enabled: boolean;
+  category: SceneCategoryKey;
+  aspectRatioOverride?: StudioAspectRatio | 'inherit';
+  lightingPresetOverride?: StudioLightingPreset | 'inherit';
+  modelOverride: FolderModelOverride;
+  customPrompt?: string;
+}
+
+export interface StartNanoBananaBatchRequest {
+  rootDirPath: string;
+  config: Partial<StudioGenerationConfig>;
+  routingMode: BananaRoutingMode;
+  maxTokenBudget?: number | null;
+  saveMode: StudioSaveMode;
+  resumeSkipCompleted: boolean;
+  geminiApiKey?: string;
+  folders: StudioFolderRunItem[];
+}
+
+export interface NanoBananaSlotQuotaStatus {
+  slot: BananaSlot;
+  ok: boolean;
+  model?: string;
+  provider?: string;
+  latencyMs: number;
+  freeTierBlocked?: boolean;
+  error?: string;
+}
+
+export interface NanoBananaQuotaCheckResponse {
+  checkedAt: number;
+  maskedKey: string;
+  freeTierBlocked: boolean;
+  warningMessage?: string;
+  banana21: NanoBananaSlotQuotaStatus;
+  bananaPro: NanoBananaSlotQuotaStatus;
+}
+
+export interface NanoBananaLatestPreview {
+  fileName: string;
+  folderPath: string;
+  beforeUrl: string;
+  afterUrl: string;
+  width: number;
+  height: number;
+  aspectRatio: string;
+  slot: BananaSlot;
+  modelUsed: string;
+  tokensUsed: number;
+  completedAt: number;
+}
+
+export interface NanoBananaLogEntry {
+  timestamp: string;
+  level: 'info' | 'success' | 'warn' | 'error';
+  message: string;
+}
+
+export interface NanoBananaJobState {
+  jobId: string;
+  status: 'idle' | 'running' | 'completed' | 'stopped' | 'error';
+  rootDirPath: string;
+  outputRootDir: string;
+  saveMode: StudioSaveMode;
+  routingMode: BananaRoutingMode;
+  config: StudioGenerationConfig;
+  total: number;
+  processed: number;
+  succeeded: number;
+  skipped: number;
+  failed: number;
+  proCount: number;
+  eco21Count: number;
+  usedTokens: number;
+  promptTokens: number;
+  candidatesTokens: number;
+  thoughtsTokens: number;
+  maxTokenBudget: number | null;
+  budgetDowngraded: boolean;
+  budgetStopped: boolean;
+  currentFileName: string;
+  currentFolder: string;
+  currentModel: string;
+  step: string;
+  latestPreview?: NanoBananaLatestPreview | null;
+  logs: NanoBananaLogEntry[];
+  startedAt: number;
+  completedAt?: number;
+  error?: string;
+}
+
+// ==================== MULTI-FOLDER FLOW ULTRA STATION ====================
+
+export type MultiStationRunMode = 'full_auto' | 'task1_only' | 'task2_only';
+
+export interface MultiStationConfig {
+  aspectRatio: StudioAspectRatio;
+  syncAspectRatioToPrompt: boolean;
+  outputResolution: StudioOutputResolution;
+  globalLightingPreset: StudioLightingPreset;
+  keepBathroomWarm3200k: boolean;
+  routingMode: BananaRoutingMode;
+  fallbackPolicy: FallbackResolutionPolicy;
+  task2DownloadMode: Task2DownloadMode;
+  delayMs: number;
+  waitAfterTask1Sec: number;
+  jpegQuality: number;
+}
+
+export interface SavedFolderLinkEntry {
+  flowUrl?: string;
+  modelOverride?: FolderModelOverride;
+  aspectRatioOverride?: StudioAspectRatio | 'inherit';
+  lightingPresetOverride?: StudioLightingPreset | 'inherit';
+  customPrompt?: string;
+}
+
+export interface MultiStationScannedFolder {
+  relativePath: string;
+  displayName: string;
+  category: SceneCategoryKey;
+  categoryLabelVi: string;
+  imageCount: number;
+  recommendedSlot: BananaSlot;
+  defaultPrompt: string;
+  savedFlowUrl: string;
+  libraryMatched: boolean;
+  libraryMatchedName?: string;
+  task1Completed: boolean;
+  task2CompletedCount: number;
+  savedModelOverride?: FolderModelOverride;
+  savedAspectRatioOverride?: StudioAspectRatio | 'inherit';
+  savedLightingOverride?: StudioLightingPreset | 'inherit';
+  savedCustomPrompt?: string;
+}
+
+export interface MultiStationScanResponse {
+  rootDirPath: string;
+  rootFolderName: string;
+  totalImages: number;
+  cdpLibraryScanned: boolean;
+  folders: MultiStationScannedFolder[];
+}
+
+export interface MultiStationFolderRunItem {
+  relativePath: string;
+  displayName: string;
+  enabled: boolean;
+  category: SceneCategoryKey;
+  flowUrl?: string;
+  modelOverride: FolderModelOverride;
+  aspectRatioOverride?: StudioAspectRatio | 'inherit';
+  lightingPresetOverride?: StudioLightingPreset | 'inherit';
+  customPrompt?: string;
+}
+
+export interface StartMultiStationRequest {
+  rootDirPath: string;
+  cdpUrl: string;
+  targetTabId?: string;
+  runMode: MultiStationRunMode;
+  saveMode: StudioSaveMode;
+  resumeSkipCompleted: boolean;
+  config: Partial<MultiStationConfig>;
+  folders: MultiStationFolderRunItem[];
+}
+
+export interface MultiStationFolderProgress {
+  relativePath: string;
+  displayName: string;
+  navMode: 'direct_url' | 'library_sidebar';
+  flowUrl?: string;
+  targetModel: string;
+  targetAspectRatio: string;
+  status:
+    | 'pending'
+    | 'navigating'
+    | 'task1'
+    | 'waiting'
+    | 'task2'
+    | 'done'
+    | 'skipped'
+    | 'error';
+  imageCount: number;
+  processedTask1: number;
+  downloadedTask2: number;
+  message: string;
+}
+
+export interface MultiStationLogEntry {
+  timestamp: string;
+  level: 'info' | 'success' | 'warn' | 'error';
+  message: string;
+}
+
+export interface MultiStationState {
+  jobId: string;
+  status: 'idle' | 'running' | 'completed' | 'stopped' | 'error';
+  runMode: MultiStationRunMode;
+  saveMode: StudioSaveMode;
+  rootDirPath: string;
+  outputRootDir: string;
+  config: MultiStationConfig;
+  totalFolders: number;
+  completedFolders: number;
+  failedFolders: number;
+  skippedFolders: number;
+  totalTask1Processed: number;
+  totalTask2Downloaded: number;
+  currentFolder: string;
+  step: string;
+  folders: MultiStationFolderProgress[];
+  logs: MultiStationLogEntry[];
+  startedAt: number;
+  completedAt?: number;
+  error?: string;
+}
+
+export interface ActiveFlowUrlResponse {
+  connected: boolean;
+  url: string;
+  title: string;
+  isCollection: boolean;
+  isEdit: boolean;
+}

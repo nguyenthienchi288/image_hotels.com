@@ -1,0 +1,1304 @@
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  Optional,
+} from '@nestjs/common';
+import * as fs from 'fs';
+import * as path from 'path';
+import { Browser, Page, chromium } from 'playwright';
+import sharp from 'sharp';
+import { ActivityLogService } from '../activity-log/activity-log.service';
+import { SCENE_CATEGORY_MAP } from '../image-tools/scene-classifier.types';
+import { GoogleFlowGateway } from './google-flow.gateway';
+import { GoogleFlowService } from './google-flow.service';
+import { FlowTask1Config } from './google-flow.types';
+import {
+  ActiveFlowUrlResponse,
+  DEFAULT_MULTI_STATION_CONFIG,
+  MultiStationConfig,
+  MultiStationFolderProgress,
+  MultiStationFolderRunItem,
+  MultiStationLogEntry,
+  MultiStationScanResponse,
+  MultiStationScannedFolder,
+  MultiStationState,
+  SavedFolderLinkEntry,
+  StartMultiStationRequest,
+} from './multi-folder-ultra.types';
+import {
+  BananaSlot,
+  StudioAspectRatio,
+  StudioLightingPreset,
+  StudioOutputResolution,
+  StudioSaveMode,
+} from './nano-banana-api.types';
+import {
+  PRO_CORE_CATEGORIES,
+  ROOM_PROMPT_PRESETS,
+  applyLightingPresetToPrompt,
+  detectCategoryFromFolderPath,
+  syncPromptAspectRatio,
+} from './nano-banana-prompts';
+
+const SUPPORTED_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
+const LINKS_FILENAME = '.flow-ultra-links.json';
+const MANIFEST_FILENAME = '.flow-ultra-manifest.json';
+
+interface UltraFolderManifestEntry {
+  task1Done?: boolean;
+  task1At?: number;
+  task2Done?: boolean;
+  task2At?: number;
+  task2Files?: number;
+  aspectRatio?: StudioAspectRatio;
+  outputResolution?: StudioOutputResolution;
+}
+
+@Injectable()
+export class MultiFolderUltraService {
+  private readonly logger = new Logger(MultiFolderUltraService.name);
+  private readonly downloadsRoot = path.resolve(
+    __dirname,
+    '..',
+    '..',
+    'downloads',
+  );
+
+  private stopRequested = false;
+  private state: MultiStationState = this.createIdleState();
+
+  constructor(
+    private readonly googleFlowService: GoogleFlowService,
+    private readonly gateway: GoogleFlowGateway,
+    @Optional() private readonly activityLog?: ActivityLogService,
+  ) {
+    this.gateway.registerMultiStationStateProvider(() => this.getState());
+  }
+
+  private createIdleState(): MultiStationState {
+    return {
+      jobId: '',
+      status: 'idle',
+      runMode: 'full_auto',
+      saveMode: 'in_place_backup',
+      rootDirPath: '',
+      outputRootDir: '',
+      config: { ...DEFAULT_MULTI_STATION_CONFIG },
+      totalFolders: 0,
+      completedFolders: 0,
+      failedFolders: 0,
+      skippedFolders: 0,
+      totalTask1Processed: 0,
+      totalTask2Downloaded: 0,
+      currentFolder: '',
+      step: 'Sẵn sàng điều phối đa thư mục trên Google Flow ULTRA (Port 9222).',
+      folders: [],
+      logs: [],
+      startedAt: 0,
+    };
+  }
+
+  getState(): MultiStationState {
+    return {
+      ...this.state,
+      config: { ...this.state.config },
+      folders: this.state.folders.map((f) => ({ ...f })),
+      logs: [...this.state.logs],
+    };
+  }
+
+  private emitState(): void {
+    this.gateway.emitMultiStationState(this.getState());
+  }
+
+  private addLog(
+    level: MultiStationLogEntry['level'],
+    message: string,
+  ): void {
+    const entry: MultiStationLogEntry = {
+      timestamp: new Date().toLocaleTimeString('vi-VN', { hour12: false }),
+      level,
+      message,
+    };
+    this.state.logs = [entry, ...this.state.logs].slice(0, 200);
+    this.gateway.emitMultiStationLog(entry);
+  }
+
+  private normalizeCdpUrl(raw?: string): string {
+    const clean = (raw || 'http://127.0.0.1:9222').trim().replace(/\/+$/, '');
+    return clean || 'http://127.0.0.1:9222';
+  }
+
+  private isFlowUrl(url: string): boolean {
+    const lower = (url || '').toLowerCase();
+    return (
+      lower.includes('flow.google.com') ||
+      lower.includes('labs.google/fx/tools/flow')
+    );
+  }
+
+  private resolveDirectoryPath(rawPath: string): string {
+    const trimmed = (rawPath || '').trim();
+    if (!trimmed) {
+      throw new BadRequestException('Vui lòng nhập đường dẫn thư mục gốc.');
+    }
+    let resolved: string;
+    if (path.isAbsolute(trimmed)) {
+      resolved = path.resolve(trimmed);
+    } else {
+      const inDownloads = path.resolve(this.downloadsRoot, trimmed);
+      resolved = fs.existsSync(inDownloads)
+        ? inDownloads
+        : path.resolve(trimmed);
+    }
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+      throw new BadRequestException(`Không tìm thấy thư mục: ${resolved}`);
+    }
+    return resolved;
+  }
+
+  private mergeConfig(partial?: Partial<MultiStationConfig>): MultiStationConfig {
+    const c = partial ?? {};
+    return {
+      aspectRatio: c.aspectRatio || DEFAULT_MULTI_STATION_CONFIG.aspectRatio,
+      syncAspectRatioToPrompt:
+        c.syncAspectRatioToPrompt ??
+        DEFAULT_MULTI_STATION_CONFIG.syncAspectRatioToPrompt,
+      outputResolution:
+        c.outputResolution || DEFAULT_MULTI_STATION_CONFIG.outputResolution,
+      globalLightingPreset:
+        c.globalLightingPreset ||
+        DEFAULT_MULTI_STATION_CONFIG.globalLightingPreset,
+      keepBathroomWarm3200k:
+        c.keepBathroomWarm3200k ??
+        DEFAULT_MULTI_STATION_CONFIG.keepBathroomWarm3200k,
+      routingMode: c.routingMode || DEFAULT_MULTI_STATION_CONFIG.routingMode,
+      fallbackPolicy:
+        c.fallbackPolicy || DEFAULT_MULTI_STATION_CONFIG.fallbackPolicy,
+      task2DownloadMode:
+        c.task2DownloadMode || DEFAULT_MULTI_STATION_CONFIG.task2DownloadMode,
+      delayMs: Math.max(
+        500,
+        Number(c.delayMs ?? DEFAULT_MULTI_STATION_CONFIG.delayMs),
+      ),
+      waitAfterTask1Sec: Math.max(
+        5,
+        Number(
+          c.waitAfterTask1Sec ?? DEFAULT_MULTI_STATION_CONFIG.waitAfterTask1Sec,
+        ),
+      ),
+      jpegQuality: Math.min(
+        100,
+        Math.max(
+          80,
+          Number(c.jpegQuality ?? DEFAULT_MULTI_STATION_CONFIG.jpegQuality),
+        ),
+      ),
+    };
+  }
+
+  private async connectToFlowPage(
+    cdpUrl?: string,
+    targetTabId?: string,
+  ): Promise<{ browser: Browser; page: Page }> {
+    const cleanUrl = this.normalizeCdpUrl(cdpUrl);
+    let browser: Browser;
+    try {
+      browser = await chromium.connectOverCDP(cleanUrl, { timeout: 6000 });
+    } catch (err) {
+      throw new BadRequestException(
+        `Không kết nối được Chrome CDP (${cleanUrl}). Hãy mở Chrome làm việc ở Port 9222. (${
+          err instanceof Error ? err.message : String(err)
+        })`,
+      );
+    }
+
+    const pages = browser.contexts().flatMap((ctx) => ctx.pages());
+    let chosenPage: Page | undefined;
+
+    if (targetTabId) {
+      for (const p of pages) {
+        if (!this.isFlowUrl(p.url())) continue;
+        try {
+          const cdp = await p.context().newCDPSession(p);
+          const info = (await (cdp as any).send('Target.getTargetInfo')) as {
+            targetInfo?: { targetId?: string };
+          };
+          await cdp.detach().catch(() => undefined);
+          if (info?.targetInfo?.targetId === targetTabId) {
+            chosenPage = p;
+            break;
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    if (!chosenPage) {
+      chosenPage = pages.find((p) => this.isFlowUrl(p.url()));
+    }
+
+    if (!chosenPage) {
+      await browser.close().catch(() => undefined);
+      throw new BadRequestException(
+        'Không tìm thấy tab Google Flow đang mở trên Chrome Port 9222.',
+      );
+    }
+    return { browser, page: chosenPage };
+  }
+
+  /**
+   * Reads the currently open Flow tab URL on Chrome Port 9222 for 1-click capture.
+   */
+  async getActiveUrl(
+    cdpUrl?: string,
+    targetTabId?: string,
+  ): Promise<ActiveFlowUrlResponse> {
+    let browser: Browser | null = null;
+    try {
+      const conn = await this.connectToFlowPage(cdpUrl, targetTabId);
+      browser = conn.browser;
+      const url = conn.page.url();
+      const title = await conn.page.title().catch(() => 'Google Flow');
+      return {
+        connected: true,
+        url,
+        title,
+        isCollection: /\/collection\//i.test(url),
+        isEdit: /\/edit\//i.test(url),
+      };
+    } finally {
+      if (browser) await browser.close().catch(() => undefined);
+    }
+  }
+
+  async openUrl(
+    cdpUrl: string,
+    targetTabId: string | undefined,
+    url: string,
+  ): Promise<{ opened: boolean }> {
+    return this.googleFlowService.openEditUrlInWorkingChrome({
+      cdpUrl,
+      targetTabId,
+      editUrl: url,
+    });
+  }
+
+  private readJsonFile<T>(filePath: string, fallback: T): T {
+    try {
+      if (!fs.existsSync(filePath)) return fallback;
+      return JSON.parse(fs.readFileSync(filePath, 'utf-8')) as T;
+    } catch {
+      return fallback;
+    }
+  }
+
+  async saveLinks(
+    rootDirPath: string,
+    links: Record<string, SavedFolderLinkEntry>,
+  ): Promise<{ saved: boolean; path: string }> {
+    const resolvedRoot = this.resolveDirectoryPath(rootDirPath);
+    const linksPath = path.join(resolvedRoot, LINKS_FILENAME);
+    const existing = this.readJsonFile<Record<string, SavedFolderLinkEntry>>(
+      linksPath,
+      {},
+    );
+    const merged: Record<string, SavedFolderLinkEntry> = { ...existing };
+    for (const [k, v] of Object.entries(links || {})) {
+      merged[k] = {
+        ...existing[k],
+        ...v,
+        flowUrl: typeof v.flowUrl === 'string' ? v.flowUrl.trim() : existing[k]?.flowUrl,
+      };
+    }
+    await fs.promises.writeFile(
+      linksPath,
+      JSON.stringify(merged, null, 2),
+      'utf-8',
+    );
+    return { saved: true, path: linksPath };
+  }
+
+  private async collectFolderImages(
+    rootDir: string,
+  ): Promise<Map<string, Array<{ filePath: string; relPath: string }>>> {
+    const groups = new Map<
+      string,
+      Array<{ filePath: string; relPath: string }>
+    >();
+
+    const walk = async (dir: string) => {
+      const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        if (entry.name.startsWith('.') || entry.name === '_raw_backup') {
+          continue;
+        }
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          await walk(full);
+        } else if (
+          entry.isFile() &&
+          SUPPORTED_IMAGE_EXTS.has(path.extname(entry.name).toLowerCase())
+        ) {
+          const relPath = path.relative(rootDir, full).split(path.sep).join('/');
+          const folderRel =
+            path.dirname(relPath) === '.'
+              ? '.'
+              : path.dirname(relPath).split(path.sep).join('/');
+          const list = groups.get(folderRel) ?? [];
+          list.push({ filePath: full, relPath });
+          groups.set(folderRel, list);
+        }
+      }
+    };
+
+    await walk(rootDir);
+    return groups;
+  }
+
+  /**
+   * Inspects the left `Thư viện` sidebar on Chrome 9222 (expanding `02_Rooms`
+   * if needed) to detect matching library names and extract `href` links when available.
+   */
+  private async probeFlowSidebarLibrary(
+    cdpUrl?: string,
+    targetTabId?: string,
+  ): Promise<{
+    scanned: boolean;
+    entries: Array<{ label: string; href?: string }>;
+  }> {
+    let browser: Browser | null = null;
+    try {
+      const conn = await this.connectToFlowPage(cdpUrl, targetTabId);
+      browser = conn.browser;
+      const page = conn.page;
+
+      // Mở rộng nhóm 02_Rooms bên cột trái nếu đang đóng
+      await page
+        .evaluate(() => {
+          const els = Array.from(
+            document.querySelectorAll('button, a, [role="treeitem"], [role="button"], li, span'),
+          );
+          for (const el of els) {
+            const txt = (el.textContent || '').trim();
+            if (/^02_Rooms$/i.test(txt)) {
+              const parent = el.closest('[aria-expanded="false"]') as HTMLElement | null;
+              if (parent) {
+                parent.click();
+              } else if (el.getAttribute('aria-expanded') === 'false') {
+                (el as HTMLElement).click();
+              }
+            }
+          }
+        })
+        .catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 350));
+
+      const entries = await page
+        .evaluate(() => {
+          const found: Array<{ label: string; href?: string }> = [];
+          const seen = new Set<string>();
+          const items = Array.from(
+            document.querySelectorAll('nav a, aside a, [role="treeitem"], [role="navigation"] button, [role="navigation"] a'),
+          );
+          for (const node of items) {
+            const rect = (node as HTMLElement).getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) continue;
+            const raw = (node.textContent || '').trim().replace(/\s+/g, ' ');
+            if (!raw || raw.length > 90) continue;
+            const aEl = node.tagName === 'A' ? (node as HTMLAnchorElement) : node.closest('a');
+            const href = aEl?.href && /flow\.google\.com|labs\.google/i.test(aEl.href)
+              ? aEl.href
+              : undefined;
+            const key = `${raw}::${href || ''}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              found.push({ label: raw, href });
+            }
+          }
+          return found;
+        })
+        .catch(() => []);
+
+      return { scanned: true, entries };
+    } catch {
+      return { scanned: false, entries: [] };
+    } finally {
+      if (browser) await browser.close().catch(() => undefined);
+    }
+  }
+
+  private matchSidebarEntry(
+    folderDisplay: string,
+    entries: Array<{ label: string; href?: string }>,
+  ): { label: string; href?: string } | undefined {
+    const cleanTarget = (folderDisplay.split('/').pop() || folderDisplay)
+      .toLowerCase()
+      .replace(/\.\.\.+$/, '')
+      .trim();
+    if (!cleanTarget) return undefined;
+
+    for (const e of entries) {
+      const lbl = e.label
+        .toLowerCase()
+        .replace(/^\d+/, '')
+        .replace(/\.\.\.+$/, '')
+        .trim();
+      if (!lbl) continue;
+      if (lbl === cleanTarget || lbl.includes(cleanTarget) || cleanTarget.startsWith(lbl)) {
+        return e;
+      }
+    }
+    return undefined;
+  }
+
+  async scanFoldersAndMatchLibrary(params: {
+    rootDirPath: string;
+    cdpUrl?: string;
+    targetTabId?: string;
+    aspectRatio?: StudioAspectRatio;
+    outputResolution?: StudioOutputResolution;
+    saveMode?: StudioSaveMode;
+  }): Promise<MultiStationScanResponse> {
+    const resolvedRoot = this.resolveDirectoryPath(params.rootDirPath);
+    const ratio = params.aspectRatio || '16:9';
+    const saveMode = params.saveMode || 'in_place_backup';
+    const resTarget = params.outputResolution || '2K';
+
+    const groups = await this.collectFolderImages(resolvedRoot);
+    const linksFile = this.readJsonFile<Record<string, SavedFolderLinkEntry>>(
+      path.join(resolvedRoot, LINKS_FILENAME),
+      {},
+    );
+    const manifestRoot =
+      saveMode === 'parallel_2k_flow' ? `${resolvedRoot}_2K_Flow` : resolvedRoot;
+    const manifest = this.readJsonFile<Record<string, UltraFolderManifestEntry>>(
+      path.join(manifestRoot, MANIFEST_FILENAME),
+      {},
+    );
+
+    const sidebar = await this.probeFlowSidebarLibrary(
+      params.cdpUrl,
+      params.targetTabId,
+    );
+
+    const folders: MultiStationScannedFolder[] = [];
+    let totalImages = 0;
+
+    for (const [folderRel, imgs] of groups.entries()) {
+      const displayName =
+        folderRel === '.' ? path.basename(resolvedRoot) : folderRel;
+      const category = detectCategoryFromFolderPath(displayName);
+      const preset = ROOM_PROMPT_PRESETS[category];
+      const recommendedSlot: BananaSlot = PRO_CORE_CATEGORIES.has(category)
+        ? 'banana_pro'
+        : 'banana_2_1';
+      const savedEntry = linksFile[folderRel] || {};
+      const mEntry = manifest[folderRel] || {};
+      const matched = sidebar.scanned
+        ? this.matchSidebarEntry(displayName, sidebar.entries)
+        : undefined;
+
+      totalImages += imgs.length;
+      folders.push({
+        relativePath: folderRel,
+        displayName,
+        category,
+        categoryLabelVi: SCENE_CATEGORY_MAP[category].labelVi,
+        imageCount: imgs.length,
+        recommendedSlot,
+        defaultPrompt: syncPromptAspectRatio(preset.defaultPrompt, ratio),
+        savedFlowUrl: savedEntry.flowUrl || matched?.href || '',
+        libraryMatched: Boolean(matched),
+        libraryMatchedName: matched?.label,
+        task1Completed:
+          Boolean(mEntry.task1Done) && mEntry.aspectRatio === ratio,
+        task2CompletedCount:
+          mEntry.task2Done && mEntry.outputResolution === resTarget
+            ? mEntry.task2Files || imgs.length
+            : 0,
+        savedModelOverride: savedEntry.modelOverride,
+        savedAspectRatioOverride: savedEntry.aspectRatioOverride,
+        savedLightingOverride: savedEntry.lightingPresetOverride,
+        savedCustomPrompt: savedEntry.customPrompt,
+      });
+    }
+
+    folders.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+
+    return {
+      rootDirPath: resolvedRoot,
+      rootFolderName: path.basename(resolvedRoot),
+      totalImages,
+      cdpLibraryScanned: sidebar.scanned,
+      folders,
+    };
+  }
+
+  /**
+   * Reads the bottom toolbar pill button in Google Flow editor and only opens
+   * the picker popup if target model or aspect ratio differs from active selection.
+   */
+  async ensureFlowModelAndAspectRatio(
+    page: Page,
+    targetModel: string,
+    targetAspectRatio: string,
+  ): Promise<void> {
+    if (!/\/edit\//i.test(page.url())) return;
+
+    try {
+      const pillInfo = await page
+        .evaluate(() => {
+          const excludedRe = /Chào\s+|Mô tả mục tiêu|What are we making/i;
+          const btns = Array.from(
+            document.querySelectorAll('button, [role="button"]'),
+          );
+          for (let i = 0; i < btns.length; i++) {
+            const b = btns[i] as HTMLElement;
+            if (b.closest('.cdk-overlay-container, flow-editor-header')) {
+              continue;
+            }
+            const r = b.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) continue;
+            const txt = (b.innerText || b.textContent || '').trim();
+            if (!/Nano Banana|Imagen/i.test(txt)) continue;
+
+            let excluded = false;
+            let parent: HTMLElement | null = b.parentElement;
+            for (let d = 0; d < 6 && parent; d++) {
+              const pTxt = (parent.innerText || parent.textContent || '').trim();
+              if (excludedRe.test(pTxt)) {
+                excluded = true;
+                break;
+              }
+              parent = parent.parentElement;
+            }
+            if (!excluded) return { idx: i, text: txt };
+          }
+          return { idx: -1, text: '' };
+        })
+        .catch(() => ({ idx: -1, text: '' }));
+
+      if (pillInfo.idx < 0) return;
+
+      const currentNorm = pillInfo.text.toLowerCase();
+      const wantsModelNorm = targetModel.toLowerCase();
+      const modelAlreadyOk = currentNorm.includes(wantsModelNorm);
+      const ratioAlreadyOk =
+        !targetAspectRatio ||
+        targetAspectRatio === 'Gốc' ||
+        currentNorm.includes(targetAspectRatio.toLowerCase());
+
+      if (modelAlreadyOk && ratioAlreadyOk) {
+        return;
+      }
+
+      const pillBtn = page.locator('button, [role="button"]').nth(pillInfo.idx);
+      await pillBtn.click({ force: true, timeout: 4000 }).catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 450));
+
+      const panel = page
+        .locator('.cdk-overlay-container .flow-model-picker-panel')
+        .first();
+      await panel.waitFor({ state: 'visible', timeout: 3000 }).catch(() => undefined);
+
+      if (targetAspectRatio && targetAspectRatio !== 'Gốc' && !ratioAlreadyOk) {
+        const ratioBtn = page
+          .locator(
+            '.cdk-overlay-container button, .cdk-overlay-container mat-button-toggle, .cdk-overlay-container [role="radio"], .cdk-overlay-container [role="button"]',
+          )
+          .filter({ hasText: targetAspectRatio })
+          .last();
+        if (await ratioBtn.isVisible({ timeout: 1000 }).catch(() => false)) {
+          await ratioBtn.click({ force: true }).catch(() => undefined);
+          await new Promise((r) => setTimeout(r, 250));
+        }
+      }
+
+      if (targetModel && !modelAlreadyOk) {
+        const modelDropdown = page
+          .locator('.cdk-overlay-container .flow-model-picker-panel button')
+          .filter({ hasText: /Nano Banana|Imagen|arrow_drop_down/i })
+          .first();
+        if (await modelDropdown.isVisible({ timeout: 1000 }).catch(() => false)) {
+          await modelDropdown.click({ force: true }).catch(() => undefined);
+          await new Promise((r) => setTimeout(r, 300));
+        }
+        const opt = page
+          .locator('.cdk-overlay-container [role="option"], .cdk-overlay-container [role="menuitem"], .cdk-overlay-container button')
+          .filter({ hasText: targetModel })
+          .last();
+        if (await opt.isVisible({ timeout: 1200 }).catch(() => false)) {
+          await opt.click({ force: true }).catch(() => undefined);
+          await new Promise((r) => setTimeout(r, 250));
+        }
+      }
+
+      await page.keyboard.press('Escape').catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 250));
+    } catch {
+      // ignore non-critical picker error; startTask1 also handles model selection
+    }
+  }
+
+  private async enterFirstImageInCollection(page: Page): Promise<boolean> {
+    if (/\/edit\//i.test(page.url())) return true;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const clicked = await page
+        .evaluate(() => {
+          const candidates = Array.from(
+            document.querySelectorAll('a[href*="/edit/"], img, [role="gridcell"]'),
+          );
+          for (const el of candidates) {
+            const h = el as HTMLElement;
+            const r = h.getBoundingClientRect();
+            if (r.width < 60 || r.height < 60) continue;
+            if (h.closest('nav, aside, header, flow-editor-header')) continue;
+            const link = h.closest('a[href*="/edit/"]') as HTMLElement | null;
+            if (link) {
+              link.click();
+              return true;
+            }
+            if (h.tagName === 'IMG') {
+              h.click();
+              return true;
+            }
+          }
+          return false;
+        })
+        .catch(() => false);
+      if (clicked) {
+        await new Promise((r) => setTimeout(r, 1500));
+        if (/\/edit\//i.test(page.url())) return true;
+      }
+      await new Promise((r) => setTimeout(r, 600));
+    }
+    return /\/edit\//i.test(page.url());
+  }
+
+  /**
+   * 2-tier navigation: uses direct `flowUrl` first (100% accurate), falling back
+   * to clicking the matching folder in the left `Thư viện` sidebar if empty.
+   */
+  private async navigateToFolderInFlow(params: {
+    cdpUrl: string;
+    targetTabId?: string;
+    folder: MultiStationFolderRunItem;
+    targetModel: string;
+    targetAspectRatio: string;
+  }): Promise<void> {
+    let browser: Browser | null = null;
+    try {
+      const conn = await this.connectToFlowPage(
+        params.cdpUrl,
+        params.targetTabId,
+      );
+      browser = conn.browser;
+      const page = conn.page;
+      await page.bringToFront().catch(() => undefined);
+
+      const directUrl = (params.folder.flowUrl || '').trim();
+      if (directUrl) {
+        const cleanCurrent = page.url().split('#')[0].replace(/\/+$/, '');
+        const cleanTarget = directUrl.split('#')[0].replace(/\/+$/, '');
+        if (cleanCurrent !== cleanTarget) {
+          await page.goto(directUrl, {
+            waitUntil: 'domcontentloaded',
+            timeout: 30000,
+          });
+          await new Promise((r) => setTimeout(r, 1800));
+        }
+        await this.enterFirstImageInCollection(page);
+      } else {
+        // Priority 2: Thoát khỏi /edit/ nếu đang kẹt ở thư mục cũ, sau đó dò cột trái Thư viện
+        if (/\/edit\//i.test(page.url())) {
+          const backBtn = page
+            .locator('button, a')
+            .filter({ hasText: /^(Xong|Done|arrow_back)$/i })
+            .first();
+          if (await backBtn.isVisible({ timeout: 1500 }).catch(() => false)) {
+            await backBtn.click({ force: true }).catch(() => undefined);
+            await new Promise((r) => setTimeout(r, 1200));
+          }
+        }
+
+        // Mở rộng 02_Rooms nếu cần
+        if (params.folder.relativePath.includes('/')) {
+          await page
+            .evaluate(() => {
+              const items = Array.from(
+                document.querySelectorAll('button, [role="treeitem"], li, span'),
+              );
+              for (const el of items) {
+                const txt = (el.textContent || '').trim();
+                if (/^02_Rooms$/i.test(txt)) {
+                  const collapsed = el.closest('[aria-expanded="false"]') as HTMLElement | null;
+                  if (collapsed) collapsed.click();
+                  else if (el.getAttribute('aria-expanded') === 'false') {
+                    (el as HTMLElement).click();
+                  }
+                }
+              }
+            })
+            .catch(() => undefined);
+          await new Promise((r) => setTimeout(r, 400));
+        }
+
+        const leafName = (
+          params.folder.displayName.split('/').pop() || params.folder.displayName
+        ).trim();
+        const clickedSidebar = await page
+          .evaluate((target) => {
+            const cleanT = target.toLowerCase();
+            const candidates = Array.from(
+              document.querySelectorAll('nav a, aside a, [role="treeitem"], [role="navigation"] button, [role="navigation"] a'),
+            );
+            for (const c of candidates) {
+              const rect = (c as HTMLElement).getBoundingClientRect();
+              if (rect.width <= 0 || rect.height <= 0) continue;
+              const lbl = (c.textContent || '')
+                .trim()
+                .replace(/\.\.\.+$/, '')
+                .toLowerCase();
+              if (!lbl) continue;
+              if (lbl === cleanT || cleanT.startsWith(lbl) || lbl.includes(cleanT)) {
+                (c as HTMLElement).click();
+                return true;
+              }
+            }
+            return false;
+          }, leafName)
+          .catch(() => false);
+
+        if (!clickedSidebar) {
+          throw new Error(
+            `Không tìm thấy thư mục "${leafName}" trong cột Thư viện trên Chrome. Hãy dán Link Google Flow trực tiếp vào ô Link của thư mục này.`,
+          );
+        }
+        await new Promise((r) => setTimeout(r, 1500));
+        await this.enterFirstImageInCollection(page);
+      }
+
+      if (!/\/edit\//i.test(page.url())) {
+        throw new Error(
+          `Không vào được giao diện chỉnh sửa (/edit/) cho "${params.folder.displayName}".`,
+        );
+      }
+
+      await this.ensureFlowModelAndAspectRatio(
+        page,
+        params.targetModel,
+        params.targetAspectRatio,
+      );
+    } finally {
+      if (browser) await browser.close().catch(() => undefined);
+    }
+  }
+
+  private resolveTargetModelName(
+    folder: MultiStationFolderRunItem,
+    config: MultiStationConfig,
+  ): string {
+    if (folder.modelOverride === 'banana_pro') return 'Nano Banana Pro';
+    if (folder.modelOverride === 'banana_2_1') return 'Nano Banana 2.1';
+    if (config.routingMode === 'quality_pro') return 'Nano Banana Pro';
+    if (config.routingMode === 'eco_2_1') return 'Nano Banana 2.1';
+    return PRO_CORE_CATEGORIES.has(folder.category)
+      ? 'Nano Banana Pro'
+      : 'Nano Banana 2.1';
+  }
+
+  private resolveFlowAspectLabel(ratio: StudioAspectRatio): FlowTask1Config['aspectRatio'] {
+    if (
+      ratio === '16:9' ||
+      ratio === '4:3' ||
+      ratio === '1:1' ||
+      ratio === '3:4' ||
+      ratio === '9:16'
+    ) {
+      return ratio;
+    }
+    return 'Gốc';
+  }
+
+  private async waitForSingleTaskDone(
+    which: 'task1' | 'task2',
+  ): Promise<{ status: string; processed: number; savedCount: number; error?: string }> {
+    while (true) {
+      if (this.stopRequested) {
+        if (which === 'task1') this.googleFlowService.stopTask1();
+        else this.googleFlowService.stopTask2();
+        return { status: 'stopped', processed: 0, savedCount: 0 };
+      }
+
+      const global = this.googleFlowService.getState();
+      const t = which === 'task1' ? global.task1 : global.task2;
+      if (t.status === 'completed' || t.status === 'error' || t.status === 'stopped' || t.status === 'idle') {
+        return {
+          status: t.status,
+          processed: t.processed || 0,
+          savedCount: (t.savedCount ?? 0) + (t.saved4KCount ?? 0),
+          error: t.error,
+        };
+      }
+      await new Promise((r) => setTimeout(r, 900));
+    }
+  }
+
+  private async backupRawFolder(srcDir: string, backupDir: string): Promise<void> {
+    if (!fs.existsSync(srcDir)) return;
+    await fs.promises.mkdir(backupDir, { recursive: true });
+    const entries = await fs.promises.readdir(srcDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      if (!SUPPORTED_IMAGE_EXTS.has(path.extname(entry.name).toLowerCase())) continue;
+      const dst = path.join(backupDir, entry.name);
+      if (!fs.existsSync(dst)) {
+        await fs.promises.copyFile(path.join(srcDir, entry.name), dst);
+      }
+    }
+  }
+
+  private async mergeStagingToTargetJpg(
+    stagingDir: string,
+    targetDir: string,
+    jpegQuality: number,
+  ): Promise<number> {
+    if (!fs.existsSync(stagingDir)) return 0;
+    await fs.promises.mkdir(targetDir, { recursive: true });
+    const entries = await fs.promises.readdir(stagingDir, { withFileTypes: true });
+    let count = 0;
+
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const ext = path.extname(entry.name).toLowerCase();
+      if (!SUPPORTED_IMAGE_EXTS.has(ext)) continue;
+
+      const src = path.join(stagingDir, entry.name);
+      const base = path.basename(entry.name, ext);
+      const outPath = path.join(targetDir, `${base}.jpg`);
+      if (ext === '.jpg' || ext === '.jpeg') {
+        await fs.promises.copyFile(src, outPath);
+      } else {
+        const buf = await sharp(src)
+          .rotate()
+          .toColorspace('srgb')
+          .flatten({ background: '#ffffff' })
+          .removeAlpha()
+          .jpeg({ quality: jpegQuality, mozjpeg: true })
+          .toBuffer();
+        await fs.promises.writeFile(outPath, buf);
+      }
+      count += 1;
+    }
+
+    await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+    return count;
+  }
+
+  async startMultiRun(req: StartMultiStationRequest): Promise<MultiStationState> {
+    if (this.state.status === 'running') {
+      throw new BadRequestException(
+        'Trạm Đa Thư Mục ULTRA đang chạy. Vui lòng chờ hoàn tất hoặc bấm Dừng an toàn.',
+      );
+    }
+
+    const flowGlobal = this.googleFlowService.getState();
+    if (
+      flowGlobal.task1.status === 'running' ||
+      flowGlobal.task2.status === 'running'
+    ) {
+      throw new BadRequestException(
+        'Tab Google Flow đơn lẻ đang bận. Vui lòng dừng hẳn trước khi chạy Trạm Đa Thư Mục.',
+      );
+    }
+
+    const resolvedRoot = this.resolveDirectoryPath(req.rootDirPath);
+    const config = this.mergeConfig(req.config);
+    const saveMode: StudioSaveMode =
+      req.saveMode === 'parallel_2k_flow'
+        ? 'parallel_2k_flow'
+        : 'in_place_backup';
+    const outputRootDir =
+      saveMode === 'parallel_2k_flow'
+        ? `${resolvedRoot}_2K_Flow`
+        : resolvedRoot;
+
+    const enabledFolders = (req.folders || []).filter((f) => f.enabled);
+    if (enabledFolders.length === 0) {
+      throw new BadRequestException(
+        'Hãy tích chọn ít nhất 1 thư mục để Trạm Đa Thư Mục xử lý.',
+      );
+    }
+
+    // Lưu link và cấu hình thư mục xuống .flow-ultra-links.json ngay khi bắt đầu
+    const linksToPersist: Record<string, SavedFolderLinkEntry> = {};
+    for (const f of req.folders || []) {
+      linksToPersist[f.relativePath] = {
+        flowUrl: (f.flowUrl || '').trim(),
+        modelOverride: f.modelOverride,
+        aspectRatioOverride: f.aspectRatioOverride,
+        lightingPresetOverride: f.lightingPresetOverride,
+        customPrompt: f.customPrompt,
+      };
+    }
+    await this.saveLinks(resolvedRoot, linksToPersist);
+
+    this.stopRequested = false;
+
+    const folderProgress: MultiStationFolderProgress[] = enabledFolders.map(
+      (f) => {
+        const effRatio =
+          f.aspectRatioOverride && f.aspectRatioOverride !== 'inherit'
+            ? f.aspectRatioOverride
+            : config.aspectRatio;
+        return {
+          relativePath: f.relativePath,
+          displayName: f.displayName,
+          navMode: f.flowUrl?.trim() ? 'direct_url' : 'library_sidebar',
+          flowUrl: f.flowUrl?.trim(),
+          targetModel: this.resolveTargetModelName(f, config),
+          targetAspectRatio: this.resolveFlowAspectLabel(effRatio),
+          status: 'pending',
+          imageCount: 0,
+          processedTask1: 0,
+          downloadedTask2: 0,
+          message: 'Đang chờ lượt',
+        };
+      },
+    );
+
+    this.state = {
+      jobId: `ultra_multi_${Date.now()}`,
+      status: 'running',
+      runMode: req.runMode || 'full_auto',
+      saveMode,
+      rootDirPath: resolvedRoot,
+      outputRootDir,
+      config,
+      totalFolders: enabledFolders.length,
+      completedFolders: 0,
+      failedFolders: 0,
+      skippedFolders: 0,
+      totalTask1Processed: 0,
+      totalTask2Downloaded: 0,
+      currentFolder: '',
+      step: `Đang khởi chạy Trạm Đa Thư Mục ULTRA (${enabledFolders.length} thư mục • ${req.runMode})...`,
+      folders: folderProgress,
+      logs: [],
+      startedAt: Date.now(),
+    };
+    this.addLog(
+      'info',
+      `Khởi chạy ${enabledFolders.length} thư mục | Chế độ: ${req.runMode} | Tỷ lệ: ${config.aspectRatio} | Lưu: ${saveMode}`,
+    );
+    this.emitState();
+
+    void this.runQueue(enabledFolders, req);
+    return this.getState();
+  }
+
+  private async runQueue(
+    folders: MultiStationFolderRunItem[],
+    req: StartMultiStationRequest,
+  ): Promise<void> {
+    const manifestPath = path.join(this.state.outputRootDir, MANIFEST_FILENAME);
+    const manifest = this.readJsonFile<Record<string, UltraFolderManifestEntry>>(
+      manifestPath,
+      {},
+    );
+    const config = this.state.config;
+
+    try {
+      for (let i = 0; i < folders.length; i++) {
+        if (this.stopRequested) break;
+
+        const folder = folders[i];
+        const prog = this.state.folders[i];
+        const effRatio: StudioAspectRatio =
+          folder.aspectRatioOverride && folder.aspectRatioOverride !== 'inherit'
+            ? folder.aspectRatioOverride
+            : config.aspectRatio;
+        const isFromGlobalLight =
+          !folder.lightingPresetOverride ||
+          folder.lightingPresetOverride === 'inherit';
+        const effLight: StudioLightingPreset = isFromGlobalLight
+          ? config.globalLightingPreset
+          : (folder.lightingPresetOverride as StudioLightingPreset);
+
+        const targetModel = this.resolveTargetModelName(folder, config);
+        const targetFlowRatio = this.resolveFlowAspectLabel(effRatio);
+        const mRec = manifest[folder.relativePath] || {};
+
+        const needTask1 =
+          this.state.runMode === 'full_auto' ||
+          this.state.runMode === 'task1_only';
+        const needTask2 =
+          this.state.runMode === 'full_auto' ||
+          this.state.runMode === 'task2_only';
+
+        const skipTask1 =
+          !needTask1 ||
+          (req.resumeSkipCompleted &&
+            Boolean(mRec.task1Done) &&
+            mRec.aspectRatio === effRatio);
+        const skipTask2 =
+          !needTask2 ||
+          (req.resumeSkipCompleted &&
+            Boolean(mRec.task2Done) &&
+            mRec.outputResolution === config.outputResolution);
+
+        if (skipTask1 && skipTask2) {
+          prog.status = 'skipped';
+          prog.message = '⏭️ Đã hoàn tất trước đó (Resume)';
+          this.state.skippedFolders += 1;
+          this.addLog('info', `Bỏ qua ${folder.displayName} (đã xong theo manifest).`);
+          this.emitState();
+          continue;
+        }
+
+        this.state.currentFolder = folder.displayName;
+        prog.status = 'navigating';
+        prog.message = folder.flowUrl?.trim()
+          ? '🔗 Đang mở link Google Flow trực tiếp...'
+          : '🧭 Đang dò cột Thư viện trên Chrome...';
+        this.state.step = `(${i + 1}/${folders.length}) ${prog.message} [${folder.displayName}]`;
+        this.emitState();
+
+        try {
+          await this.navigateToFolderInFlow({
+            cdpUrl: req.cdpUrl,
+            targetTabId: req.targetTabId,
+            folder,
+            targetModel,
+            targetAspectRatio: targetFlowRatio,
+          });
+
+          if (this.stopRequested) break;
+
+          // Chạy Task 1 nếu cần
+          if (!skipTask1) {
+            let prompt =
+              (folder.customPrompt || '').trim() ||
+              ROOM_PROMPT_PRESETS[folder.category].defaultPrompt;
+            if (config.syncAspectRatioToPrompt) {
+              prompt = syncPromptAspectRatio(prompt, effRatio);
+            }
+            prompt = applyLightingPresetToPrompt(
+              prompt,
+              effLight,
+              folder.category,
+              config.keepBathroomWarm3200k,
+              isFromGlobalLight,
+            );
+
+            prog.status = 'task1';
+            prog.message = `✍️ Đang gửi Prompt (${targetModel} • ${targetFlowRatio})...`;
+            this.state.step = `(${i + 1}/${folders.length}) Task 1: ${folder.displayName}`;
+            this.emitState();
+
+            await this.googleFlowService.startTask1({
+              cdpUrl: req.cdpUrl,
+              targetTabId: req.targetTabId,
+              prompt,
+              model: targetModel,
+              aspectRatio: targetFlowRatio,
+              delayMs: config.delayMs,
+              skipAiAndExisting: true,
+              startFromFirstInFilmstrip: true,
+              smartBoundaryStop: true,
+            });
+
+            const t1Res = await this.waitForSingleTaskDone('task1');
+            prog.processedTask1 = t1Res.processed;
+            this.state.totalTask1Processed += t1Res.processed;
+
+            if (t1Res.status === 'stopped' || this.stopRequested) break;
+            if (t1Res.status === 'error') {
+              throw new Error(t1Res.error || 'Task 1 gặp lỗi.');
+            }
+
+            manifest[folder.relativePath] = {
+              ...manifest[folder.relativePath],
+              task1Done: true,
+              task1At: Date.now(),
+              aspectRatio: effRatio,
+            };
+            await fs.promises.mkdir(path.dirname(manifestPath), { recursive: true });
+            await fs.promises.writeFile(
+              manifestPath,
+              JSON.stringify(manifest, null, 2),
+              'utf-8',
+            );
+            this.addLog(
+              'success',
+              `Task 1 xong "${folder.displayName}": đã gửi ${t1Res.processed} ảnh (${targetModel}).`,
+            );
+          }
+
+          if (this.stopRequested) break;
+
+          // Chờ ảnh gen xong nếu chạy trọn gói
+          if (!skipTask1 && !skipTask2 && config.waitAfterTask1Sec > 0) {
+            prog.status = 'waiting';
+            prog.message = `⏳ Đợi ${config.waitAfterTask1Sec}s để ảnh sinh xong trước khi tải ${config.outputResolution}...`;
+            this.state.step = `(${i + 1}/${folders.length}) ${prog.message}`;
+            this.emitState();
+            for (let s = 0; s < config.waitAfterTask1Sec; s++) {
+              if (this.stopRequested) break;
+              await new Promise((r) => setTimeout(r, 1000));
+            }
+          }
+
+          if (this.stopRequested) break;
+
+          // Chạy Task 2 nếu cần
+          if (!skipTask2) {
+            prog.status = 'task2';
+            prog.message = `📥 Đang tải ảnh ${config.outputResolution} về "${folder.displayName}"...`;
+            this.state.step = `(${i + 1}/${folders.length}) Task 2: ${folder.displayName}`;
+            this.emitState();
+
+            const targetDir = path.resolve(
+              this.state.outputRootDir,
+              folder.relativePath,
+            );
+            const rawSourceDir = path.resolve(
+              this.state.rootDirPath,
+              folder.relativePath,
+            );
+
+            let saveDirectory = targetDir;
+            let stagingDir = '';
+            if (this.state.saveMode === 'in_place_backup') {
+              const backupDir = path.resolve(
+                this.state.rootDirPath,
+                '_raw_backup',
+                folder.relativePath,
+              );
+              await this.backupRawFolder(rawSourceDir, backupDir);
+              stagingDir = path.resolve(
+                this.state.rootDirPath,
+                '.flow_tmp_dl',
+                folder.relativePath.replace(/[\\/]/g, '_'),
+              );
+              await fs.promises.mkdir(stagingDir, { recursive: true });
+              saveDirectory = stagingDir;
+            } else {
+              await fs.promises.mkdir(targetDir, { recursive: true });
+            }
+
+            await this.googleFlowService.startTask2({
+              cdpUrl: req.cdpUrl,
+              targetTabId: req.targetTabId,
+              resolution: config.outputResolution,
+              onlyAiGenerated: true,
+              saveDirectory,
+              delayMs: config.delayMs,
+              fallbackPolicy: config.fallbackPolicy,
+              startFromFirstInFilmstrip: true,
+              downloadMode: config.task2DownloadMode,
+              smartBoundaryStop: true,
+            });
+
+            const t2Res = await this.waitForSingleTaskDone('task2');
+            if (this.state.saveMode === 'in_place_backup' && stagingDir) {
+              const moved = await this.mergeStagingToTargetJpg(
+                stagingDir,
+                targetDir,
+                config.jpegQuality,
+              );
+              prog.downloadedTask2 = Math.max(t2Res.savedCount, moved);
+            } else {
+              prog.downloadedTask2 = t2Res.savedCount;
+            }
+
+            this.state.totalTask2Downloaded += prog.downloadedTask2;
+            if (t2Res.status === 'stopped' || this.stopRequested) break;
+            if (t2Res.status === 'error') {
+              throw new Error(t2Res.error || 'Task 2 gặp lỗi.');
+            }
+
+            manifest[folder.relativePath] = {
+              ...manifest[folder.relativePath],
+              task2Done: true,
+              task2At: Date.now(),
+              task2Files: prog.downloadedTask2,
+              outputResolution: config.outputResolution,
+            };
+            await fs.promises.mkdir(path.dirname(manifestPath), { recursive: true });
+            await fs.promises.writeFile(
+              manifestPath,
+              JSON.stringify(manifest, null, 2),
+              'utf-8',
+            );
+            this.addLog(
+              'success',
+              `Task 2 xong "${folder.displayName}": đã lưu ${prog.downloadedTask2} ảnh (${config.outputResolution}).`,
+            );
+          }
+
+          prog.status = 'done';
+          prog.message = `✅ Hoàn tất (${prog.processedTask1} prompt • ${prog.downloadedTask2} ảnh ${config.outputResolution})`;
+          this.state.completedFolders += 1;
+          this.emitState();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          prog.status = 'error';
+          prog.message = `❌ ${msg}`;
+          this.state.failedFolders += 1;
+          this.addLog('error', `Lỗi tại "${folder.displayName}": ${msg}`);
+          this.emitState();
+        }
+      }
+
+      this.state.completedAt = Date.now();
+      const durationSec =
+        (this.state.completedAt - this.state.startedAt) / 1000;
+
+      if (this.stopRequested) {
+        this.state.status = 'stopped';
+        this.state.step = `⏹ Đã dừng an toàn (${this.state.completedFolders}/${this.state.totalFolders} thư mục xong).`;
+      } else {
+        this.state.status = 'completed';
+        this.state.step = `🎉 Hoàn tất Trạm Đa Thư Mục ULTRA: ${this.state.completedFolders} xong, ${this.state.skippedFolders} bỏ qua, ${this.state.failedFolders} lỗi.`;
+      }
+      this.addLog('info', this.state.step);
+
+      this.activityLog?.record({
+        step: 'step3',
+        toolName: 'Google Flow ULTRA Đa Thư Mục',
+        targetName: path.basename(this.state.rootDirPath),
+        inputSummary: `${this.state.runMode} • ${config.aspectRatio} • ${config.outputResolution}`,
+        outputDir: this.state.outputRootDir,
+        statsText: `${this.state.completedFolders}/${this.state.totalFolders} thư mục • Task1: ${this.state.totalTask1Processed} • Task2: ${this.state.totalTask2Downloaded}`,
+        durationSec,
+        status: this.stopRequested ? 'stopped' : 'success',
+      });
+      this.emitState();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.state.status = 'error';
+      this.state.error = msg;
+      this.state.completedAt = Date.now();
+      this.state.step = `Lỗi: ${msg}`;
+      this.addLog('error', msg);
+      this.emitState();
+    }
+  }
+
+  stopMultiRun(): MultiStationState {
+    if (this.state.status === 'running') {
+      this.stopRequested = true;
+      this.googleFlowService.stopTask1();
+      this.googleFlowService.stopTask2();
+      this.state.step = '⏳ Đang dừng an toàn...';
+      this.addLog('warn', 'Đã nhận lệnh Dừng an toàn Trạm Đa Thư Mục.');
+      this.emitState();
+    }
+    return this.getState();
+  }
+}

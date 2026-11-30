@@ -1,5 +1,6 @@
 import { io, Socket } from 'socket.io-client';
 import {
+  ActiveFlowUrlResponse,
   ActivityLogEntry,
   ApplyRenameDiskResult,
   AutoRenameConfig,
@@ -18,16 +19,29 @@ import {
   GeminiConfigStatus,
   GeminiTestResult,
   JobState,
+  MultiStationScanResponse,
+  MultiStationState,
+  NanoBananaJobState,
+  NanoBananaQuotaCheckResponse,
   NaverMapCdpStatus,
   NaverMapJobState,
   ReplyResolutionFallbackPayload,
+  SavedFolderLinkEntry,
   ScanDuplicatesResponse,
+  ScanStudioFoldersResponse,
+  SceneCategoryKey,
   SceneClassifyApplyRequest,
   SceneClassifyApplyResponse,
   SceneClassifyScanResponse,
+  StartMultiStationRequest,
+  StartNanoBananaBatchRequest,
   StartNaverMapPayload,
   StartStayBatchPayload,
   StayBatchJobState,
+  StudioAspectRatio,
+  StudioGenerationConfig,
+  StudioOutputResolution,
+  StudioSaveMode,
   Task2DownloadMode,
   TranslateFoldersResponse,
   WorkspaceImageFile,
@@ -454,6 +468,228 @@ export async function retry1KRecordsToHigherRes(params: {
     throw new Error(
       err.message ||
         'Không bắt đầu được quá trình tải lại lên 2K/4K cho các file 1K.',
+    );
+  }
+  return res.json();
+}
+
+// ==================== NANO BANANA 2K API STUDIO ====================
+
+export async function getNanoBananaState(): Promise<NanoBananaJobState> {
+  const res = await fetch('/api/google-flow/api-studio/state');
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không lấy được trạng thái API Studio.'),
+    );
+  }
+  return res.json();
+}
+
+export async function getNanoBananaPresets(): Promise<{
+  defaultConfig: StudioGenerationConfig;
+  roomPresets: Record<
+    SceneCategoryKey,
+    {
+      category: SceneCategoryKey;
+      labelVi: string;
+      defaultSlot: 'banana_pro' | 'banana_2_1';
+      defaultPrompt: string;
+    }
+  >;
+}> {
+  const res = await fetch('/api/google-flow/api-studio/presets');
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không tải được bộ Prompt mặc định.'),
+    );
+  }
+  return res.json();
+}
+
+export async function checkNanoBananaQuota(
+  geminiApiKey?: string,
+): Promise<NanoBananaQuotaCheckResponse> {
+  let res: Response;
+  try {
+    res = await fetch('/api/google-flow/api-studio/check-quota', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ geminiApiKey }),
+    });
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new Error(`Không kết nối được tới máy chủ Backend: ${reason}`);
+  }
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không kiểm tra được Quota tạo ảnh.'),
+    );
+  }
+  return res.json();
+}
+
+export async function scanNanoBananaFolders(params: {
+  rootDirPath: string;
+  aspectRatio?: StudioAspectRatio;
+  outputResolution?: StudioOutputResolution;
+  saveMode?: StudioSaveMode;
+}): Promise<ScanStudioFoldersResponse> {
+  const res = await fetch('/api/google-flow/api-studio/scan-folders', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không quét được cấu trúc thư mục ảnh.'),
+    );
+  }
+  return res.json();
+}
+
+export async function startNanoBananaBatch(
+  payload: StartNanoBananaBatchRequest,
+): Promise<NanoBananaJobState> {
+  const res = await fetch('/api/google-flow/api-studio/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không khởi chạy được Nano Banana API Studio.'),
+    );
+  }
+  return res.json();
+}
+
+export async function stopNanoBananaBatch(): Promise<NanoBananaJobState> {
+  const res = await fetch('/api/google-flow/api-studio/stop', {
+    method: 'POST',
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không dừng được tiến trình API Studio.'),
+    );
+  }
+  return res.json();
+}
+
+// ==================== MULTI-FOLDER FLOW ULTRA STATION ====================
+
+export async function getMultiStationState(): Promise<MultiStationState> {
+  const res = await fetch('/api/google-flow/multi-station/state');
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không lấy được trạng thái Trạm Đa Thư Mục.'),
+    );
+  }
+  return res.json();
+}
+
+export async function getActiveFlowUrl(
+  cdpUrl?: string,
+  targetTabId?: string,
+): Promise<ActiveFlowUrlResponse> {
+  const params = new URLSearchParams();
+  if (cdpUrl) params.set('cdpUrl', cdpUrl);
+  if (targetTabId) params.set('targetTabId', targetTabId);
+  const res = await fetch(
+    `/api/google-flow/multi-station/active-url?${params.toString()}`,
+  );
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(
+        res,
+        'Không đọc được URL tab Google Flow đang mở trên Chrome.',
+      ),
+    );
+  }
+  return res.json();
+}
+
+export async function openMultiStationUrl(params: {
+  cdpUrl?: string;
+  targetTabId?: string;
+  url: string;
+}): Promise<{ opened: boolean }> {
+  const res = await fetch('/api/google-flow/multi-station/open-url', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không mở được link trên Chrome Port 9222.'),
+    );
+  }
+  return res.json();
+}
+
+export async function scanMultiStationFolders(params: {
+  rootDirPath: string;
+  cdpUrl?: string;
+  targetTabId?: string;
+  aspectRatio?: StudioAspectRatio;
+  outputResolution?: StudioOutputResolution;
+  saveMode?: StudioSaveMode;
+}): Promise<MultiStationScanResponse> {
+  const res = await fetch('/api/google-flow/multi-station/scan', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không quét được thư mục dự án.'),
+    );
+  }
+  return res.json();
+}
+
+export async function saveMultiStationLinks(
+  rootDirPath: string,
+  links: Record<string, SavedFolderLinkEntry>,
+): Promise<{ saved: boolean }> {
+  const res = await fetch('/api/google-flow/multi-station/save-links', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ rootDirPath, links }),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không lưu được danh sách Link thư mục.'),
+    );
+  }
+  return res.json();
+}
+
+export async function startMultiStationRun(
+  payload: StartMultiStationRequest,
+): Promise<MultiStationState> {
+  const res = await fetch('/api/google-flow/multi-station/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(
+        res,
+        'Không khởi chạy được Trạm Tự Động Hóa Đa Thư Mục.',
+      ),
+    );
+  }
+  return res.json();
+}
+
+export async function stopMultiStationRun(): Promise<MultiStationState> {
+  const res = await fetch('/api/google-flow/multi-station/stop', {
+    method: 'POST',
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không dừng được Trạm Đa Thư Mục.'),
     );
   }
   return res.json();

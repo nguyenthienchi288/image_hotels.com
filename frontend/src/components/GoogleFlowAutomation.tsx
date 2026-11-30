@@ -43,6 +43,7 @@ import {
 import {
   AskResolutionFallbackPayload,
   CdpStatusResponse,
+  DownloadedHotelSummary,
   FallbackResolutionChoice,
   FallbackResolutionPolicy,
   FlowFallbackRecord,
@@ -59,9 +60,13 @@ import {
   requestDesktopNotificationPermission,
   sendDesktopNotification,
 } from '../utils/notifications';
+import { MultiFolderUltraStation } from './MultiFolderUltraStation';
 
 interface GoogleFlowAutomationProps {
   onNotify: (type: ToastMessage['type'], text: string) => void;
+  defaultFolderPath?: string;
+  downloadedHotels?: DownloadedHotelSummary[];
+  onDiskUpdated?: () => void;
 }
 
 const DEFAULT_TASK_STATE: FlowTaskState = {
@@ -87,12 +92,24 @@ const DEFAULT_CDP: CdpStatusResponse = {
   message: 'Chưa phát hiện cổng kết nối Chrome (9222)',
 };
 
+const MULTI_STATION_STORAGE_KEY = 'google_flow_ultra_multi_station_enabled';
+
 export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
   onNotify,
+  defaultFolderPath,
+  downloadedHotels = [],
+  onDiskUpdated,
 }) => {
   const logBoxRef = useRef<HTMLDivElement | null>(null);
   const socketRef = useRef<Socket | null>(null);
 
+  const [multiStationEnabled, setMultiStationEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(MULTI_STATION_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [activeTaskTab, setActiveTaskTab] = useState<'task1' | 'task2'>('task1');
   const [showCdpAdvanced, setShowCdpAdvanced] = useState(false);
   const [showTask1Advanced, setShowTask1Advanced] = useState(false);
@@ -719,7 +736,73 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
         )}
       </section>
 
-      {/* Bộ chuyển đổi giữa Công việc 1 & Công việc 2 */}
+      {/* Công tắc gạt tổng (Master Toggle) tách biệt 100% Trạm Đa Thư Mục vs Luồng Đơn Lẻ cũ */}
+      <section className="rounded-xl border border-indigo-200/90 bg-gradient-to-r from-indigo-50/70 via-white to-amber-50/60 px-4 py-3 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={multiStationEnabled}
+              onClick={() => {
+                setMultiStationEnabled((prev) => {
+                  const next = !prev;
+                  try {
+                    localStorage.setItem(MULTI_STATION_STORAGE_KEY, String(next));
+                  } catch {
+                    // ignore
+                  }
+                  return next;
+                });
+              }}
+              className={`relative mt-0.5 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                multiStationEnabled ? 'bg-indigo-600' : 'bg-slate-300'
+              }`}
+            >
+              <span
+                className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                  multiStationEnabled ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+            <div>
+              <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-900">
+                <span>
+                  🚀 Trạm Tự Động Hóa Đa Thư Mục ULTRA (Theo Link &amp; Không gian Phòng)
+                </span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                    multiStationEnabled
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-slate-200 text-slate-700'
+                  }`}
+                >
+                  {multiStationEnabled ? 'ĐANG BẬT' : 'ĐANG TẮT'}
+                </span>
+              </div>
+              <p className="mt-0.5 text-[11px] text-slate-600">
+                {multiStationEnabled
+                  ? 'Đang bật chế độ Đa Thư Mục: dán Link Google Flow riêng từng phòng, tự động chọn Nano Banana Pro/2.1, khung 16:9 & tải 2K thẳng về đúng thư mục con.'
+                  : 'Đang giữ nguyên 100% giao diện & quy trình chạy 1 thư mục đơn lẻ ổn định ban đầu.'}
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {multiStationEnabled ? (
+        <MultiFolderUltraStation
+          cdpUrl={cdpUrl}
+          targetTabId={selectedTabId || undefined}
+          cdpConnected={cdp.connected}
+          defaultFolderPath={defaultFolderPath}
+          downloadedHotels={downloadedHotels}
+          onNotify={onNotify}
+          onDiskUpdated={onDiskUpdated}
+        />
+      ) : (
+        <>
+          {/* Bộ chuyển đổi giữa Công việc 1 & Công việc 2 */}
       <div className="rounded-xl border border-slate-200 bg-white p-1.5 shadow-sm">
         <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
           <button
@@ -1831,6 +1914,8 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
             </label>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );
