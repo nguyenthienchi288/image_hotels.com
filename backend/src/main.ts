@@ -5,17 +5,27 @@ import * as path from 'path';
 import { AppModule } from './app.module';
 
 function loadEnvFiles(): void {
-  const candidates = [
-    path.resolve(process.cwd(), '.env'),
-    path.resolve(__dirname, '..', '.env'),
-  ];
+  const candidates = Array.from(
+    new Set([
+      path.resolve(process.cwd(), '.env'),
+      path.resolve(process.cwd(), 'backend', '.env'),
+      path.resolve(__dirname, '..', '.env'),
+      path.resolve(__dirname, '..', '..', '.env'),
+    ]),
+  );
+  const loadedFrom: string[] = [];
+
   for (const envPath of candidates) {
     if (!fs.existsSync(envPath)) continue;
     try {
-      const raw = fs.readFileSync(envPath, 'utf-8');
+      const raw = fs.readFileSync(envPath, 'utf-8').replace(/^\uFEFF/, '');
+      let count = 0;
       for (const line of raw.split(/\r?\n/)) {
-        const trimmed = line.trim();
+        let trimmed = line.trim();
         if (!trimmed || trimmed.startsWith('#')) continue;
+        if (trimmed.startsWith('export ')) {
+          trimmed = trimmed.slice('export '.length).trim();
+        }
         const eqIdx = trimmed.indexOf('=');
         if (eqIdx <= 0) continue;
         const key = trimmed.slice(0, eqIdx).trim();
@@ -24,15 +34,32 @@ function loadEnvFiles(): void {
           (val.startsWith('"') && val.endsWith('"')) ||
           (val.startsWith("'") && val.endsWith("'"))
         ) {
-          val = val.slice(1, -1);
+          val = val.slice(1, -1).trim();
         }
-        if (key && !process.env[key]) {
+        if (key && !(process.env[key] || '').trim()) {
           process.env[key] = val;
+          count += 1;
         }
+      }
+      if (count > 0) {
+        loadedFrom.push(`${envPath} (${count} keys)`);
       }
     } catch {
       // Bỏ qua nếu không đọc được file .env
     }
+  }
+
+  if (loadedFrom.length > 0) {
+    const rawKey = (process.env.GEMINI_API_KEY || '').trim();
+    const masked =
+      rawKey.length > 12
+        ? `${rawKey.slice(0, 8)}...${rawKey.slice(-5)}`
+        : rawKey
+          ? '***'
+          : 'none';
+    console.log(
+      `[ENV] Loaded: ${loadedFrom.join(', ')} | GEMINI_API_KEY=${masked}`,
+    );
   }
 }
 

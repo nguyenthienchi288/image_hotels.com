@@ -233,6 +233,9 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
   const [geminiConfig, setGeminiConfig] = useState<GeminiConfigStatus | null>(
     null,
   );
+  const [geminiConfigError, setGeminiConfigError] = useState<string | null>(
+    null,
+  );
   const [testingKey, setTestingKey] = useState(false);
   const [keyTestResult, setKeyTestResult] = useState<GeminiTestResult | null>(
     null,
@@ -293,8 +296,17 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
 
   useEffect(() => {
     getGeminiConfig()
-      .then(setGeminiConfig)
-      .catch(() => undefined);
+      .then((cfg) => {
+        setGeminiConfig(cfg);
+        setGeminiConfigError(null);
+      })
+      .catch((err) => {
+        setGeminiConfigError(
+          err instanceof Error
+            ? err.message
+            : 'Không kết nối được tới máy chủ Backend.',
+        );
+      });
 
     const socket = createSceneClassifierSocket();
     socket.on('classify:progress', (evt: SceneClassifyProgressEvent) => {
@@ -321,6 +333,11 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
     setTestingKey(true);
     setKeyTestResult(null);
     try {
+      const cfg = await getGeminiConfig().catch(() => null);
+      if (cfg) {
+        setGeminiConfig(cfg);
+        setGeminiConfigError(null);
+      }
       const res = await testGeminiKey(geminiApiKey.trim() || undefined);
       setKeyTestResult(res);
       if (res.ok) {
@@ -846,8 +863,8 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                 </div>
                 <p className="mt-0.5 text-[11px] text-slate-600">
                   {geminiTurbo
-                    ? 'Gửi lô đa ảnh nén nhẹ lên Gemini Flash (xử lý hàng trăm ảnh trong vài chục giây + tự lọc ảnh rác/quảng cáo).'
-                    : 'Chạy AI Local Offline trên máy (kèm tùy chọn hỏi Gemini riêng các ảnh khó).'}
+                    ? 'Gửi lô 16 ảnh nén 320px qua Gemini Multi-Model Router — xoay vòng đa model chống nghẽn 429/503 & tự lọc ảnh rác.'
+                    : 'Chạy AI Local Offline trên máy (kèm tùy chọn hỏi Gemini Router riêng các ảnh khó).'}
                 </p>
               </div>
             </div>
@@ -857,6 +874,14 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                 <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800">
                   <KeyRound className="h-3.5 w-3.5 text-emerald-600" />
                   ✅ Đã nạp sẵn khóa Gemini từ máy chủ ({geminiConfig.maskedKey})
+                </span>
+              ) : geminiConfigError ? (
+                <span
+                  title={geminiConfigError}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-medium text-rose-700"
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  ⚠️ {geminiConfigError}
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-medium text-amber-800">
@@ -895,6 +920,15 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                   <strong>{keyTestResult.provider}</strong> • Model:{' '}
                   <strong>{keyTestResult.model}</strong> • Độ trễ:{' '}
                   <strong>{keyTestResult.latencyMs}ms</strong>
+                  {keyTestResult.poolSummary && (
+                    <>
+                      {' '}
+                      • Router Pool:{' '}
+                      <strong className="text-indigo-700">
+                        {keyTestResult.poolSummary}
+                      </strong>
+                    </>
+                  )}
                 </span>
               ) : (
                 <span>❌ Lỗi kiểm tra Key: {keyTestResult.error}</span>
@@ -1012,6 +1046,12 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                 <span className="rounded bg-white px-2 py-0.5 text-indigo-700 border border-indigo-200">
                   {progress.modelName}
                 </span>
+                {typeof progress.congestionCount === 'number' &&
+                  progress.congestionCount > 0 && (
+                    <span className="rounded bg-amber-100 px-2 py-0.5 text-amber-800 border border-amber-200">
+                      Chuyển tải nghẽn: {progress.congestionCount}
+                    </span>
+                  )}
                 {progress.total > 0 && (
                   <span className="text-indigo-800">
                     {progress.processed}/{progress.total} ảnh ({progress.percent}%)

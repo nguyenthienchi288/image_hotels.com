@@ -80,6 +80,8 @@ export interface SceneClassifyProgressEvent {
   percent: number;
   imagesPerSecond: number;
   currentFileName?: string;
+  activeModels?: string[];
+  congestionCount?: number;
 }
 
 export interface SceneClassifyScanResponse {
@@ -112,6 +114,9 @@ export interface GeminiTestResult {
   maskedKey: string;
   latencyMs: number;
   error?: string;
+  activeModels?: string[];
+  activeShortLabels?: string[];
+  poolSummary?: string;
 }
 
 export type ActivityStepKey = 'step1' | 'step2' | 'step3' | 'naver-map';

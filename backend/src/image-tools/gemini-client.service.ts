@@ -1,15 +1,19 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import axios from 'axios';
 import * as crypto from 'crypto';
+import {
+  GeminiModelRouter,
+  GeminiProviderType,
+  KeyPoolState,
+  MODEL_POOL_SPECS,
+  ModelRuntimeState,
+} from './gemini-model-router.service';
 import {
   GeminiConfigStatus,
   GeminiTestResult,
 } from './scene-classifier.types';
 
-export type GeminiProviderType =
-  | 'vertex-express'
-  | 'vertex-project'
-  | 'generativelanguage';
+export type { GeminiProviderType } from './gemini-model-router.service';
 
 interface CandidateEndpoint {
   provider: GeminiProviderType;
@@ -17,20 +21,32 @@ interface CandidateEndpoint {
   url: string;
 }
 
-interface CachedRoute {
-  provider: GeminiProviderType;
-  model: string;
-  url: string;
+export interface GenerateGeminiJsonOptions {
+  apiKey?: string;
+  projectNumber?: string;
+  timeoutMs?: number;
+  temperature?: number;
+  maxOutputTokens?: number;
+  disableThinking?: boolean;
+  maxAttempts?: number;
+  signal?: AbortSignal;
+  onCongestion?: (info: {
+    model: string;
+    status?: number;
+    reason: string;
+  }) => void;
 }
 
-const FLASH_MODEL_CHAIN = [
-  'gemini-3.5-flash-lite',
-  'gemini-3.8-flash',
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.0-flash',
-];
+export interface GenerateGeminiJsonResult {
+  json: unknown;
+  rawText: string;
+  provider: GeminiProviderType;
+  model: string;
+  shortLabel: string;
+  tier: 1 | 2;
+}
 
+/** Extracts and parses JSON (object or array) from raw Gemini model text. */
 export function extractJsonFromGeminiText(raw: string): unknown {
   const cleaned = (raw || '')
     .trim()
@@ -58,8 +74,15 @@ export function extractJsonFromGeminiText(raw: string): unknown {
 @Injectable()
 export class GeminiClientService {
   private readonly logger = new Logger(GeminiClientService.name);
-  private routeCache = new Map<string, CachedRoute>();
-  private pendingRouteDiscovery = new Map<string, Promise<CachedRoute>>();
+  private readonly modelRouter: GeminiModelRouter;
+
+  constructor(@Optional() router?: GeminiModelRouter) {
+    this.modelRouter = router ?? new GeminiModelRouter();
+  }
+
+  getRouter(): GeminiModelRouter {
+    return this.modelRouter;
+  }
 
   getDefaultApiKey(): string {
     return (process.env.GEMINI_API_KEY || '').trim();
@@ -100,7 +123,7 @@ export class GeminiClientService {
     };
   }
 
-  private getKeyCacheHash(apiKey: string, projectNumber: string): string {
+  getKeyCacheHash(apiKey: string, projectNumber: string): string {
     return crypto
       .createHash('sha256')
       .update(`${apiKey}::${projectNumber}`)
@@ -108,45 +131,84 @@ export class GeminiClientService {
       .slice(0, 16);
   }
 
+  private buildModelUrl(
+    provider: GeminiProviderType,
+    model: string,
+    apiKey: string,
+    projectNumber: string,
+  ): string | null {
+    const encodedKey = encodeURIComponent(apiKey);
+    if (provider === 'vertex-express') {
+      return `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${encodedKey}`;
+    }
+    if (provider === 'vertex-project') {
+      if (!projectNumber) return null;
+      return `https://aiplatform.googleapis.com/v1beta1/projects/${encodeURIComponent(projectNumber)}/locations/global/publishers/google/models/${model}:generateContent?key=${encodedKey}`;
+    }
+    return `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodedKey}`;
+  }
+
+  private buildProviderOrder(
+    apiKey: string,
+    pool?: KeyPoolState,
+  ): GeminiProviderType[] {
+    const base: GeminiProviderType[] = apiKey.startsWith('AQ.')
+      ? ['vertex-express', 'vertex-project', 'generativelanguage']
+      : ['generativelanguage', 'vertex-express'];
+
+    const filtered = pool
+      ? base.filter((p) => !pool.disabledProviders.has(p))
+      : base;
+    const ordered = filtered.length > 0 ? filtered : base;
+
+    if (
+      pool?.preferredProvider &&
+      !pool.disabledProviders.has(pool.preferredProvider)
+    ) {
+      return [
+        pool.preferredProvider,
+        ...ordered.filter((p) => p !== pool.preferredProvider),
+      ];
+    }
+    return ordered;
+  }
+
   buildCandidateEndpoints(
     apiKey: string,
     projectNumber: string,
   ): CandidateEndpoint[] {
-    const encodedKey = encodeURIComponent(apiKey);
-    const isAq = apiKey.startsWith('AQ.');
     const endpoints: CandidateEndpoint[] = [];
-
-    const makeProviderUrl = (
-      provider: GeminiProviderType,
-      model: string,
-    ): string | null => {
-      if (provider === 'vertex-express') {
-        return `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${encodedKey}`;
-      }
-      if (provider === 'vertex-project') {
-        if (!projectNumber) return null;
-        return `https://aiplatform.googleapis.com/v1beta1/projects/${encodeURIComponent(projectNumber)}/locations/global/publishers/google/models/${model}:generateContent?key=${encodedKey}`;
-      }
-      return `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodedKey}`;
-    };
-
-    const providerOrder: GeminiProviderType[] = isAq
-      ? ['vertex-express', 'vertex-project', 'generativelanguage']
-      : ['generativelanguage', 'vertex-express'];
-
-    for (const provider of providerOrder) {
-      for (const model of FLASH_MODEL_CHAIN) {
-        const url = makeProviderUrl(provider, model);
+    const providers = this.buildProviderOrder(apiKey);
+    for (const provider of providers) {
+      for (const spec of MODEL_POOL_SPECS) {
+        const url = this.buildModelUrl(provider, spec.id, apiKey, projectNumber);
         if (url) {
-          endpoints.push({ provider, model, url });
+          endpoints.push({ provider, model: spec.id, url });
         }
       }
     }
-
     return endpoints;
   }
 
-  private buildPayload(parts: unknown[], temperature = 0.1) {
+  private buildPayload(
+    parts: unknown[],
+    state: ModelRuntimeState,
+    opts?: GenerateGeminiJsonOptions,
+  ) {
+    const generationConfig: Record<string, unknown> = {
+      temperature: opts?.temperature ?? 0,
+      maxOutputTokens: opts?.maxOutputTokens ?? 600,
+      responseMimeType: 'application/json',
+    };
+
+    if (
+      state.spec.supportsThinkingBudget &&
+      !state.disableThinkingConfig &&
+      opts?.disableThinking !== false
+    ) {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
+
     return {
       contents: [
         {
@@ -154,10 +216,7 @@ export class GeminiClientService {
           parts,
         },
       ],
-      generationConfig: {
-        temperature,
-        responseMimeType: 'application/json',
-      },
+      generationConfig,
     };
   }
 
@@ -178,117 +237,84 @@ export class GeminiClientService {
       .trim();
   }
 
-  private extractErrorMessage(err: unknown): {
+  private extractErrorInfo(err: unknown): {
     status?: number;
     message: string;
+    retryAfterSec?: number;
+    isTimeout: boolean;
   } {
     const axErr = err as {
+      code?: string;
+      name?: string;
       response?: {
         status?: number;
+        headers?: Record<string, unknown>;
         data?: { error?: { message?: string }; message?: string };
       };
       message?: string;
     };
     const status = axErr?.response?.status;
+    const rawRetry = axErr?.response?.headers?.['retry-after'];
+    const parsedRetry =
+      rawRetry !== undefined ? Number(String(rawRetry).trim()) : NaN;
+    const retryAfterSec = Number.isFinite(parsedRetry)
+      ? parsedRetry
+      : undefined;
+
     const apiMsg =
       axErr?.response?.data?.error?.message ||
       axErr?.response?.data?.message ||
       axErr?.message ||
       String(err);
-    return { status, message: apiMsg };
+    const isTimeout =
+      axErr?.code === 'ECONNABORTED' ||
+      axErr?.code === 'ERR_CANCELED' ||
+      axErr?.code === 'ETIMEDOUT' ||
+      axErr?.name === 'AbortError' ||
+      /timeout|aborted|canceled/i.test(apiMsg);
+
+    return { status, message: apiMsg, retryAfterSec, isTimeout };
   }
 
-  private async postWithRetry(
+  private async postOnce(
     url: string,
     payload: unknown,
     timeoutMs: number,
-    maxRateLimitRetries = 3,
+    outerSignal?: AbortSignal,
   ): Promise<unknown> {
-    let attempt = 0;
-    while (true) {
-      try {
-        const res = await axios.post(url, payload, {
-          timeout: timeoutMs,
-          headers: { 'Content-Type': 'application/json' },
-        });
-        return res.data;
-      } catch (err) {
-        const { status } = this.extractErrorMessage(err);
-        if ((status === 429 || status === 503) && attempt < maxRateLimitRetries) {
-          const backoffMs =
-            1200 * Math.pow(2, attempt) + Math.floor(Math.random() * 450);
-          attempt += 1;
-          await new Promise((r) => setTimeout(r, backoffMs));
-          continue;
-        }
-        throw err;
+    const controller = new AbortController();
+    const onOuterAbort = () => controller.abort();
+    if (outerSignal) {
+      if (outerSignal.aborted) {
+        controller.abort();
+      } else {
+        outerSignal.addEventListener('abort', onOuterAbort, { once: true });
+      }
+    }
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await axios.post(url, payload, {
+        timeout: timeoutMs,
+        signal: controller.signal,
+        headers: { 'Content-Type': 'application/json' },
+      });
+      return res.data;
+    } finally {
+      clearTimeout(timer);
+      if (outerSignal) {
+        outerSignal.removeEventListener('abort', onOuterAbort);
       }
     }
   }
 
-  private async discoverWorkingRoute(
-    apiKey: string,
-    projectNumber: string,
-    parts: unknown[],
-    timeoutMs: number,
-  ): Promise<{ route: CachedRoute; data: unknown }> {
-    const candidates = this.buildCandidateEndpoints(apiKey, projectNumber);
-    const payload = this.buildPayload(parts, 0.1);
-    const disabledProviders = new Set<GeminiProviderType>();
-    let lastErrMsg = 'Không kết nối được tới Gemini API.';
-
-    for (const candidate of candidates) {
-      if (disabledProviders.has(candidate.provider)) {
-        continue;
-      }
-      try {
-        const data = await this.postWithRetry(
-          candidate.url,
-          payload,
-          timeoutMs,
-          1,
-        );
-        const text = this.extractTextFromResponse(data);
-        if (text) {
-          const route: CachedRoute = {
-            provider: candidate.provider,
-            model: candidate.model,
-            url: candidate.url,
-          };
-          this.logger.log(
-            `Gemini route ready: ${route.provider} (${route.model}) [${this.maskKey(apiKey)}]`,
-          );
-          return { route, data };
-        }
-      } catch (err) {
-        const { status, message } = this.extractErrorMessage(err);
-        lastErrMsg = `${candidate.provider}/${candidate.model}${status ? ` (${status})` : ''}: ${message}`;
-        if (
-          status === 403 &&
-          /not been used|disabled|service_blocked/i.test(message)
-        ) {
-          disabledProviders.add(candidate.provider);
-        }
-      }
-    }
-
-    throw new Error(lastErrMsg);
-  }
-
+  /**
+   * Executes a JSON Gemini request using `GeminiModelRouter` with sliding-window
+   * balancing across Tier 1/Tier 2 models and instant failover on 404/409/429/500/503/timeout.
+   */
   async generateJsonContent(
     parts: unknown[],
-    options?: {
-      apiKey?: string;
-      projectNumber?: string;
-      timeoutMs?: number;
-      forceRediscover?: boolean;
-    },
-  ): Promise<{
-    json: unknown;
-    rawText: string;
-    provider: GeminiProviderType;
-    model: string;
-  }> {
+    options?: GenerateGeminiJsonOptions,
+  ): Promise<GenerateGeminiJsonResult> {
     const apiKey = this.resolveEffectiveKey(options?.apiKey);
     if (!apiKey) {
       throw new BadRequestException(
@@ -297,86 +323,170 @@ export class GeminiClientService {
     }
     const projectNumber =
       (options?.projectNumber || '').trim() || this.getDefaultProjectNumber();
-    const timeoutMs = options?.timeoutMs ?? 45000;
+    const timeoutMs = options?.timeoutMs ?? 18_000;
+    const maxAttempts = options?.maxAttempts ?? 8;
     const cacheHash = this.getKeyCacheHash(apiKey, projectNumber);
+    const pool = this.modelRouter.getOrCreatePool(cacheHash);
 
-    if (!options?.forceRediscover) {
-      const cached = this.routeCache.get(cacheHash);
-      if (cached) {
-        try {
-          const data = await this.postWithRetry(
-            cached.url,
-            this.buildPayload(parts, 0.1),
-            timeoutMs,
-            3,
-          );
-          const rawText = this.extractTextFromResponse(data);
-          const json = extractJsonFromGeminiText(rawText);
-          return {
-            json,
-            rawText,
-            provider: cached.provider,
-            model: cached.model,
-          };
-        } catch (err) {
-          const { status } = this.extractErrorMessage(err);
-          // Nếu lỗi quyền/endpoint cũ không còn hợp lệ -> xóa cache để dò lại
-          if (status && status !== 429 && status !== 503) {
-            this.routeCache.delete(cacheHash);
-          } else {
-            throw err;
-          }
-        }
+    await this.modelRouter.syncModelsList(cacheHash, apiKey);
+
+    const triedModelIds = new Set<string>();
+    const errorNotes: string[] = [];
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (options?.signal?.aborted) {
+        throw new Error('Tiến trình gọi Gemini đã bị hủy.');
       }
-    }
 
-    // Gộp chung discovery nếu nhiều worker gọi song song lần đầu
-    let pending = this.pendingRouteDiscovery.get(cacheHash);
-    if (!pending) {
-      const discoveryPromise = this.discoverWorkingRoute(
-        apiKey,
-        projectNumber,
-        parts,
-        timeoutMs,
-      ).then(({ route, data }) => {
-        this.routeCache.set(cacheHash, route);
-        return { route, data };
+      const state = await this.modelRouter.acquireBestModel(cacheHash, {
+        excludeIds: triedModelIds,
+        signal: options?.signal,
       });
-
-      pending = discoveryPromise.then((r) => r.route);
-      pending.catch(() => undefined);
-      this.pendingRouteDiscovery.set(cacheHash, pending);
+      if (!state) {
+        break;
+      }
 
       try {
-        const { route, data } = await discoveryPromise;
-        const rawText = this.extractTextFromResponse(data);
-        const json = extractJsonFromGeminiText(rawText);
-        return {
-          json,
-          rawText,
-          provider: route.provider,
-          model: route.model,
-        };
+        const providers = this.buildProviderOrder(apiKey, pool);
+        let handledToNextModel = false;
+        let lastErrForModel = '';
+
+        for (const provider of providers) {
+          if (pool.disabledProviders.has(provider)) continue;
+
+          // Cho phép thử tối đa 2 lần trên cùng provider nếu cần đổi alias 404 hoặc bỏ thinkingConfig 400
+          for (let subTry = 0; subTry < 2; subTry++) {
+            const currentModelId = state.activeModelId;
+            const url = this.buildModelUrl(
+              provider,
+              currentModelId,
+              apiKey,
+              projectNumber,
+            );
+            if (!url) break;
+
+            try {
+              const payload = this.buildPayload(parts, state, options);
+              const data = await this.postOnce(
+                url,
+                payload,
+                timeoutMs,
+                options?.signal,
+              );
+              const rawText = this.extractTextFromResponse(data);
+              const json = extractJsonFromGeminiText(rawText);
+              this.modelRouter.reportSuccess(state);
+              pool.preferredProvider = provider;
+              return {
+                json,
+                rawText,
+                provider,
+                model: currentModelId,
+                shortLabel: state.spec.shortLabel,
+                tier: state.spec.tier,
+              };
+            } catch (err) {
+              const { status, message, retryAfterSec, isTimeout } =
+                this.extractErrorInfo(err);
+              const compactMsg = message.replace(/\s+/g, ' ').trim().slice(0, 160);
+              lastErrForModel = compactMsg;
+              const note = `${provider}/${currentModelId}${status ? ` (HTTP ${status})` : ''}: ${compactMsg}`;
+              if (!errorNotes.includes(note)) {
+                errorNotes.push(note);
+              }
+
+              // 403 API disabled trên provider (vd Vertex chưa bật API) -> bỏ qua provider, giữ nguyên model
+              if (
+                status === 403 &&
+                /not been used|disabled|service_blocked/i.test(message)
+              ) {
+                pool.disabledProviders.add(provider);
+                break;
+              }
+
+              // 400 do thinkingConfig / mediaResolution -> tắt cờ tương ứng và thử lại ngay
+              if (
+                status === 400 &&
+                this.modelRouter.reportBadRequestCompat(state, message)
+              ) {
+                continue;
+              }
+
+              // 404 model không tồn tại trên provider này: thử alias -preview nếu cùng provider ưa thích, hoặc sang provider kế
+              if (status === 404) {
+                const remainingProviders = providers.filter(
+                  (p) => p !== provider && !pool.disabledProviders.has(p),
+                );
+                if (remainingProviders.length === 0 || provider === pool.preferredProvider) {
+                  const res404 = this.modelRouter.reportNotFound(state, compactMsg);
+                  if (res404 === 'switched_alias') {
+                    continue;
+                  }
+                  triedModelIds.add(state.spec.id);
+                  handledToNextModel = true;
+                }
+                break;
+              }
+
+              // 409 Conflict / 500 / 503 / Timeout -> nghỉ 15s & failover tức thì sang model khác
+              if (
+                status === 409 ||
+                status === 500 ||
+                status === 503 ||
+                isTimeout
+              ) {
+                this.modelRouter.reportConflictOrServerErr(state, compactMsg);
+                options?.onCongestion?.({
+                  model: currentModelId,
+                  status,
+                  reason: compactMsg,
+                });
+                triedModelIds.add(state.spec.id);
+                handledToNextModel = true;
+                break;
+              }
+
+              // 429 Rate Limit -> đọc Retry-After (mặc định 35s) & failover tức thì
+              if (status === 429) {
+                this.modelRouter.reportRateLimit(
+                  state,
+                  retryAfterSec,
+                  compactMsg,
+                );
+                options?.onCongestion?.({
+                  model: currentModelId,
+                  status: 429,
+                  reason: compactMsg,
+                });
+                triedModelIds.add(state.spec.id);
+                handledToNextModel = true;
+                break;
+              }
+
+              // Lỗi khác (vd 401/403 key sai) -> thử provider tiếp theo, rồi chuyển model
+              break;
+            }
+          }
+
+          if (handledToNextModel) {
+            break;
+          }
+        }
+
+        if (!handledToNextModel && !state.unsupported && lastErrForModel) {
+          this.modelRouter.reportConflictOrServerErr(state, lastErrForModel);
+        }
+        triedModelIds.add(state.spec.id);
       } finally {
-        this.pendingRouteDiscovery.delete(cacheHash);
+        this.modelRouter.releaseInFlight(state);
       }
     }
 
-    const discoveredRoute = await pending;
-    const data = await this.postWithRetry(
-      discoveredRoute.url,
-      this.buildPayload(parts, 0.1),
-      timeoutMs,
-      3,
+    throw new Error(
+      errorNotes.length > 0
+        ? errorNotes.slice(0, 4).join(' | ')
+        : 'Không kết nối được tới bất kỳ model Gemini nào trong Router Pool.',
     );
-    const rawText = this.extractTextFromResponse(data);
-    const json = extractJsonFromGeminiText(rawText);
-    return {
-      json,
-      rawText,
-      provider: discoveredRoute.provider,
-      model: discoveredRoute.model,
-    };
   }
 
   async testKey(overrideKey?: string): Promise<GeminiTestResult> {
@@ -391,30 +501,40 @@ export class GeminiClientService {
       };
     }
 
+    const projectNumber = this.getDefaultProjectNumber();
+    const cacheHash = this.getKeyCacheHash(apiKey, projectNumber);
     const startedAt = Date.now();
     try {
       const res = await this.generateJsonContent(
         [{ text: 'Reply ONLY valid JSON: {"ok":true}' }],
         {
           apiKey,
-          timeoutMs: 15000,
-          forceRediscover: true,
+          timeoutMs: 18_000,
+          maxOutputTokens: 64,
         },
       );
+      const summary = this.modelRouter.getPoolSummary(cacheHash);
       return {
         ok: true,
         provider: res.provider,
         model: res.model,
         maskedKey,
         latencyMs: Date.now() - startedAt,
+        activeModels: summary.activeModels,
+        activeShortLabels: summary.activeShortLabels,
+        poolSummary: summary.poolSummary,
       };
     } catch (err) {
-      const { message } = this.extractErrorMessage(err);
+      const { message } = this.extractErrorInfo(err);
+      const summary = this.modelRouter.getPoolSummary(cacheHash);
       return {
         ok: false,
         maskedKey,
         latencyMs: Date.now() - startedAt,
         error: message,
+        activeModels: summary.activeModels,
+        activeShortLabels: summary.activeShortLabels,
+        poolSummary: summary.poolSummary,
       };
     }
   }

@@ -11,6 +11,7 @@ import { ActivityLogService } from '../activity-log/activity-log.service';
 import { GeminiClientService } from './gemini-client.service';
 import { SceneClassifierGateway } from './scene-classifier.gateway';
 import {
+  COMPACT_CATEGORY_KEYS,
   ClassifiedImageItem,
   SCENE_ANCHOR_PROMPTS,
   SCENE_CATEGORIES,
@@ -268,6 +269,63 @@ export function resolveSceneDecision(params: {
     runnerUpConfidence: Number(clamp01(runnerUpScore).toFixed(4)),
     needsReview,
   };
+}
+
+export function buildUltraCompactPrompt(imageCount: number): string {
+  return (
+    `Classify images 0..${Math.max(0, imageCount - 1)}. Map c: ` +
+    `0:exterior,1:bedroom(bed),2:living_room(sofa/TV,no bed),3:bathroom,4:kitchen(stove/sink/fridge),` +
+    `5:dining_area(in-room table),6:dining_food(restaurant/bar/food),7:recreation(pool/gym/spa),` +
+    `8:business(meeting/desk),9:family(kids),10:public_areas(lobby/hallway/laundry),` +
+    `11:surrounding_views(sea/city/street outside),12:other.\n` +
+    `Set j=1 if promo flyer/poster/Korean price table/map/QR/blurry/corrupt (with c=12), else j=0.\n` +
+    `Output ONLY JSON array: [{"i":0,"c":1,"k":95,"j":0}] (i=index,c=0..12,k=conf 0..100,j=0|1).`
+  );
+}
+
+export interface CompactDecodedRow {
+  cat: SceneCategoryKey;
+  conf: number;
+  isJunk: boolean;
+}
+
+export function decodeCompactGeminiRows(
+  rawJson: unknown,
+  maxItems: number,
+): Map<number, CompactDecodedRow> {
+  const result = new Map<number, CompactDecodedRow>();
+  if (!Array.isArray(rawJson)) return result;
+
+  for (const row of rawJson) {
+    const r = row as Record<string, unknown>;
+    const iVal = Number(r?.i ?? r?.index);
+    if (!Number.isInteger(iVal) || iVal < 0 || iVal >= maxItems) continue;
+
+    let cat: SceneCategoryKey | undefined;
+    if (r?.c !== undefined && r?.c !== null && Number.isInteger(Number(r.c))) {
+      cat = COMPACT_CATEGORY_KEYS[Number(r.c)];
+    }
+    if (!cat) {
+      const strCat = String(r?.cat ?? r?.category ?? '').trim() as SceneCategoryKey;
+      if (SCENE_CATEGORY_MAP[strCat]) {
+        cat = strCat;
+      }
+    }
+    if (!cat) continue;
+
+    const rawK = Number(r?.k ?? r?.conf ?? r?.confidence ?? 85);
+    const conf = clamp01(rawK > 1 ? rawK / 100 : rawK);
+    const isJunk =
+      r?.j === 1 || r?.j === true || r?.isJunk === true || r?.isJunk === 1;
+
+    result.set(iVal, {
+      cat: isJunk ? 'other' : cat,
+      conf,
+      isJunk,
+    });
+  }
+
+  return result;
 }
 
 @Injectable()
@@ -981,11 +1039,31 @@ export class SceneClassifierService {
   }
 
   /**
-   * ⚡ Lọc nhanh bằng Gemini Turbo:
-   * - Bỏ qua model ONNX CPU, nén 384px JPEG q72 trên RAM (~15-20KB/ảnh)
-   * - Đóng gói 10 ảnh / request, chạy song song 4 lô (concurrency = 4)
-   * - Tự đánh dấu ảnh rác/quảng cáo (isJunk) & fallback riêng từng lô lỗi sang Local AI
+   * ⚡ Lọc nhanh bằng Gemini Turbo (Token Diet + Multi-Model Router):
+   * - Bỏ qua model ONNX CPU, nén 320px JPEG q68 mozjpeg trên RAM (~10-14KB/ảnh)
+   * - Đóng gói 16 ảnh / request, xoay vòng đa model Tầng 1 -> Tầng 2, concurrency = 3
+   * - Tự đánh dấu ảnh rác/quảng cáo (j=1) & fallback riêng từng lô lỗi sang Local AI
    */
+  private async compressForGemini(filePath: string): Promise<{
+    width: number;
+    height: number;
+    jpegBuffer: Buffer;
+  }> {
+    const meta = await sharp(filePath).metadata();
+    const swapped = (meta.orientation ?? 1) >= 5;
+    const width = (swapped ? meta.height : meta.width) || 0;
+    const height = (swapped ? meta.width : meta.height) || 0;
+    const jpegBuffer = await sharp(filePath)
+      .rotate()
+      .toColorspace('srgb')
+      .flatten({ background: '#ffffff' })
+      .removeAlpha()
+      .resize(320, 320, { fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: 68, mozjpeg: true })
+      .toBuffer();
+    return { width, height, jpegBuffer };
+  }
+
   private async scanWithGeminiTurbo(params: {
     scanId: string;
     resolvedRoot: string;
@@ -1012,28 +1090,35 @@ export class SceneClassifierService {
     }
 
     const total = imagePaths.length;
-    const batchSize = 10;
-    const concurrency = 4;
+    const batchSize = 16;
+    const concurrency = 3;
     const batches: Array<{ startIdx: number; paths: string[] }> = [];
     for (let i = 0; i < total; i += batchSize) {
       batches.push({ startIdx: i, paths: imagePaths.slice(i, i + batchSize) });
     }
 
     const resultsByIdx = new Array<ClassifiedImageItem>(total);
-    const validKeysList = SCENE_CATEGORIES.map((c) => c.key).join(', ');
     let processedCount = 0;
-    let usedModelLabel = 'Gemini Flash Turbo';
+    let congestionSwitchCount = 0;
+    const usedShortLabels = new Set<string>();
     const loopStart = Date.now();
+
+    const buildRotatingLabel = (): string =>
+      usedShortLabels.size > 0
+        ? `Gemini Router (${Array.from(usedShortLabels).join(', ')})`
+        : 'Gemini Multi-Model Router';
 
     this.gateway.emitProgress({
       scanId,
       phase: 'scanning',
-      modelName: usedModelLabel,
+      modelName: buildRotatingLabel(),
+      activeModels: [],
+      congestionCount: 0,
       processed: 0,
       total,
       percent: 0,
       imagesPerSecond: 0,
-      message: `⚡ Đang khởi chạy Gemini Turbo (${total} ảnh • ${batches.length} lô song song)...`,
+      message: `⚡ Đang khởi chạy Gemini Turbo (${total} ảnh • ${batches.length} lô × 16 ảnh • Xoay vòng đa model)...`,
     });
 
     const processBatch = async (batch: { startIdx: number; paths: string[] }) => {
@@ -1071,21 +1156,10 @@ export class SceneClassifierService {
         try {
           const stat = await fs.promises.stat(filePath);
           sizeBytes = stat.size;
-          const rotated = await sharp(filePath)
-            .rotate()
-            .toColorspace('srgb')
-            .flatten({ background: '#ffffff' })
-            .removeAlpha()
-            .png()
-            .toBuffer();
-          const meta = await sharp(rotated).metadata();
-          width = meta.width || 0;
-          height = meta.height || 0;
-
-          jpegBuffer = await sharp(rotated)
-            .resize(384, 384, { fit: 'inside', withoutEnlargement: true })
-            .jpeg({ quality: 72 })
-            .toBuffer();
+          const compressed = await this.compressForGemini(filePath);
+          width = compressed.width;
+          height = compressed.height;
+          jpegBuffer = compressed.jpegBuffer;
         } catch (err) {
           this.logger.warn(
             `Lỗi nén ảnh Gemini Turbo (${fileName}): ${
@@ -1113,41 +1187,14 @@ export class SceneClassifierService {
         .map((entry, idx) => ({ entry, localIdx: idx }))
         .filter((x) => x.entry.jpegBuffer !== null);
 
-      const parsedMap = new Map<
-        number,
-        {
-          cat: SceneCategoryKey;
-          conf: number;
-          alt?: SceneCategoryKey;
-          isJunk: boolean;
-        }
-      >();
+      let parsedMap = new Map<number, CompactDecodedRow>();
 
       if (validForGemini.length > 0) {
-        const promptText =
-          `You are a hotel OTA photo classifier. Classify each numbered image [IMAGE_0]..[IMAGE_${validForGemini.length - 1}] into EXACTLY ONE category key from: ${validKeysList}.\n` +
-          `Rules:\n` +
-          `- bedroom: sleeping room with prominent bed/mattress.\n` +
-          `- living_room: sofa/couch/TV seating without bed.\n` +
-          `- bathroom: toilet/sink/shower/bathtub.\n` +
-          `- kitchen: cooking stove/sink/microwave/fridge/cabinets.\n` +
-          `- dining_area: in-room/apartment dining table & chairs.\n` +
-          `- dining_food: hotel restaurant/breakfast buffet/bar/plated food.\n` +
-          `- exterior: hotel building outside/facade/entrance.\n` +
-          `- surrounding_views: ocean/beach/city skyline/street/scenery outside.\n` +
-          `- public_areas: lobby/reception/hallway/elevator/shared laundry.\n` +
-          `- recreation: pool/gym/fitness/spa/sauna.\n` +
-          `- business: meeting/conference/work room.\n` +
-          `- family: kids playroom/playground.\n` +
-          `- other: small amenity detail, or junk.\n` +
-          `Set "isJunk": true if the image is a promotional flyer/poster, Korean text price table, map screenshot, QR code, or severely blurry/corrupted (and set cat="other").\n` +
-          `Return ONLY a JSON array: [{"i":0,"cat":"bedroom","conf":0.94,"alt":"living_room","isJunk":false}]`;
-
-        const parts: unknown[] = [{ text: promptText }];
+        const parts: unknown[] = [
+          { text: buildUltraCompactPrompt(preparedEntries.length) },
+        ];
         for (const { entry, localIdx } of validForGemini) {
-          parts.push({
-            text: `[IMAGE_${localIdx}] (folder: "${entry.sourceFolder}", file: "${entry.fileName}")`,
-          });
+          parts.push({ text: `[${localIdx}]` });
           parts.push({
             inlineData: {
               mimeType: 'image/jpeg',
@@ -1159,31 +1206,16 @@ export class SceneClassifierService {
         try {
           const resp = await this.geminiClient.generateJsonContent(parts, {
             apiKey: geminiApiKey,
-            timeoutMs: 45000,
+            timeoutMs: 18_000,
+            temperature: 0,
+            maxOutputTokens: 600,
+            disableThinking: true,
+            onCongestion: () => {
+              congestionSwitchCount += 1;
+            },
           });
-          usedModelLabel = `Gemini Turbo (${resp.model})`;
-          if (Array.isArray(resp.json)) {
-            for (const row of resp.json) {
-              const r = row as Record<string, unknown>;
-              const iVal = Number(r?.i ?? r?.index);
-              const catRaw = String(
-                r?.cat ?? r?.category ?? '',
-              ).trim() as SceneCategoryKey;
-              const altRaw = String(
-                r?.alt ?? r?.runnerUp ?? '',
-              ).trim() as SceneCategoryKey;
-              const confVal = clamp01(Number(r?.conf ?? r?.confidence ?? 0.85));
-              const isJunk = Boolean(r?.isJunk);
-              if (Number.isInteger(iVal) && SCENE_CATEGORY_MAP[catRaw]) {
-                parsedMap.set(iVal, {
-                  cat: isJunk ? 'other' : catRaw,
-                  conf: confVal,
-                  alt: SCENE_CATEGORY_MAP[altRaw] ? altRaw : undefined,
-                  isJunk,
-                });
-              }
-            }
-          }
+          usedShortLabels.add(resp.shortLabel || resp.model);
+          parsedMap = decodeCompactGeminiRows(resp.json, preparedEntries.length);
         } catch (err) {
           this.logger.warn(
             `Lô Gemini Turbo (${batch.startIdx + 1}..${batch.startIdx + batch.paths.length}) lỗi -> fallback riêng lô này sang Local AI: ${
@@ -1200,12 +1232,8 @@ export class SceneClassifierService {
         const geminiHit = parsedMap.get(localIdx);
 
         if (geminiHit) {
-          const runnerUp =
-            geminiHit.alt && geminiHit.alt !== geminiHit.cat
-              ? geminiHit.alt
-              : geminiHit.cat === 'other'
-                ? 'public_areas'
-                : 'other';
+          const runnerUp: SceneCategoryKey =
+            geminiHit.cat === 'other' ? 'public_areas' : 'other';
 
           resultsByIdx[entry.globalIdx] = {
             id: `cls_img_${entry.globalIdx}_${Buffer.from(entry.rel).toString('base64url').slice(0, 16)}`,
@@ -1282,16 +1310,22 @@ export class SceneClassifierService {
         processedCount += 1;
         const elapsedSec = Math.max(0.1, (Date.now() - loopStart) / 1000);
         const speed = Number((processedCount / elapsedSec).toFixed(1));
+        const activeList = Array.from(usedShortLabels);
+        const rotatingText =
+          activeList.length > 0 ? activeList.join(', ') : 'Đang phân bổ';
+
         this.gateway.emitProgress({
           scanId,
           phase: 'scanning',
-          modelName: usedModelLabel,
+          modelName: buildRotatingLabel(),
+          activeModels: activeList,
+          congestionCount: congestionSwitchCount,
           processed: processedCount,
           total,
           percent: Math.round((processedCount / total) * 100),
           imagesPerSecond: speed,
           currentFileName: entry.fileName,
-          message: `⚡ Đang lọc Gemini Turbo: ${processedCount}/${total} ảnh • Tốc độ ~${speed} ảnh/giây`,
+          message: `⚡ Đang lọc Gemini Turbo: ${processedCount}/${total} ảnh • Xoay vòng: ${rotatingText} (${congestionSwitchCount} lỗi nghẽn)`,
         });
       }
     };
@@ -1310,11 +1344,18 @@ export class SceneClassifierService {
     );
     await Promise.all(workers);
 
+    const activeList = Array.from(usedShortLabels);
+    const rotatingSummary =
+      activeList.length > 0 ? activeList.join(', ') : 'Local AI Fallback';
+    const finalModelLabel = buildRotatingLabel();
+
     if (this.cancelRequested) {
       this.gateway.emitProgress({
         scanId,
         phase: 'cancelled',
-        modelName: usedModelLabel,
+        modelName: finalModelLabel,
+        activeModels: activeList,
+        congestionCount: congestionSwitchCount,
         processed: processedCount,
         total,
         percent: Math.round((processedCount / total) * 100),
@@ -1336,21 +1377,23 @@ export class SceneClassifierService {
     this.gateway.emitProgress({
       scanId,
       phase: 'completed',
-      modelName: usedModelLabel,
+      modelName: finalModelLabel,
+      activeModels: activeList,
+      congestionCount: congestionSwitchCount,
       processed: items.length,
       total: items.length,
       percent: 100,
       imagesPerSecond: finalSpeed,
-      message: `⚡ Hoàn tất Gemini Turbo: ${items.length} ảnh (~${finalSpeed} ảnh/giây • ${junkCount} ảnh rác/QC).`,
+      message: `⚡ Hoàn tất Gemini Turbo: ${items.length} ảnh (~${finalSpeed} ảnh/giây • ${junkCount} ảnh rác/QC • Model: ${rotatingSummary})`,
     });
 
     this.activityLog?.record({
       step: 'step2',
       toolName: 'Phân loại Gemini Turbo',
       targetName: rootFolderName,
-      inputSummary: `${items.length} ảnh • ${usedModelLabel}`,
+      inputSummary: `${items.length} ảnh • Xoay vòng: ${rotatingSummary}`,
       outputDir: resolvedRoot,
-      statsText: `${items.length} ảnh • Gemini Turbo • ${junkCount} ảnh rác • ${(durationMs / 1000).toFixed(1)}s`,
+      statsText: `${items.length} ảnh • ${junkCount} ảnh rác • ${congestionSwitchCount} lần chuyển tải • ${(durationMs / 1000).toFixed(1)}s`,
       durationSec: durationMs / 1000,
       status: 'success',
     });
@@ -1359,7 +1402,7 @@ export class SceneClassifierService {
       scanId,
       rootDirPath: resolvedRoot,
       rootFolderName,
-      modelUsed: usedModelLabel,
+      modelUsed: finalModelLabel,
       usedCenterCrop: useCenterCrop,
       usedGeminiFallback: true,
       usedGeminiTurbo: true,
@@ -1378,9 +1421,8 @@ export class SceneClassifierService {
     hardItems: ClassifiedImageItem[],
     apiKey: string,
   ): Promise<boolean> {
-    const validKeysList = SCENE_CATEGORIES.map((c) => c.key).join(', ');
     let refinedAny = false;
-    const batchSize = 6;
+    const batchSize = 12;
 
     for (let i = 0; i < hardItems.length; i += batchSize) {
       if (this.cancelRequested) break;
@@ -1389,7 +1431,7 @@ export class SceneClassifierService {
       this.gateway.emitProgress({
         scanId,
         phase: 'gemini_refining',
-        modelName: `${modelId} + Gemini Flash`,
+        modelName: `${modelId} + Gemini Router`,
         processed: Math.min(i + slice.length, hardItems.length),
         total: hardItems.length,
         percent: Math.round(
@@ -1397,68 +1439,47 @@ export class SceneClassifierService {
             100,
         ),
         imagesPerSecond: 0,
-        message: `Gemini Vision đang kiểm tra lại ${Math.min(i + slice.length, hardItems.length)}/${hardItems.length} ảnh khó...`,
+        message: `Gemini Router đang kiểm tra lại ${Math.min(i + slice.length, hardItems.length)}/${hardItems.length} ảnh khó...`,
       });
 
       try {
-        const parts: any[] = [
-          {
-            text:
-              `Classify each numbered hotel image into EXACTLY ONE of these category keys: ${validKeysList}. ` +
-              `Return ONLY a JSON array of objects: [{"index": 0, "category": "<key>", "confidence": 0.92}]. ` +
-              `Rules: bedroom must show a bed; living_room has sofa/TV without bed; kitchen has cooking stove/sink/fridge; dining_area is in-room dining table; dining_food is restaurant/buffet/food; surrounding_views is ocean/city/street scenery outside.`,
-          },
-        ];
+        const parts: unknown[] = [{ text: buildUltraCompactPrompt(slice.length) }];
 
         for (let j = 0; j < slice.length; j++) {
           const item = slice[j];
-          const thumbBuf = await sharp(item.filePath)
-            .rotate()
-            .resize(512, 512, { fit: 'inside', withoutEnlargement: true })
-            .jpeg({ quality: 75 })
-            .toBuffer();
-
-          parts.push({
-            text: `Image index ${j} (source folder: "${item.sourceFolder}"):`,
-          });
+          const { jpegBuffer } = await this.compressForGemini(item.filePath);
+          parts.push({ text: `[${j}]` });
           parts.push({
             inlineData: {
               mimeType: 'image/jpeg',
-              data: thumbBuf.toString('base64'),
+              data: jpegBuffer.toString('base64'),
             },
           });
         }
 
         const resp = await this.geminiClient.generateJsonContent(parts, {
           apiKey,
-          timeoutMs: 35000,
+          timeoutMs: 18_000,
+          temperature: 0,
+          maxOutputTokens: 600,
+          disableThinking: true,
         });
 
-        const parsed = resp.json;
-        if (Array.isArray(parsed)) {
-          for (const entry of parsed) {
-            const idx = Number(entry?.index);
-            const cat = String(entry?.category || '').trim() as SceneCategoryKey;
-            const conf = clamp01(Number(entry?.confidence ?? 0.85));
-            if (
-              Number.isInteger(idx) &&
-              idx >= 0 &&
-              idx < slice.length &&
-              SCENE_CATEGORY_MAP[cat]
-            ) {
-              const target = slice[idx];
-              if (target.category !== cat) {
-                target.runnerUpCategory = target.category;
-                target.runnerUpConfidence = target.confidence;
-              }
-              target.category = cat;
-              target.confidence = Number(conf.toFixed(4));
-              target.refinedByGemini = true;
-              target.engine = 'local_plus_gemini';
-              target.needsReview = cat === 'other' || conf < 0.6;
-              refinedAny = true;
-            }
+        const parsedMap = decodeCompactGeminiRows(resp.json, slice.length);
+        for (const [idx, hit] of parsedMap.entries()) {
+          const target = slice[idx];
+          if (!target) continue;
+          if (target.category !== hit.cat) {
+            target.runnerUpCategory = target.category;
+            target.runnerUpConfidence = target.confidence;
           }
+          target.category = hit.cat;
+          target.confidence = Number(hit.conf.toFixed(4));
+          target.refinedByGemini = true;
+          target.isJunk = hit.isJunk;
+          target.engine = 'local_plus_gemini';
+          target.needsReview = hit.isJunk || hit.cat === 'other' || hit.conf < 0.6;
+          refinedAny = true;
         }
       } catch (err) {
         this.logger.warn(

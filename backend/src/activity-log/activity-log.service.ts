@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
@@ -9,6 +9,7 @@ import {
 } from './activity-log.types';
 
 const MAX_ACTIVITY_ENTRIES = 200;
+export const ACTIVITY_LOG_FILE_PATH = 'ACTIVITY_LOG_FILE_PATH';
 
 @Injectable()
 export class ActivityLogService {
@@ -17,17 +18,18 @@ export class ActivityLogService {
   private entries: ActivityLogEntry[] = [];
   private readonly historyFilePath: string;
 
-  constructor(customFilePath?: string) {
+  constructor(
+    @Optional()
+    @Inject(ACTIVITY_LOG_FILE_PATH)
+    customFilePath?: string,
+  ) {
     if (customFilePath) {
       this.historyFilePath = path.resolve(customFilePath);
     } else {
-      const cwd = process.cwd();
-      const backendDir =
-        path.basename(cwd).toLowerCase() === 'backend'
-          ? cwd
-          : path.join(cwd, 'backend');
       this.historyFilePath = path.resolve(
-        backendDir,
+        __dirname,
+        '..',
+        '..',
         'data',
         'activity-history.json',
       );

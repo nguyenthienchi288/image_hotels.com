@@ -152,6 +152,10 @@ export const SCENE_CATEGORY_MAP: Record<SceneCategoryKey, SceneCategoryMeta> =
     {} as Record<SceneCategoryKey, SceneCategoryMeta>,
   );
 
+export const COMPACT_CATEGORY_KEYS: SceneCategoryKey[] = SCENE_CATEGORIES.map(
+  (c) => c.key,
+);
+
 export const SCENE_ANCHOR_PROMPTS: Record<SceneCategoryKey, string[]> = {
   exterior: [
     'exterior architecture of a hotel building facade',
@@ -273,6 +277,8 @@ export interface SceneClassifyProgressEvent {
   percent: number;
   imagesPerSecond: number;
   currentFileName?: string;
+  activeModels?: string[];
+  congestionCount?: number;
 }
 
 export interface SceneClassifyScanResponse {
@@ -305,6 +311,9 @@ export interface GeminiTestResult {
   maskedKey: string;
   latencyMs: number;
   error?: string;
+  activeModels?: string[];
+  activeShortLabels?: string[];
+  poolSummary?: string;
 }
 
 export interface SceneClassifyApplyItem {

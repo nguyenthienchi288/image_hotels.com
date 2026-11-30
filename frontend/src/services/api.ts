@@ -636,10 +636,45 @@ export async function scanSceneClassification(payload: {
   return res.json();
 }
 
+async function parseHttpErrorDetail(
+  res: Response,
+  fallbackMsg: string,
+): Promise<string> {
+  const rawText = await res.text().catch(() => '');
+  if (rawText) {
+    try {
+      const parsed = JSON.parse(rawText) as {
+        message?: string | string[];
+        error?: string;
+      };
+      const detail = Array.isArray(parsed?.message)
+        ? parsed.message.join(', ')
+        : parsed?.message || parsed?.error;
+      if (detail) {
+        return `HTTP ${res.status}: ${detail}`;
+      }
+    } catch {
+      const snippet = rawText.replace(/\s+/g, ' ').trim().slice(0, 180);
+      if (snippet) {
+        return `HTTP ${res.status}: ${snippet}`;
+      }
+    }
+  }
+  return `HTTP ${res.status}: ${fallbackMsg}`;
+}
+
 export async function getGeminiConfig(): Promise<GeminiConfigStatus> {
-  const res = await fetch('/api/image-tools/gemini-config');
+  let res: Response;
+  try {
+    res = await fetch('/api/image-tools/gemini-config');
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new Error(`Không kết nối được tới máy chủ Backend: ${reason}`);
+  }
   if (!res.ok) {
-    throw new Error('Không lấy được trạng thái khóa Gemini.');
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không lấy được trạng thái khóa Gemini.'),
+    );
   }
   return res.json();
 }
@@ -647,14 +682,21 @@ export async function getGeminiConfig(): Promise<GeminiConfigStatus> {
 export async function testGeminiKey(
   geminiApiKey?: string,
 ): Promise<GeminiTestResult> {
-  const res = await fetch('/api/image-tools/gemini-test', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ geminiApiKey }),
-  });
+  let res: Response;
+  try {
+    res = await fetch('/api/image-tools/gemini-test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ geminiApiKey }),
+    });
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new Error(`Không kết nối được tới máy chủ Backend: ${reason}`);
+  }
   if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.message || 'Không kiểm tra được Gemini Key.');
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không kiểm tra được Gemini Key.'),
+    );
   }
   return res.json();
 }
