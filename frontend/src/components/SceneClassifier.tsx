@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowRightLeft,
+  Ban,
   Brain,
   Check,
   CheckCircle2,
@@ -14,8 +15,10 @@ import {
   FolderClock,
   FolderOpen,
   FolderTree,
+  KeyRound,
   Loader2,
   Play,
+  PlugZap,
   Settings2,
   Sparkles,
   Square,
@@ -23,18 +26,23 @@ import {
   Undo2,
   Wand2,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   applySceneClassification,
   cancelSceneClassification,
   createSceneClassifierSocket,
+  getGeminiConfig,
   getScenePreviewUrl,
   openImageToolsLocalFolder,
   scanSceneClassification,
+  testGeminiKey,
 } from '../services/api';
 import {
   ClassifiedImageItem,
   DownloadedHotelSummary,
+  GeminiConfigStatus,
+  GeminiTestResult,
   SceneCategoryKey,
   SceneCategoryMeta,
   SceneClassifyApplyResponse,
@@ -192,7 +200,9 @@ type ClassifierUndoEntry =
       summary: string;
     };
 
-type FilterTab = 'ALL' | 'NEEDS_REVIEW' | SceneCategoryKey;
+type FilterTab = 'ALL' | 'NEEDS_REVIEW' | 'JUNK' | SceneCategoryKey;
+
+const GEMINI_TURBO_STORAGE_KEY = 'scene_classifier_gemini_turbo';
 
 interface SceneClassifierProps {
   defaultFolderPath?: string;
@@ -213,6 +223,20 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
   const hasManualPathRef = useRef(false);
 
   const [rootDirPath, setRootDirPath] = useState(defaultFolderPath || '');
+  const [geminiTurbo, setGeminiTurbo] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(GEMINI_TURBO_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [geminiConfig, setGeminiConfig] = useState<GeminiConfigStatus | null>(
+    null,
+  );
+  const [testingKey, setTestingKey] = useState(false);
+  const [keyTestResult, setKeyTestResult] = useState<GeminiTestResult | null>(
+    null,
+  );
   const [useCenterCrop, setUseCenterCrop] = useState(true);
   const [enableGemini, setEnableGemini] = useState(false);
   const [geminiApiKey, setGeminiApiKey] = useState('');
@@ -229,6 +253,7 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
   // Curating & Review State
   const [items, setItems] = useState<ClassifiedImageItem[]>([]);
   const [removedIds, setRemovedIds] = useState<string[]>([]);
+  const [junkExcludedIds, setJunkExcludedIds] = useState<string[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [activeFilter, setActiveFilter] = useState<FilterTab>('ALL');
   const [bulkTargetCategory, setBulkTargetCategory] =
@@ -267,6 +292,10 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
   }, [defaultFolderPath]);
 
   useEffect(() => {
+    getGeminiConfig()
+      .then(setGeminiConfig)
+      .catch(() => undefined);
+
     const socket = createSceneClassifierSocket();
     socket.on('classify:progress', (evt: SceneClassifyProgressEvent) => {
       if (evt) setProgress(evt);
@@ -275,6 +304,47 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
       socket.disconnect();
     };
   }, []);
+
+  const handleToggleGeminiTurbo = () => {
+    setGeminiTurbo((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(GEMINI_TURBO_STORAGE_KEY, String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const handleTestGeminiKey = async () => {
+    setTestingKey(true);
+    setKeyTestResult(null);
+    try {
+      const res = await testGeminiKey(geminiApiKey.trim() || undefined);
+      setKeyTestResult(res);
+      if (res.ok) {
+        onNotify(
+          'success',
+          `Kết nối Gemini OK (${res.provider} • ${res.model} • ${res.latencyMs}ms)`,
+        );
+      } else {
+        onNotify('error', res.error || 'Gemini Key không hợp lệ.');
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Không kiểm tra được Gemini Key.';
+      setKeyTestResult({
+        ok: false,
+        maskedKey: '',
+        latencyMs: 0,
+        error: msg,
+      });
+      onNotify('error', msg);
+    } finally {
+      setTestingKey(false);
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -304,11 +374,20 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
   }, []);
 
   const removedIdSet = useMemo(() => new Set(removedIds), [removedIds]);
+  const junkExcludedIdSet = useMemo(
+    () => new Set(junkExcludedIds),
+    [junkExcludedIds],
+  );
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
   const activeItems = useMemo(
     () => items.filter((it) => !removedIdSet.has(it.id)),
     [items, removedIdSet],
+  );
+
+  const exportableItems = useMemo(
+    () => activeItems.filter((it) => !junkExcludedIdSet.has(it.id)),
+    [activeItems, junkExcludedIdSet],
   );
 
   const categoryCounts = useMemo(() => {
@@ -330,13 +409,21 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
     [activeItems],
   );
 
+  const junkCount = useMemo(
+    () => activeItems.filter((it) => it.isJunk || junkExcludedIdSet.has(it.id)).length,
+    [activeItems, junkExcludedIdSet],
+  );
+
   const filteredItems = useMemo(() => {
     if (activeFilter === 'ALL') return activeItems;
     if (activeFilter === 'NEEDS_REVIEW') {
       return activeItems.filter((it) => it.needsReview);
     }
+    if (activeFilter === 'JUNK') {
+      return activeItems.filter((it) => it.isJunk || junkExcludedIdSet.has(it.id));
+    }
     return activeItems.filter((it) => it.category === activeFilter);
-  }, [activeItems, activeFilter]);
+  }, [activeItems, activeFilter, junkExcludedIdSet]);
 
   const handleStartScan = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -351,24 +438,33 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
     setApplyResult(null);
     setProgress({
       scanId: '',
-      phase: 'loading_model',
-      modelName: 'Xenova/siglip-base-patch16-224',
+      phase: geminiTurbo ? 'scanning' : 'loading_model',
+      modelName: geminiTurbo
+        ? 'Gemini Flash Turbo'
+        : 'Xenova/siglip-base-patch16-224',
       processed: 0,
       total: 0,
       percent: 0,
       imagesPerSecond: 0,
-      message: 'Đang chuẩn bị model AI local...',
+      message: geminiTurbo
+        ? '⚡ Đang chuẩn bị gửi lô đa ảnh lên Gemini Turbo...'
+        : 'Đang chuẩn bị model AI local...',
     });
 
     try {
       const res = await scanSceneClassification({
         rootDirPath: target,
         useCenterCrop,
-        geminiApiKey: enableGemini ? geminiApiKey.trim() || undefined : undefined,
+        geminiTurbo,
+        geminiApiKey:
+          geminiTurbo || enableGemini
+            ? geminiApiKey.trim() || undefined
+            : undefined,
       });
       setScanResult(res);
       setItems(res.items);
       setRemovedIds([]);
+      setJunkExcludedIds(res.items.filter((i) => i.isJunk).map((i) => i.id));
       setSelectedIds([]);
       setUndoStack([]);
       setUndoToast(null);
@@ -376,7 +472,9 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
       setLightboxIdx(null);
       onNotify(
         'success',
-        `Đã phân loại ${res.totalScanned} ảnh (${res.needsReviewCount} ảnh cần kiểm tra) bằng ${res.modelUsed}!`,
+        res.usedGeminiTurbo
+          ? `⚡ Gemini Turbo hoàn tất ${res.totalScanned} ảnh trong ${(res.durationMs / 1000).toFixed(1)}s (${res.junkCount} ảnh rác/QC tự loại)!`
+          : `Đã phân loại ${res.totalScanned} ảnh (${res.needsReviewCount} ảnh cần kiểm tra) bằng ${res.modelUsed}!`,
       );
     } catch (err) {
       const msg =
@@ -586,8 +684,8 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
   };
 
   const handleApplyExport = async () => {
-    if (!scanResult || activeItems.length === 0) {
-      onNotify('warning', 'Không có ảnh nào để xuất phân loại.');
+    if (!scanResult || exportableItems.length === 0) {
+      onNotify('warning', 'Không có ảnh hợp lệ nào để xuất phân loại.');
       return;
     }
 
@@ -598,7 +696,7 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
         structureMode,
         operationMode,
         keepRoomFolderPrefix,
-        items: activeItems.map((it) => ({
+        items: exportableItems.map((it) => ({
           id: it.id,
           filePath: it.filePath,
           sourceFolder: it.sourceFolder,
@@ -709,6 +807,101 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
             </div>
           </div>
 
+          {/* Công tắc bật/tắt ⚡ Lọc nhanh bằng Gemini Turbo + Trạng thái Khóa & Nút Test Key */}
+          <div className="flex flex-col gap-3 rounded-xl border border-amber-200/80 bg-gradient-to-r from-amber-50/70 via-white to-indigo-50/50 p-3.5 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex items-start gap-3">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={geminiTurbo}
+                disabled={scanning}
+                onClick={handleToggleGeminiTurbo}
+                className={`relative mt-0.5 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none disabled:opacity-50 ${
+                  geminiTurbo ? 'bg-amber-500' : 'bg-slate-300'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                    geminiTurbo ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+              <div>
+                <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-900">
+                  <Zap
+                    className={`h-4 w-4 ${
+                      geminiTurbo ? 'fill-amber-500 text-amber-500' : 'text-slate-400'
+                    }`}
+                  />
+                  <span>⚡ Lọc nhanh bằng Gemini Turbo</span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                      geminiTurbo
+                        ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                        : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {geminiTurbo ? 'ĐANG BẬT' : 'ĐANG TẮT'}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-600">
+                  {geminiTurbo
+                    ? 'Gửi lô đa ảnh nén nhẹ lên Gemini Flash (xử lý hàng trăm ảnh trong vài chục giây + tự lọc ảnh rác/quảng cáo).'
+                    : 'Chạy AI Local Offline trên máy (kèm tùy chọn hỏi Gemini riêng các ảnh khó).'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {geminiConfig?.hasDefaultKey ? (
+                <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800">
+                  <KeyRound className="h-3.5 w-3.5 text-emerald-600" />
+                  ✅ Đã nạp sẵn khóa Gemini từ máy chủ ({geminiConfig.maskedKey})
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-medium text-amber-800">
+                  <KeyRound className="h-3.5 w-3.5" />
+                  Chưa có khóa mặc định trong backend/.env
+                </span>
+              )}
+
+              <button
+                type="button"
+                disabled={testingKey || scanning}
+                onClick={handleTestGeminiKey}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 disabled:opacity-50"
+              >
+                {testingKey ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
+                ) : (
+                  <PlugZap className="h-3.5 w-3.5 text-indigo-600" />
+                )}
+                🔌 Kiểm tra Key
+              </button>
+            </div>
+          </div>
+
+          {keyTestResult && (
+            <div
+              className={`rounded-xl border px-3.5 py-2 text-xs ${
+                keyTestResult.ok
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  : 'border-rose-200 bg-rose-50 text-rose-700'
+              }`}
+            >
+              {keyTestResult.ok ? (
+                <span>
+                  ✅ Kết nối Gemini thành công! Giao thức:{' '}
+                  <strong>{keyTestResult.provider}</strong> • Model:{' '}
+                  <strong>{keyTestResult.model}</strong> • Độ trễ:{' '}
+                  <strong>{keyTestResult.latencyMs}ms</strong>
+                </span>
+              ) : (
+                <span>❌ Lỗi kiểm tra Key: {keyTestResult.error}</span>
+              )}
+            </div>
+          )}
+
           {/* Chọn nhanh thư mục đã tải trong backend/downloads */}
           {downloadedHotels.length > 0 && (
             <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -795,7 +988,7 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                       disabled={scanning}
                       value={geminiApiKey}
                       onChange={(e) => setGeminiApiKey(e.target.value)}
-                      placeholder="Nhập Gemini API Key (AIza...) — để trống sẽ chỉ chạy Local AI 100%..."
+                      placeholder="Khóa tùy chỉnh (AQ.... hoặc AIza...) — để trống sẽ dùng khóa mặc định từ máy chủ"
                       className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800 placeholder-slate-400 focus:border-indigo-500 focus:outline-none"
                     />
                   )}
@@ -986,6 +1179,21 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
               Cần kiểm tra ({needsReviewCount})
             </button>
 
+            {junkCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setActiveFilter('JUNK')}
+                className={`inline-flex items-center gap-1 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition ${
+                  activeFilter === 'JUNK'
+                    ? 'border-rose-600 bg-rose-600 text-white shadow-xs'
+                    : 'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                }`}
+              >
+                <Ban className="h-3.5 w-3.5" />
+                Ảnh rác / QC ({junkCount})
+              </button>
+            )}
+
             {SCENE_CATEGORIES.map((cat) => {
               const count = categoryCounts[cat.key] || 0;
               const isActive = activeFilter === cat.key;
@@ -1013,6 +1221,7 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
               {filteredItems.map((item, idx) => {
                 const isSelected = selectedIdSet.has(item.id);
+                const isExcludedJunk = junkExcludedIdSet.has(item.id);
                 const confPct = Math.round(item.confidence * 100);
                 const runnerPct = Math.round(item.runnerUpConfidence * 100);
                 const runnerMeta = SCENE_CAT_MAP[item.runnerUpCategory];
@@ -1021,11 +1230,13 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                   <div
                     key={item.id}
                     className={`group flex flex-col overflow-hidden rounded-xl border bg-white transition ${
-                      isSelected
-                        ? 'border-indigo-500 ring-2 ring-indigo-500/20'
-                        : item.needsReview
-                          ? 'border-amber-300 bg-amber-50/20'
-                          : 'border-slate-200 hover:border-slate-300'
+                      isExcludedJunk
+                        ? 'border-rose-300 bg-rose-50/30 opacity-75'
+                        : isSelected
+                          ? 'border-indigo-500 ring-2 ring-indigo-500/20'
+                          : item.needsReview
+                            ? 'border-amber-300 bg-amber-50/20'
+                            : 'border-slate-200 hover:border-slate-300'
                     }`}
                   >
                     {/* Thumbnail */}
@@ -1081,6 +1292,11 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                             Gemini
                           </span>
                         )}
+                        {isExcludedJunk && (
+                          <span className="inline-flex items-center gap-0.5 rounded-md bg-rose-600/95 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                            Rác/QC
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -1109,12 +1325,15 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                       <div className="space-y-1.5">
                         <select
                           value={item.category}
-                          onChange={(e) =>
-                            changeItemCategory(
-                              item.id,
-                              e.target.value as SceneCategoryKey,
-                            )
-                          }
+                          onChange={(e) => {
+                            const nextCat = e.target.value as SceneCategoryKey;
+                            changeItemCategory(item.id, nextCat);
+                            if (nextCat !== 'other' && isExcludedJunk) {
+                              setJunkExcludedIds((prev) =>
+                                prev.filter((id) => id !== item.id),
+                              );
+                            }
+                          }}
                           className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-[11px] font-semibold text-slate-800 focus:border-indigo-500 focus:bg-white focus:outline-none"
                         >
                           {SCENE_CATEGORIES.map((c) => (
@@ -1123,6 +1342,28 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                             </option>
                           ))}
                         </select>
+
+                        {(item.isJunk || isExcludedJunk) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setJunkExcludedIds((prev) =>
+                                prev.includes(item.id)
+                                  ? prev.filter((id) => id !== item.id)
+                                  : [...prev, item.id],
+                              )
+                            }
+                            className={`w-full rounded-lg border px-2 py-1 text-[10px] font-semibold transition ${
+                              isExcludedJunk
+                                ? 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                : 'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                            }`}
+                          >
+                            {isExcludedJunk
+                              ? '↩️ Giữ lại ảnh này khi xuất'
+                              : '🚫 Loại ảnh rác khi xuất'}
+                          </button>
+                        )}
 
                         {item.runnerUpCategory !== item.category &&
                           runnerMeta && (
@@ -1247,7 +1488,7 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
 
               <button
                 type="button"
-                disabled={applying || activeItems.length === 0}
+                disabled={applying || exportableItems.length === 0}
                 onClick={handleApplyExport}
                 className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:opacity-50"
               >
@@ -1258,7 +1499,11 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                 )}
                 {applying
                   ? 'Đang xuất thư mục...'
-                  : `✅ Áp dụng & Xuất thư mục đã phân loại (${activeItems.length} ảnh)`}
+                  : `✅ Áp dụng & Xuất thư mục đã phân loại (${exportableItems.length} ảnh${
+                      junkExcludedIds.length > 0
+                        ? `, bỏ ${junkExcludedIds.length} rác`
+                        : ''
+                    })`}
               </button>
             </div>
 

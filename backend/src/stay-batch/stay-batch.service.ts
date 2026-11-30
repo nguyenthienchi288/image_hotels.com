@@ -1,6 +1,12 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
+import { ActivityLogService } from '../activity-log/activity-log.service';
 import { FolderTranslatorService } from '../image-tools/folder-translator.service';
 import { ScraperService } from '../scraper/scraper.service';
 import { DownloadedImage, LogEntry } from '../scraper/scraper.types';
@@ -34,6 +40,7 @@ export class StayBatchService {
     private readonly yanoljaService: YanoljaService,
     private readonly folderTranslator: FolderTranslatorService,
     private readonly gateway: StayBatchGateway,
+    @Optional() private readonly activityLog?: ActivityLogService,
   ) {
     fs.mkdirSync(this.downloadsRoot, { recursive: true });
     this.gateway.registerStateProvider(() => this.currentBatch);
@@ -526,6 +533,16 @@ export class StayBatchService {
       batch.status = 'stopped';
       batch.step = `Đã dừng batch (${batch.completedLinks}/${batch.totalLinks} link hoàn tất • ${batch.downloadedImages} ảnh).`;
       this.gateway.emitStatus({ ...batch });
+      this.activityLog?.record({
+        step: 'step1',
+        toolName: 'Tải đa link hỗn hợp',
+        targetName: batch.rootFolder || `${batch.totalLinks} link`,
+        inputSummary: `${batch.totalLinks} link`,
+        outputDir: batch.outputPath,
+        statsText: `Đã dừng (${batch.completedLinks}/${batch.totalLinks} link • ${batch.downloadedImages} ảnh)`,
+        durationSec: (batch.completedAt - batch.startedAt) / 1000,
+        status: 'stopped',
+      });
     } else {
       batch.status =
         batch.completedLinks === 0 && batch.failedLinks > 0
@@ -544,6 +561,16 @@ export class StayBatchService {
         batch.step,
       );
       this.gateway.emitComplete({ ...batch });
+      this.activityLog?.record({
+        step: 'step1',
+        toolName: 'Tải đa link hỗn hợp',
+        targetName: batch.rootFolder || `${batch.totalLinks} link`,
+        inputSummary: `${batch.totalLinks} link`,
+        outputDir: batch.outputPath,
+        statsText: `${batch.completedLinks}/${batch.totalLinks} link • ${batch.downloadedImages} ảnh`,
+        durationSec: (batch.completedAt - batch.startedAt) / 1000,
+        status: batch.status === 'error' ? 'error' : 'success',
+      });
     }
   }
 }

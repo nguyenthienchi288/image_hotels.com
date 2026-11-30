@@ -13,7 +13,7 @@ import {
   Terminal,
   Trash2,
 } from 'lucide-react';
-import { convertFileViaBackend } from '../services/api';
+import { convertFileViaBackend, recordActivityLog } from '../services/api';
 import {
   RenamerHandoffBatch,
   ToastMessage,
@@ -331,6 +331,14 @@ export const ImageToJpgConverter: React.FC<ImageToJpgConverterProps> = ({
       document.body.removeChild(a);
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       onNotify('success', `Đã xuất file ${rootFolderName}_JPG.zip`);
+      recordActivityLog({
+        step: 'step2',
+        toolName: 'Chuyển sang .JPG',
+        targetName: rootFolderName,
+        outputDir: `${rootFolderName}_JPG.zip`,
+        statsText: `${outputs.length} ảnh (.JPG)`,
+        status: 'success',
+      }).catch(() => undefined);
     } catch (err) {
       onNotify(
         'error',

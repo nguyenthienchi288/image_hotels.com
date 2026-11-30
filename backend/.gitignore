@@ -1,0 +1,10 @@
+node_modules/
+dist/
+downloads/
+data/
+.models-cache/
+.env
+.env.*
+!.env.example
+*chrome-profile*/
+*.log

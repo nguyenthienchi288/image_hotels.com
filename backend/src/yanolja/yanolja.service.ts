@@ -1,9 +1,15 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import axios from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
 import { BrowserContext, chromium, Page } from 'playwright';
 import sharp from 'sharp';
+import { ActivityLogService } from '../activity-log/activity-log.service';
 import { FolderTranslatorService } from '../image-tools/folder-translator.service';
 import {
   getNextSequenceStartInDir,
@@ -66,6 +72,7 @@ export class YanoljaService {
   constructor(
     private readonly gateway: YanoljaGateway,
     private readonly folderTranslator: FolderTranslatorService,
+    @Optional() private readonly activityLog?: ActivityLogService,
   ) {
     fs.mkdirSync(this.downloadsRoot, { recursive: true });
     fs.mkdirSync(this.chromeProfileDir, { recursive: true });
@@ -2066,8 +2073,32 @@ export class YanoljaService {
       job.step = `Hoàn tất! Đã tải ${job.downloadedImages}/${job.totalImages} file ảnh gốc vào "${job.hotelFolder}".`;
       this.gateway.emitComplete({ ...job });
       this.addLog('success', job.step);
+      if (!batchOptions) {
+        this.activityLog?.record({
+          step: 'step1',
+          toolName: 'Tải NOL Yanolja',
+          targetName: job.hotelName || job.hotelFolder || 'NOL Yanolja',
+          inputSummary: job.url,
+          outputDir: job.outputPath,
+          statsText: `${job.downloadedImages}/${job.totalImages} ảnh • ${job.groups.length} nhóm`,
+          durationSec: (job.completedAt - job.startedAt) / 1000,
+          status: 'success',
+        });
+      }
     } catch (err) {
       if (this.abortController?.signal.aborted) {
+        if (!batchOptions) {
+          this.activityLog?.record({
+            step: 'step1',
+            toolName: 'Tải NOL Yanolja',
+            targetName: job.hotelName || job.hotelFolder || 'NOL Yanolja',
+            inputSummary: job.url,
+            outputDir: job.outputPath,
+            statsText: `Đã dừng (${job.downloadedImages} ảnh)`,
+            durationSec: (Date.now() - job.startedAt) / 1000,
+            status: 'stopped',
+          });
+        }
         return;
       }
       const msg = err instanceof Error ? err.message : String(err);
@@ -2077,6 +2108,18 @@ export class YanoljaService {
       job.completedAt = Date.now();
       this.addLog('error', msg);
       this.gateway.emitError(msg, { ...job });
+      if (!batchOptions) {
+        this.activityLog?.record({
+          step: 'step1',
+          toolName: 'Tải NOL Yanolja',
+          targetName: job.hotelName || job.hotelFolder || 'NOL Yanolja',
+          inputSummary: job.url,
+          outputDir: job.outputPath,
+          statsText: `Lỗi: ${msg}`,
+          durationSec: (job.completedAt - job.startedAt) / 1000,
+          status: 'error',
+        });
+      }
     } finally {
       if (this.activeContext) {
         await this.activeContext.close().catch(() => undefined);

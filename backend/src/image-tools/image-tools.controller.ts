@@ -17,6 +17,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import sharp from 'sharp';
 import { FolderTranslatorService } from './folder-translator.service';
+import { GeminiClientService } from './gemini-client.service';
 import {
   CleanDuplicatesDiskRequest,
   ImageDeduplicatorService,
@@ -39,6 +40,7 @@ export class ImageToolsController {
     private readonly folderTranslatorService: FolderTranslatorService,
     private readonly imageDeduplicatorService: ImageDeduplicatorService,
     private readonly sceneClassifierService: SceneClassifierService,
+    private readonly geminiClientService: GeminiClientService,
   ) {}
 
   @Post('convert-to-jpg')
@@ -151,6 +153,16 @@ export class ImageToolsController {
   @Get('classify-status')
   getClassifyStatus() {
     return this.sceneClassifierService.getStatus();
+  }
+
+  @Get('gemini-config')
+  getGeminiConfig() {
+    return this.geminiClientService.getConfigStatus();
+  }
+
+  @Post('gemini-test')
+  testGeminiKey(@Body() body?: { geminiApiKey?: string }) {
+    return this.geminiClientService.testKey(body?.geminiApiKey);
   }
 
   @Post('classify-scan')

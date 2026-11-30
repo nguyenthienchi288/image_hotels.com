@@ -1,7 +1,13 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
 import { BrowserContext, chromium, Page } from 'playwright';
+import { ActivityLogService } from '../activity-log/activity-log.service';
 import { FolderTranslatorService } from '../image-tools/folder-translator.service';
 import { ScraperGateway } from './scraper.gateway';
 import {
@@ -55,6 +61,7 @@ export class ScraperService {
   constructor(
     private readonly gateway: ScraperGateway,
     private readonly folderTranslator: FolderTranslatorService,
+    @Optional() private readonly activityLog?: ActivityLogService,
   ) {
     fs.mkdirSync(this.downloadsRoot, { recursive: true });
     fs.mkdirSync(this.chromeProfileDir, { recursive: true });
@@ -939,8 +946,32 @@ export class ScraperService {
       job.step = `Hoàn tất! Đã tải ${job.downloadedImages}/${job.totalImages} ảnh vào ${job.tabs.length} thư mục.`;
       this.addLog('success', job.step);
       this.gateway.emitComplete({ ...job });
+      if (!batchOptions) {
+        this.activityLog?.record({
+          step: 'step1',
+          toolName: 'Tải Hotels.com',
+          targetName: job.hotelName || job.hotelFolder || 'Hotels.com',
+          inputSummary: job.url,
+          outputDir: job.outputPath,
+          statsText: `${job.downloadedImages}/${job.totalImages} ảnh • ${job.tabs.length} thư mục`,
+          durationSec: (job.completedAt - job.startedAt) / 1000,
+          status: 'success',
+        });
+      }
     } catch (err) {
       if (signal?.aborted || job.status === 'stopped') {
+        if (!batchOptions) {
+          this.activityLog?.record({
+            step: 'step1',
+            toolName: 'Tải Hotels.com',
+            targetName: job.hotelName || job.hotelFolder || 'Hotels.com',
+            inputSummary: job.url,
+            outputDir: job.outputPath,
+            statsText: `Đã dừng (${job.downloadedImages} ảnh)`,
+            durationSec: (Date.now() - job.startedAt) / 1000,
+            status: 'stopped',
+          });
+        }
         return;
       }
       const message =
@@ -951,6 +982,18 @@ export class ScraperService {
       job.completedAt = Date.now();
       this.addLog('error', message);
       this.gateway.emitError({ message, job: { ...job } });
+      if (!batchOptions) {
+        this.activityLog?.record({
+          step: 'step1',
+          toolName: 'Tải Hotels.com',
+          targetName: job.hotelName || job.hotelFolder || 'Hotels.com',
+          inputSummary: job.url,
+          outputDir: job.outputPath,
+          statsText: `Lỗi: ${message}`,
+          durationSec: (job.completedAt - job.startedAt) / 1000,
+          status: 'error',
+        });
+      }
     } finally {
       this.manualResumeResolver = null;
       if (this.activeContext) {

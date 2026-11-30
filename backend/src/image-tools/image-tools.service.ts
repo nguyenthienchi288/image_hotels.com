@@ -2,10 +2,12 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
 import sharp from 'sharp';
+import { ActivityLogService } from '../activity-log/activity-log.service';
 
 export interface DownloadedHotelSummary {
   hotelFolder: string;
@@ -66,7 +68,9 @@ export class ImageToolsService {
     '.heif',
   ]);
 
-  constructor() {
+  constructor(
+    @Optional() private readonly activityLog?: ActivityLogService,
+  ) {
     fs.mkdirSync(this.downloadsRoot, { recursive: true });
   }
 
@@ -384,12 +388,24 @@ export class ImageToolsService {
       }
     }
 
+    const newRootFolderName = path.basename(finalBaseDir);
+    this.activityLog?.record({
+      step: 'step2',
+      toolName: 'Đổi tên _ai.jpg',
+      targetName: newRootFolderName,
+      inputSummary: `${validOps.length} ảnh`,
+      outputDir: finalBaseDir,
+      statsText: `Đổi tên ${validOps.length} ảnh (bỏ qua ${skippedCount})`,
+      durationSec: 0,
+      status: 'success',
+    });
+
     return {
       renamedCount: validOps.length,
       skippedCount,
       removedEmptyDirs,
       outputPath: finalBaseDir,
-      newRootFolderName: path.basename(finalBaseDir),
+      newRootFolderName,
       isInsideDownloads: this.isDirectlyInsideDownloads(finalBaseDir),
     };
   }

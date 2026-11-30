@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { FolderTranslatorService } from './folder-translator.service';
+import { GeminiClientService } from './gemini-client.service';
 import { ImageDeduplicatorService } from './image-deduplicator.service';
 import { ImageToolsController } from './image-tools.controller';
 import { ImageToolsService } from './image-tools.service';
@@ -12,6 +13,7 @@ import { SceneClassifierService } from './scene-classifier.service';
     ImageToolsService,
     FolderTranslatorService,
     ImageDeduplicatorService,
+    GeminiClientService,
     SceneClassifierService,
     SceneClassifierGateway,
   ],
@@ -19,6 +21,7 @@ import { SceneClassifierService } from './scene-classifier.service';
     ImageToolsService,
     FolderTranslatorService,
     ImageDeduplicatorService,
+    GeminiClientService,
     SceneClassifierService,
   ],
 })

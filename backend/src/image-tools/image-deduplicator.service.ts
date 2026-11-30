@@ -2,12 +2,14 @@ import {
   BadRequestException,
   Injectable,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import sharp from 'sharp';
+import { ActivityLogService } from '../activity-log/activity-log.service';
 import { ImageToolsService } from './image-tools.service';
 
 export type DeduplicateScope = 'all' | 'per_folder';
@@ -534,7 +536,10 @@ export class ImageDeduplicatorService {
   private readonly logger = new Logger(ImageDeduplicatorService.name);
   private readonly sessionCache = new Map<string, SessionCacheEntry>();
 
-  constructor(private readonly imageToolsService: ImageToolsService) {}
+  constructor(
+    private readonly imageToolsService: ImageToolsService,
+    @Optional() private readonly activityLog?: ActivityLogService,
+  ) {}
 
   async scanDuplicates(
     req: ScanDuplicatesRequest,
@@ -1110,6 +1115,17 @@ export class ImageDeduplicatorService {
     }
 
     this.sessionCache.delete(baseDir);
+
+    this.activityLog?.record({
+      step: 'step2',
+      toolName: 'Lọc ảnh trùng',
+      targetName: path.basename(baseDir),
+      inputSummary: action === 'backup' ? 'Chuyển sang _Duplicates_Backup' : 'Xóa trực tiếp',
+      outputDir: baseDir,
+      statsText: `Đã xử lý ${processedCount} ảnh trùng${renumberedCount > 0 ? ` • đánh số lại ${renumberedCount}` : ''}`,
+      durationSec: 0,
+      status: 'success',
+    });
 
     return {
       action,

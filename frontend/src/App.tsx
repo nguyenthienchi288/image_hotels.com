@@ -6,6 +6,7 @@ import {
   Download,
   FileImage,
   FolderClock,
+  History,
   MapPin,
   Sparkles,
   Wand2,
@@ -13,6 +14,7 @@ import {
   WifiOff,
   Wrench,
 } from 'lucide-react';
+import { ActivityHistoryDrawer } from './components/ActivityHistoryDrawer';
 import { BatchImageRenamer } from './components/BatchImageRenamer';
 import { ControlPanel } from './components/ControlPanel';
 import { DuplicateImageFinder } from './components/DuplicateImageFinder';
@@ -72,6 +74,7 @@ export function App() {
   const [processSubTab, setProcessSubTab] =
     useState<ProcessSubTab>('converter');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   // State cho Hotels.com
   const [url, setUrl] = useState(DEFAULT_HOTELS_URL);
@@ -413,24 +416,36 @@ export function App() {
               </div>
             </div>
 
-            <div
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium ${
-                connected
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                  : 'border-amber-200 bg-amber-50 text-amber-700'
-              }`}
-            >
-              {connected ? (
-                <>
-                  <Wifi className="h-3.5 w-3.5" />
-                  Đã kết nối máy chủ
-                </>
-              ) : (
-                <>
-                  <WifiOff className="h-3.5 w-3.5" />
-                  Đang kết nối máy chủ...
-                </>
-              )}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-slate-300 hover:bg-slate-50 cursor-pointer"
+                title="Xem lịch sử thao tác các bước"
+              >
+                <History className="h-3.5 w-3.5 text-slate-600" />
+                🕒 Nhật ký
+              </button>
+
+              <div
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium ${
+                  connected
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                    : 'border-amber-200 bg-amber-50 text-amber-700'
+                }`}
+              >
+                {connected ? (
+                  <>
+                    <Wifi className="h-3.5 w-3.5" />
+                    Đã kết nối máy chủ
+                  </>
+                ) : (
+                  <>
+                    <WifiOff className="h-3.5 w-3.5" />
+                    Đang kết nối máy chủ...
+                  </>
+                )}
+              </div>
             </div>
           </div>
 
@@ -750,6 +765,13 @@ export function App() {
           <NaverMapScraper onNotify={pushToast} />
         </div>
       </main>
+
+      {historyOpen && (
+        <ActivityHistoryDrawer
+          onClose={() => setHistoryOpen(false)}
+          onNotify={pushToast}
+        />
+      )}
 
       <ToastContainer
         toasts={toasts}

@@ -233,6 +233,7 @@ export interface SceneClassifyScanRequest {
   rootDirPath: string;
   useCenterCrop?: boolean;
   geminiApiKey?: string;
+  geminiTurbo?: boolean;
 }
 
 export interface ClassifiedImageItem {
@@ -250,6 +251,8 @@ export interface ClassifiedImageItem {
   runnerUpConfidence: number;
   needsReview: boolean;
   refinedByGemini?: boolean;
+  isJunk?: boolean;
+  engine?: 'local' | 'gemini_turbo' | 'local_plus_gemini';
   previewUrl: string;
 }
 
@@ -279,11 +282,29 @@ export interface SceneClassifyScanResponse {
   modelUsed: string;
   usedCenterCrop: boolean;
   usedGeminiFallback: boolean;
+  usedGeminiTurbo: boolean;
+  junkCount: number;
   totalScanned: number;
   needsReviewCount: number;
   durationMs: number;
   countsByCategory: Record<SceneCategoryKey, number>;
   items: ClassifiedImageItem[];
+}
+
+export interface GeminiConfigStatus {
+  hasDefaultKey: boolean;
+  maskedKey: string;
+  projectNumber: string;
+  keyType: 'vertex_aq' | 'aiza' | 'other' | 'none';
+}
+
+export interface GeminiTestResult {
+  ok: boolean;
+  provider?: string;
+  model?: string;
+  maskedKey: string;
+  latencyMs: number;
+  error?: string;
 }
 
 export interface SceneClassifyApplyItem {

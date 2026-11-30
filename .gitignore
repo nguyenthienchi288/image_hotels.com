@@ -8,16 +8,20 @@
 **/*.tsbuildinfo
 
 # 3. Chặn file biến môi trường (chứa key/cấu hình riêng)
+.env
 **/.env
+backend/.env
 **/.env.*
 !**/.env.example
 
-# 4. Chặn thư mục chứa ảnh cào về, file zip xuất ra & profile Chrome
+# 4. Chặn thư mục chứa ảnh cào về, dữ liệu cache/history, file zip xuất ra & profile Chrome
 **/downloads/
 backend/downloads/
 backend/uploads/
 backend/output/
 backend/temp/
+backend/data/
+**/data/activity-history.json
 backend/.models-cache/
 **/.models-cache/
 **/naver_places_output/

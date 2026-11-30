@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { ActivityLogModule } from './activity-log/activity-log.module';
 import { GoogleFlowModule } from './google-flow/google-flow.module';
 import { ImageToolsModule } from './image-tools/image-tools.module';
 import { NaverMapModule } from './naver-map/naver-map.module';
@@ -8,6 +9,7 @@ import { YanoljaModule } from './yanolja/yanolja.module';
 
 @Module({
   imports: [
+    ActivityLogModule,
     ScraperModule,
     ImageToolsModule,
     GoogleFlowModule,

@@ -1,10 +1,16 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import axios from 'axios';
 import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { Browser, chromium, Locator, Page } from 'playwright';
+import { ActivityLogService } from '../activity-log/activity-log.service';
 import { FlowFallbackStoreService } from './flow-fallback-store.service';
 import { GoogleFlowGateway } from './google-flow.gateway';
 import {
@@ -137,6 +143,7 @@ export class GoogleFlowService {
   constructor(
     private readonly gateway: GoogleFlowGateway,
     private readonly flowFallbackStore: FlowFallbackStoreService,
+    @Optional() private readonly activityLog?: ActivityLogService,
   ) {
     fs.mkdirSync(this.workingProfileDir, { recursive: true });
     this.gateway.registerStateProvider(() => this.getState());
@@ -3547,6 +3554,17 @@ export class GoogleFlowService {
         message: this.task1State.step,
         state: { ...this.task1State },
       });
+      this.activityLog?.record({
+        step: 'step3',
+        toolName: 'Google Flow • Gửi Prompt',
+        targetName: this.task1State.lockedCollectionName || 'Google Flow',
+        statsText: `${this.task1State.processed} ảnh (bỏ qua ${this.task1State.skipped}, lỗi ${this.task1State.failed})`,
+        durationSec:
+          ((this.task1State.completedAt || Date.now()) -
+            (this.task1State.startedAt || Date.now())) /
+          1000,
+        status: 'success',
+      });
     } catch (err) {
       if (
         this.task1Ctrl.stopped ||
@@ -3561,6 +3579,17 @@ export class GoogleFlowService {
       this.task1State.completedAt = Date.now();
       this.addLog('task1', 'error', msg);
       this.gateway.emitTask1({ ...this.task1State });
+      this.activityLog?.record({
+        step: 'step3',
+        toolName: 'Google Flow • Gửi Prompt',
+        targetName: this.task1State.lockedCollectionName || 'Google Flow',
+        statsText: `Lỗi: ${msg}`,
+        durationSec:
+          ((this.task1State.completedAt || Date.now()) -
+            (this.task1State.startedAt || Date.now())) /
+          1000,
+        status: 'error',
+      });
     } finally {
       if (browser) {
         await browser.close().catch(() => undefined);
@@ -4051,6 +4080,22 @@ export class GoogleFlowService {
         message: this.task2State.step,
         state: { ...this.task2State },
       });
+      this.activityLog?.record({
+        step: 'step3',
+        toolName: 'Google Flow — Tải lại 1K lên 2K/4K',
+        targetName:
+          this.task2State.lockedCollectionName ||
+          path.basename(watchDir || 'Google Flow'),
+        inputSummary: `${pending.length} ảnh 1K`,
+        outputDir: watchDir || '',
+        statsText: `Lên 2K: ${this.task2State.savedCount ?? 0}, Lên 4K: ${this.task2State.saved4KCount ?? 0}, Còn 1K: ${this.task2State.saved1KCount ?? 0}`,
+        durationSec: Math.round(
+          ((this.task2State.completedAt ?? Date.now()) -
+            (this.task2State.startedAt ?? Date.now())) /
+            1000,
+        ),
+        status: 'success',
+      });
     } catch (err) {
       if (
         this.task2Ctrl.stopped ||
@@ -4065,6 +4110,21 @@ export class GoogleFlowService {
       this.task2State.completedAt = Date.now();
       this.addLog('task2', 'error', msg);
       this.gateway.emitTask2({ ...this.task2State });
+      this.activityLog?.record({
+        step: 'step3',
+        toolName: 'Google Flow — Tải lại 1K lên 2K/4K',
+        targetName:
+          this.task2State.lockedCollectionName ||
+          path.basename(watchDir || 'Google Flow'),
+        outputDir: watchDir || '',
+        statsText: `Lỗi: ${msg.slice(0, 120)}`,
+        durationSec: Math.round(
+          ((this.task2State.completedAt ?? Date.now()) -
+            (this.task2State.startedAt ?? Date.now())) /
+            1000,
+        ),
+        status: 'error',
+      });
     } finally {
       if (activePage) {
         activePage.off('download', bgDownloadHandler);
@@ -6064,6 +6124,18 @@ export class GoogleFlowService {
         message: this.task2State.step,
         state: { ...this.task2State },
       });
+      this.activityLog?.record({
+        step: 'step3',
+        toolName: `Google Flow • Tải ${resolution}`,
+        targetName: this.task2State.lockedCollectionName || 'Google Flow',
+        outputDir: config.saveDirectory || '',
+        statsText: `${resolution}: ${saved2KIds.size} | 4K: ${saved4KIds.size} | 1K: ${saved1KIds.size}`,
+        durationSec:
+          ((this.task2State.completedAt || Date.now()) -
+            (this.task2State.startedAt || Date.now())) /
+          1000,
+        status: 'success',
+      });
     } catch (err) {
       if (
         this.task2Ctrl.stopped ||
@@ -6078,6 +6150,18 @@ export class GoogleFlowService {
       this.task2State.completedAt = Date.now();
       this.addLog('task2', 'error', msg);
       this.gateway.emitTask2({ ...this.task2State });
+      this.activityLog?.record({
+        step: 'step3',
+        toolName: `Google Flow • Tải ${resolution}`,
+        targetName: this.task2State.lockedCollectionName || 'Google Flow',
+        outputDir: config.saveDirectory || '',
+        statsText: `Lỗi: ${msg}`,
+        durationSec:
+          ((this.task2State.completedAt || Date.now()) -
+            (this.task2State.startedAt || Date.now())) /
+          1000,
+        status: 'error',
+      });
     } finally {
       if (this.pendingFallbackResolver) {
         const resFb = this.pendingFallbackResolver;

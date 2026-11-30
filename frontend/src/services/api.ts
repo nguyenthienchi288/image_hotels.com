@@ -1,9 +1,11 @@
 import { io, Socket } from 'socket.io-client';
 import {
+  ActivityLogEntry,
   ApplyRenameDiskResult,
   AutoRenameConfig,
   CdpStatusResponse,
   CleanDuplicatesDiskResponse,
+  CreateActivityLogPayload,
   DeduplicateScope,
   DownloadedHotelSummary,
   FinalizeNaverMapPayload,
@@ -13,6 +15,8 @@ import {
   FlowTask1Config,
   FlowTask2Config,
   FlowTaskState,
+  GeminiConfigStatus,
+  GeminiTestResult,
   JobState,
   NaverMapCdpStatus,
   NaverMapJobState,
@@ -616,6 +620,7 @@ export async function scanSceneClassification(payload: {
   rootDirPath: string;
   useCenterCrop?: boolean;
   geminiApiKey?: string;
+  geminiTurbo?: boolean;
 }): Promise<SceneClassifyScanResponse> {
   const res = await fetch('/api/image-tools/classify-scan', {
     method: 'POST',
@@ -629,6 +634,71 @@ export async function scanSceneClassification(payload: {
     );
   }
   return res.json();
+}
+
+export async function getGeminiConfig(): Promise<GeminiConfigStatus> {
+  const res = await fetch('/api/image-tools/gemini-config');
+  if (!res.ok) {
+    throw new Error('Không lấy được trạng thái khóa Gemini.');
+  }
+  return res.json();
+}
+
+export async function testGeminiKey(
+  geminiApiKey?: string,
+): Promise<GeminiTestResult> {
+  const res = await fetch('/api/image-tools/gemini-test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ geminiApiKey }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.message || 'Không kiểm tra được Gemini Key.');
+  }
+  return res.json();
+}
+
+// ==================== ACTIVITY HISTORY API ====================
+
+export async function getActivityLogs(): Promise<ActivityLogEntry[]> {
+  const res = await fetch('/api/activity-log');
+  if (!res.ok) {
+    throw new Error('Không tải được nhật ký sử dụng.');
+  }
+  return res.json();
+}
+
+export async function recordActivityLog(
+  payload: CreateActivityLogPayload,
+): Promise<ActivityLogEntry> {
+  const res = await fetch('/api/activity-log', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error('Không ghi được nhật ký hoạt động.');
+  }
+  return res.json();
+}
+
+export async function deleteActivityLog(id: string): Promise<void> {
+  const res = await fetch(`/api/activity-log/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    throw new Error('Không xóa được dòng nhật ký.');
+  }
+}
+
+export async function clearActivityLogs(): Promise<void> {
+  const res = await fetch('/api/activity-log', {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    throw new Error('Không xóa được toàn bộ nhật ký.');
+  }
 }
 
 export async function cancelSceneClassification(

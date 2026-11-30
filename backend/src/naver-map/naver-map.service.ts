@@ -3,6 +3,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import axios from 'axios';
 import { spawn } from 'child_process';
@@ -10,6 +11,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { Browser, chromium, Frame, Page, Response as PwResponse } from 'playwright';
 import sharp from 'sharp';
+import { ActivityLogService } from '../activity-log/activity-log.service';
 import { NaverMapGateway } from './naver-map.gateway';
 import {
   FinalizeNaverMapCopiedFile,
@@ -238,7 +240,10 @@ export class NaverMapService {
   private activePlaceIdForIntercept: string | null = null;
   private activePlaceInterceptedPhotos: string[] = [];
 
-  constructor(private readonly gateway: NaverMapGateway) {
+  constructor(
+    private readonly gateway: NaverMapGateway,
+    @Optional() private readonly activityLog?: ActivityLogService,
+  ) {
     fs.mkdirSync(this.naverOutputRoot, { recursive: true });
     this.loadTranslationCache();
     this.restoreLatestSession();
@@ -1676,6 +1681,16 @@ export class NaverMapService {
       `Đã chốt & sao chép ${copiedFiles.length} ảnh từ ${manifestPlaces.length} địa điểm vào "${safeFolderName}".`,
     );
 
+    this.activityLog?.record({
+      step: 'naver-map',
+      toolName: 'Chốt ảnh Naver Map',
+      targetName: job.buildingNameEn || job.buildingQuery || safeFolderName,
+      outputDir: targetDir,
+      statsText: `${copiedFiles.length} ảnh từ ${manifestPlaces.length} địa điểm`,
+      durationSec: 0,
+      status: 'success',
+    });
+
     return {
       success: true,
       folderName: safeFolderName,
@@ -2003,6 +2018,22 @@ export class NaverMapService {
         this.currentJob.step,
       );
       this.gateway.emitComplete({ ...this.currentJob });
+      this.activityLog?.record({
+        step: 'naver-map',
+        toolName: 'Quét Naver Map Nearby',
+        targetName:
+          this.currentJob.buildingNameEn ||
+          this.currentJob.parsedInputKeyword ||
+          this.currentJob.buildingQuery ||
+          'Naver Map',
+        outputDir: this.currentJob.outputPath,
+        statsText: `${this.currentJob.totalPlacesFound} địa điểm • ${this.currentJob.totalPhotosSaved} ảnh`,
+        durationSec:
+          ((this.currentJob.completedAt || Date.now()) -
+            (this.currentJob.startedAt || Date.now())) /
+          1000,
+        status: this.stopRequested ? 'stopped' : 'success',
+      });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.currentJob.status = 'error';
@@ -2013,6 +2044,21 @@ export class NaverMapService {
       this.addLog('error', `Lỗi tiến trình: ${message}`);
       this.gateway.emitError({ message });
       this.emitJobStatus();
+      this.activityLog?.record({
+        step: 'naver-map',
+        toolName: 'Quét Naver Map Nearby',
+        targetName:
+          this.currentJob.buildingNameEn ||
+          this.currentJob.buildingQuery ||
+          'Naver Map',
+        outputDir: this.currentJob.outputPath,
+        statsText: `Lỗi: ${message}`,
+        durationSec:
+          ((this.currentJob.completedAt || Date.now()) -
+            (this.currentJob.startedAt || Date.now())) /
+          1000,
+        status: 'error',
+      });
     } finally {
       this.isRunning = false;
       this.activePlaceIdForIntercept = null;
