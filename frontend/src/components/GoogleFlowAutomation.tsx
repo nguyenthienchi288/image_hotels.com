@@ -93,6 +93,26 @@ const DEFAULT_CDP: CdpStatusResponse = {
 };
 
 const MULTI_STATION_STORAGE_KEY = 'google_flow_ultra_multi_station_enabled';
+const TASK1_SETTINGS_STORAGE_KEY = 'google_flow_task1_settings_v1';
+
+interface SavedTask1Settings {
+  prompt?: string;
+  model?: string;
+  aspectRatio?: FlowTask1Config['aspectRatio'];
+  task1DelayMs?: number;
+  skipAiAndExisting?: boolean;
+  task1StartFromFirst?: boolean;
+  task1SmartBoundaryStop?: boolean;
+}
+
+function readSavedTask1Settings(): SavedTask1Settings {
+  try {
+    const raw = localStorage.getItem(TASK1_SETTINGS_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as SavedTask1Settings) : {};
+  } catch {
+    return {};
+  }
+}
 
 export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
   onNotify,
@@ -126,15 +146,50 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
       : 'unsupported',
   );
 
-  // Cấu hình Công việc 1
-  const [prompt, setPrompt] = useState('');
-  const [model, setModel] = useState('Nano Banana Pro');
-  const [aspectRatio, setAspectRatio] =
-    useState<FlowTask1Config['aspectRatio']>('16:9');
-  const [task1DelayMs, setTask1DelayMs] = useState(2000);
-  const [skipAiAndExisting, setSkipAiAndExisting] = useState(true);
-  const [task1StartFromFirst, setTask1StartFromFirst] = useState(true);
-  const [task1SmartBoundaryStop, setTask1SmartBoundaryStop] = useState(true);
+  // Cấu hình Công việc 1 (cố định lưu localStorage tránh lệch cấu hình giữa các lần chạy)
+  const [savedTask1] = useState<SavedTask1Settings>(() => readSavedTask1Settings());
+  const [prompt, setPrompt] = useState(() => savedTask1.prompt ?? '');
+  const [model, setModel] = useState(() => savedTask1.model || 'Nano Banana Pro');
+  const [aspectRatio, setAspectRatio] = useState<FlowTask1Config['aspectRatio']>(
+    () => savedTask1.aspectRatio || '16:9',
+  );
+  const [task1DelayMs, setTask1DelayMs] = useState(
+    () => savedTask1.task1DelayMs ?? 2000,
+  );
+  const [skipAiAndExisting, setSkipAiAndExisting] = useState(
+    () => savedTask1.skipAiAndExisting ?? true,
+  );
+  const [task1StartFromFirst, setTask1StartFromFirst] = useState(
+    () => savedTask1.task1StartFromFirst ?? true,
+  );
+  const [task1SmartBoundaryStop, setTask1SmartBoundaryStop] = useState(
+    () => savedTask1.task1SmartBoundaryStop ?? true,
+  );
+
+  useEffect(() => {
+    try {
+      const payload: SavedTask1Settings = {
+        prompt,
+        model,
+        aspectRatio,
+        task1DelayMs,
+        skipAiAndExisting,
+        task1StartFromFirst,
+        task1SmartBoundaryStop,
+      };
+      localStorage.setItem(TASK1_SETTINGS_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // ignore
+    }
+  }, [
+    prompt,
+    model,
+    aspectRatio,
+    task1DelayMs,
+    skipAiAndExisting,
+    task1StartFromFirst,
+    task1SmartBoundaryStop,
+  ]);
 
   // Cấu hình Công việc 2
   const [downloadMode, setDownloadMode] =
@@ -358,12 +413,13 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
           cdpUrl,
           targetTabId: selectedTabId || undefined,
           prompt,
-          model,
-          aspectRatio,
+          model: model || 'Nano Banana Pro',
+          aspectRatio: aspectRatio || '16:9',
           delayMs: task1DelayMs,
           skipAiAndExisting,
           startFromFirstInFilmstrip: task1StartFromFirst,
           smartBoundaryStop: task1SmartBoundaryStop,
+          enforceAspectRatioPerImage: true,
         });
       } else {
         await controlFlowTask('task1', action);

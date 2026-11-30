@@ -539,8 +539,8 @@ export class MultiFolderUltraService {
   }
 
   /**
-   * Reads the bottom toolbar pill button in Google Flow editor and only opens
-   * the picker popup if target model or aspect ratio differs from active selection.
+   * Selects Model FIRST (if drifted) -> waits 400ms -> selects Aspect Ratio SECOND
+   * with popover state & DOM active-state verification before closing.
    */
   async ensureFlowModelAndAspectRatio(
     page: Page,
@@ -587,60 +587,95 @@ export class MultiFolderUltraService {
       const currentNorm = pillInfo.text.toLowerCase();
       const wantsModelNorm = targetModel.toLowerCase();
       const modelAlreadyOk = currentNorm.includes(wantsModelNorm);
-      const ratioAlreadyOk =
-        !targetAspectRatio ||
-        targetAspectRatio === 'Gốc' ||
-        currentNorm.includes(targetAspectRatio.toLowerCase());
-
-      if (modelAlreadyOk && ratioAlreadyOk) {
-        return;
-      }
-
-      const pillBtn = page.locator('button, [role="button"]').nth(pillInfo.idx);
-      await pillBtn.click({ force: true, timeout: 4000 }).catch(() => undefined);
-      await new Promise((r) => setTimeout(r, 450));
+      const wantsRatio =
+        Boolean(targetAspectRatio) && targetAspectRatio !== 'Gốc';
 
       const panel = page
-        .locator('.cdk-overlay-container .flow-model-picker-panel')
+        .locator(
+          '.cdk-overlay-container .flow-model-picker-panel, .cdk-overlay-container [role="dialog"], .cdk-overlay-container [role="menu"]',
+        )
         .first();
-      await panel.waitFor({ state: 'visible', timeout: 3000 }).catch(() => undefined);
-
-      if (targetAspectRatio && targetAspectRatio !== 'Gốc' && !ratioAlreadyOk) {
-        const ratioBtn = page
-          .locator(
-            '.cdk-overlay-container button, .cdk-overlay-container mat-button-toggle, .cdk-overlay-container [role="radio"], .cdk-overlay-container [role="button"]',
-          )
-          .filter({ hasText: targetAspectRatio })
-          .last();
-        if (await ratioBtn.isVisible({ timeout: 1000 }).catch(() => false)) {
-          await ratioBtn.click({ force: true }).catch(() => undefined);
-          await new Promise((r) => setTimeout(r, 250));
-        }
+      if (!(await panel.isVisible().catch(() => false))) {
+        const pillBtn = page.locator('button, [role="button"]').nth(pillInfo.idx);
+        await pillBtn.click({ force: true, timeout: 4000 }).catch(() => undefined);
+        await new Promise((r) => setTimeout(r, 400));
+        await panel.waitFor({ state: 'visible', timeout: 3000 }).catch(() => undefined);
       }
 
+      // 1. Chọn Model TRƯỚC (nếu chưa khớp) -> chờ 400ms để Flow ổn định
       if (targetModel && !modelAlreadyOk) {
         const modelDropdown = page
-          .locator('.cdk-overlay-container .flow-model-picker-panel button')
+          .locator('.cdk-overlay-container mat-select, .cdk-overlay-container [role="combobox"], .cdk-overlay-container .flow-model-picker-panel button')
           .filter({ hasText: /Nano Banana|Imagen|arrow_drop_down/i })
           .first();
         if (await modelDropdown.isVisible({ timeout: 1000 }).catch(() => false)) {
           await modelDropdown.click({ force: true }).catch(() => undefined);
-          await new Promise((r) => setTimeout(r, 300));
-        }
-        const opt = page
-          .locator('.cdk-overlay-container [role="option"], .cdk-overlay-container [role="menuitem"], .cdk-overlay-container button')
-          .filter({ hasText: targetModel })
-          .last();
-        if (await opt.isVisible({ timeout: 1200 }).catch(() => false)) {
-          await opt.click({ force: true }).catch(() => undefined);
-          await new Promise((r) => setTimeout(r, 250));
+          await new Promise((r) => setTimeout(r, 350));
+          const opt = page
+            .locator('.cdk-overlay-container [role="option"], .cdk-overlay-container mat-option, .cdk-overlay-container [role="menuitem"], .cdk-overlay-container button')
+            .filter({ hasText: targetModel })
+            .last();
+          if (await opt.isVisible({ timeout: 1200 }).catch(() => false)) {
+            await opt.click({ force: true }).catch(() => undefined);
+            await new Promise((r) => setTimeout(r, 400));
+          }
         }
       }
 
+      // 2. Chọn Khung hình SAU khi Model đã ổn định + xác nhận trạng thái active
+      if (wantsRatio) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const isRatioActive = await page
+            .evaluate((ratio) => {
+              const c = document.querySelector('.cdk-overlay-container');
+              if (!c) return false;
+              const btns = Array.from(
+                c.querySelectorAll('mat-button-toggle, button, [role="radio"], [role="tab"]'),
+              ) as HTMLElement[];
+              for (const b of btns) {
+                const t = (b.innerText || b.textContent || '').trim();
+                if (!t.includes(ratio) || /Nano|Imagen/i.test(t)) continue;
+                const active =
+                  b.getAttribute('aria-checked') === 'true' ||
+                  b.getAttribute('aria-selected') === 'true' ||
+                  b.getAttribute('aria-pressed') === 'true' ||
+                  ['checked', 'on', 'active'].includes(
+                    (b.getAttribute('data-state') || '').toLowerCase(),
+                  ) ||
+                  (b.className || '').toString().includes('mat-button-toggle-checked');
+                if (active) return true;
+              }
+              return false;
+            }, targetAspectRatio)
+            .catch(() => false);
+
+          if (isRatioActive) break;
+
+          const ratioBtn = page
+            .locator(
+              '.cdk-overlay-container mat-button-toggle, .cdk-overlay-container button, .cdk-overlay-container [role="radio"], .cdk-overlay-container [role="tab"], .cdk-overlay-container [role="button"]',
+            )
+            .filter({ hasText: targetAspectRatio })
+            .last();
+          if (await ratioBtn.isVisible({ timeout: 1000 }).catch(() => false)) {
+            await ratioBtn.click({ force: true }).catch(() => undefined);
+            await new Promise((r) => setTimeout(r, 250));
+          }
+        }
+      }
+
+      await page
+        .evaluate(() => {
+          const bd = document.querySelector(
+            '.cdk-overlay-backdrop-showing, .cdk-overlay-backdrop',
+          ) as HTMLElement | null;
+          if (bd) bd.click();
+        })
+        .catch(() => undefined);
       await page.keyboard.press('Escape').catch(() => undefined);
       await new Promise((r) => setTimeout(r, 250));
     } catch {
-      // ignore non-critical picker error; startTask1 also handles model selection
+      // startTask1 enforces model + aspectRatio per image
     }
   }
 
@@ -1110,6 +1145,7 @@ export class MultiFolderUltraService {
               skipAiAndExisting: true,
               startFromFirstInFilmstrip: true,
               smartBoundaryStop: true,
+              enforceAspectRatioPerImage: true,
             });
 
             const t1Res = await this.waitForSingleTaskDone('task1');

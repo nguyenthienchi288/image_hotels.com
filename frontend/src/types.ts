@@ -462,6 +462,7 @@ export interface FlowTask1Config {
   skipAiAndExisting: boolean;
   startFromFirstInFilmstrip?: boolean;
   smartBoundaryStop?: boolean;
+  enforceAspectRatioPerImage?: boolean;
 }
 
 export type FallbackResolutionPolicy =

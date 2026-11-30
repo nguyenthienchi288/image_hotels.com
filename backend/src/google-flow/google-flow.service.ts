@@ -2847,122 +2847,81 @@ export class GoogleFlowService {
     return page.locator('button, [role="button"]').nth(btnIdx);
   }
 
-  private async configureModelAndRatioInEditor(
+  private async findComposerModelPill(
     page: Page,
-    model: string,
-    aspectRatio: string,
+  ): Promise<{ idx: number; text: string }> {
+    return page
+      .evaluate(() => {
+        const excludedRe = /Chào\s+|Mô tả mục tiêu|What are we making/i;
+        const btns = Array.from(
+          document.querySelectorAll('button, [role="button"]'),
+        );
+        for (let i = 0; i < btns.length; i++) {
+          const b = btns[i] as HTMLElement;
+          if (b.closest('.cdk-overlay-container, flow-editor-header')) {
+            continue;
+          }
+          const r = b.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) continue;
+          const txt = (b.innerText || b.textContent || '').trim();
+          if (!/Nano Banana|Imagen/i.test(txt)) continue;
+
+          let excluded = false;
+          let parent: HTMLElement | null = b.parentElement;
+          for (let d = 0; d < 6 && parent; d++) {
+            const pTxt = (parent.innerText || parent.textContent || '').trim();
+            if (excludedRe.test(pTxt)) {
+              excluded = true;
+              break;
+            }
+            parent = parent.parentElement;
+          }
+          if (!excluded) return { idx: i, text: txt };
+        }
+        return { idx: -1, text: '' };
+      })
+      .catch(() => ({ idx: -1, text: '' }));
+  }
+
+  private async isPickerPopoverOpen(page: Page): Promise<boolean> {
+    const picker = page
+      .locator(
+        '.cdk-overlay-container .flow-model-picker-panel, .cdk-overlay-container [role="dialog"], .cdk-overlay-container [role="menu"], .cdk-overlay-container .cdk-overlay-pane',
+      )
+      .filter({ hasText: /Nano|Imagen|16:9|4:3|1:1|9:16|Khung|Tỷ lệ/i })
+      .first();
+    return picker.isVisible().catch(() => false);
+  }
+
+  private async openPickerPopoverSafely(
+    page: Page,
+    ctrl: TaskController,
+  ): Promise<boolean> {
+    if (await this.isPickerPopoverOpen(page)) {
+      return true;
+    }
+    const pill = await this.findComposerModelPill(page);
+    if (pill.idx < 0) {
+      return false;
+    }
+    const pillBtn = page.locator('button, [role="button"]').nth(pill.idx);
+    await pillBtn.click({ force: true, timeout: 4000 }).catch(() => undefined);
+    await this.interruptibleSleep(ctrl, 350);
+
+    for (let w = 0; w < 10; w++) {
+      if (await this.isPickerPopoverOpen(page)) {
+        return true;
+      }
+      await this.interruptibleSleep(ctrl, 250);
+    }
+    return this.isPickerPopoverOpen(page);
+  }
+
+  private async closePickerPopoverCleanly(
+    page: Page,
     ctrl: TaskController,
   ): Promise<void> {
-    if (!(await this.isInEditorView(page))) {
-      return;
-    }
-
-    try {
-      const pillBtnIdx = await page
-        .evaluate(() => {
-          const excludedRe = /Chào\s+|Mô tả mục tiêu|What are we making/i;
-          const btns = Array.from(
-            document.querySelectorAll('button, [role="button"]'),
-          );
-          for (let i = 0; i < btns.length; i++) {
-            const b = btns[i] as HTMLElement;
-            if (b.closest('.cdk-overlay-container, flow-editor-header')) {
-              continue;
-            }
-            const r = b.getBoundingClientRect();
-            if (r.width <= 0 || r.height <= 0) continue;
-            const txt = (b.innerText || b.textContent || '').trim();
-            if (!/Nano Banana|Imagen/i.test(txt)) continue;
-
-            let excluded = false;
-            let parent: HTMLElement | null = b.parentElement;
-            for (let d = 0; d < 6 && parent; d++) {
-              const pTxt = (parent.innerText || parent.textContent || '').trim();
-              if (excludedRe.test(pTxt)) {
-                excluded = true;
-                break;
-              }
-              parent = parent.parentElement;
-            }
-            if (!excluded) return i;
-          }
-          return -1;
-        })
-        .catch(() => -1);
-
-      if (pillBtnIdx < 0) {
-        return;
-      }
-
-      const pillBtn = page.locator('button, [role="button"]').nth(pillBtnIdx);
-      await pillBtn.click({ force: true, timeout: 4000 }).catch(() => undefined);
-      await this.interruptibleSleep(ctrl, 450);
-
-      const pickerPanel = page
-        .locator('.cdk-overlay-container .flow-model-picker-panel')
-        .first();
-      await pickerPanel
-        .waitFor({ state: 'visible', timeout: 3000 })
-        .catch(() => undefined);
-
-      // 1. Chọn tỷ lệ khung hình (VD: "16:9") — dùng filter có chữ trực tiếp, không dùng \b vì có icon dính trước
-      if (aspectRatio && aspectRatio !== 'Gốc') {
-        const ratioBtn = page
-          .locator(
-            '.cdk-overlay-container button, .cdk-overlay-container mat-button-toggle, .cdk-overlay-container [role="radio"], .cdk-overlay-container [role="button"]',
-          )
-          .filter({ hasText: aspectRatio })
-          .last();
-
-        if (await ratioBtn.isVisible().catch(() => false)) {
-          try {
-            await ratioBtn.click({ force: true, timeout: 3000 });
-          } catch {
-            await ratioBtn
-              .evaluate((el) => (el as HTMLElement).click())
-              .catch(() => undefined);
-          }
-          await this.interruptibleSleep(ctrl, 300);
-        }
-      }
-
-      // 2. Kiểm tra Model bên trong .flow-model-picker-panel; chỉ mở dropdown khi chưa khớp model đích
-      const panelContainer = page
-        .locator(
-          '.flow-model-picker-panel, .cdk-overlay-container .cdk-overlay-pane',
-        )
-        .last();
-      const modelDropdown = panelContainer
-        .locator('mat-select, [role="combobox"], button')
-        .filter({ hasText: /Nano|Imagen/i })
-        .first();
-
-      if (await modelDropdown.isVisible().catch(() => false)) {
-        const currentDropTxt = (
-          await modelDropdown.innerText().catch(() => '')
-        ).trim();
-        if (!currentDropTxt.toLowerCase().includes(model.toLowerCase())) {
-          await modelDropdown
-            .click({ force: true, timeout: 3000 })
-            .catch(() => undefined);
-          await this.interruptibleSleep(ctrl, 350);
-
-          const option = page
-            .locator(
-              '.flow-select-panel [role="option"], .cdk-overlay-container mat-option, .cdk-overlay-container [role="option"], .cdk-overlay-container [role="menuitem"]',
-            )
-            .filter({ hasText: new RegExp(model, 'i') })
-            .first();
-          if (await option.isVisible().catch(() => false)) {
-            await option
-              .click({ force: true, timeout: 3000 })
-              .catch(() => undefined);
-            await this.interruptibleSleep(ctrl, 250);
-          }
-        }
-      }
-
-      // 3. Đóng bảng .flow-model-picker-panel AN TOÀN 100% (KHÔNG click tọa độ mép trái tránh bấm nhầm Crop)
+    if (await this.isPickerPopoverOpen(page)) {
       await page
         .evaluate(() => {
           const bd = document.querySelector(
@@ -2971,9 +2930,14 @@ export class GoogleFlowService {
           if (bd) bd.click();
         })
         .catch(() => undefined);
-      await this.interruptibleSleep(ctrl, 350);
+      await this.interruptibleSleep(ctrl, 250);
 
-      if (await pickerPanel.isVisible().catch(() => false)) {
+      if (await this.isPickerPopoverOpen(page)) {
+        await page.keyboard.press('Escape').catch(() => undefined);
+        await this.interruptibleSleep(ctrl, 200);
+      }
+
+      if (await this.isPickerPopoverOpen(page)) {
         await page
           .evaluate(() => {
             const expandedBtn = document.querySelector(
@@ -2983,30 +2947,296 @@ export class GoogleFlowService {
           })
           .catch(() => undefined);
         await this.interruptibleSleep(ctrl, 200);
-        if (await pickerPanel.isVisible().catch(() => false)) {
-          await pillBtn
-            .evaluate((el) => (el as HTMLElement).click())
-            .catch(() => undefined);
+      }
+    }
+    await this.closeFloatingMenusIfOpen(page);
+  }
+
+  /**
+   * Step A: Ensures the target Model is active. Selected on the first image,
+   * then only touched on subsequent images if the pill label visibly drifted.
+   */
+  private async ensureModelOnce(
+    page: Page,
+    targetModel: string,
+    ctrl: TaskController,
+    isFirstImage: boolean,
+  ): Promise<{ ok: boolean; changed: boolean; modelLabel: string }> {
+    const cleanModel = (targetModel || 'Nano Banana Pro').trim();
+    const pill = await this.findComposerModelPill(page);
+
+    if (
+      !isFirstImage &&
+      pill.idx >= 0 &&
+      pill.text.toLowerCase().includes(cleanModel.toLowerCase())
+    ) {
+      return { ok: true, changed: false, modelLabel: cleanModel };
+    }
+
+    const opened = await this.openPickerPopoverSafely(page, ctrl);
+    if (!opened) {
+      return { ok: false, changed: false, modelLabel: cleanModel };
+    }
+
+    const panelContainer = page
+      .locator(
+        '.flow-model-picker-panel, .cdk-overlay-container .cdk-overlay-pane',
+      )
+      .last();
+    const modelDropdown = panelContainer
+      .locator('mat-select, [role="combobox"], button')
+      .filter({ hasText: /Nano|Imagen/i })
+      .first();
+
+    if (!(await modelDropdown.isVisible().catch(() => false))) {
+      return { ok: false, changed: false, modelLabel: cleanModel };
+    }
+
+    const currentDropTxt = (
+      await modelDropdown.innerText().catch(() => '')
+    ).trim();
+    if (currentDropTxt.toLowerCase().includes(cleanModel.toLowerCase())) {
+      return { ok: true, changed: false, modelLabel: cleanModel };
+    }
+
+    await modelDropdown
+      .click({ force: true, timeout: 3000 })
+      .catch(() => undefined);
+    await this.interruptibleSleep(ctrl, 350);
+
+    const option = page
+      .locator(
+        '.flow-select-panel [role="option"], .cdk-overlay-container mat-option, .cdk-overlay-container [role="option"], .cdk-overlay-container [role="menuitem"], .cdk-overlay-container button',
+      )
+      .filter({ hasText: new RegExp(cleanModel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') })
+      .first();
+
+    if (await option.isVisible().catch(() => false)) {
+      await option.click({ force: true, timeout: 3000 }).catch(() => undefined);
+      await this.interruptibleSleep(ctrl, 400);
+      return { ok: true, changed: true, modelLabel: cleanModel };
+    }
+
+    return { ok: false, changed: false, modelLabel: cleanModel };
+  }
+
+  private getAspectRatioLabelCandidates(targetAspectRatio: string): string[] {
+    const clean = (targetAspectRatio || '16:9').trim();
+    if (clean === '16:9') {
+      return ['16:9', 'Ngang (16:9)', 'Khung ngang', 'Landscape'];
+    }
+    if (clean === '9:16') {
+      return ['9:16', 'Dọc (9:16)', 'Khung dọc', 'Portrait'];
+    }
+    if (clean === '1:1') {
+      return ['1:1', 'Vuông', 'Square'];
+    }
+    if (clean === '4:3') {
+      return ['4:3', 'Ngang (4:3)'];
+    }
+    if (clean === '3:4') {
+      return ['3:4', 'Dọc (3:4)'];
+    }
+    return [clean];
+  }
+
+  /**
+   * Step B: Enforces and DOM-verifies the aspect ratio (`16:9` default) on EVERY image,
+   * because Google Flow resets the ratio when navigating to each Filmstrip thumbnail.
+   */
+  private async enforceAspectRatioEveryImage(
+    page: Page,
+    targetAspectRatio: string,
+    ctrl: TaskController,
+  ): Promise<{
+    ok: boolean;
+    confirmed: boolean;
+    skippedOriginal: boolean;
+    reason?: string;
+  }> {
+    const cleanRatio = (targetAspectRatio || '').trim();
+    if (
+      !cleanRatio ||
+      cleanRatio === 'Gốc' ||
+      cleanRatio.toLowerCase() === 'original'
+    ) {
+      return { ok: true, confirmed: true, skippedOriginal: true };
+    }
+
+    const candidates = this.getAspectRatioLabelCandidates(cleanRatio);
+    let lastReason = `Không tìm thấy tùy chọn khung "${cleanRatio}" trong bảng cấu hình.`;
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await this.checkPauseOrStop(ctrl);
+      const opened = await this.openPickerPopoverSafely(page, ctrl);
+      if (!opened) {
+        lastReason = 'Không mở được Popover cấu hình Google Flow.';
+        await this.interruptibleSleep(ctrl, 300);
+        continue;
+      }
+
+      const inspectAndMaybeClick = async (doClick: boolean) =>
+        page
+          .evaluate(
+            ({ labels, wantClick }) => {
+              const container = document.querySelector('.cdk-overlay-container');
+              if (!container) {
+                return { found: false, active: false, matchedText: '' };
+              }
+
+              const norm = (s: string) => s.replace(/\s+/g, ' ').trim();
+              const isMatch = (txt: string) => {
+                const lower = norm(txt).toLowerCase();
+                if (!lower || lower.length > 60) return false;
+                return labels.some((lbl) => lower.includes(lbl.toLowerCase()));
+              };
+
+              const isElActive = (el: HTMLElement): boolean => {
+                const ariaChecked = el.getAttribute('aria-checked');
+                const ariaSelected = el.getAttribute('aria-selected');
+                const ariaPressed = el.getAttribute('aria-pressed');
+                const dataState = (
+                  el.getAttribute('data-state') || ''
+                ).toLowerCase();
+                const cls = (el.className || '').toString().toLowerCase();
+                if (
+                  ariaChecked === 'true' ||
+                  ariaSelected === 'true' ||
+                  ariaPressed === 'true' ||
+                  dataState === 'checked' ||
+                  dataState === 'on' ||
+                  dataState === 'active' ||
+                  cls.includes('mat-button-toggle-checked') ||
+                  /\b(active|selected|checked)\b/.test(cls)
+                ) {
+                  return true;
+                }
+                const hostToggle = el.closest('mat-button-toggle');
+                if (
+                  hostToggle &&
+                  (hostToggle.className || '')
+                    .toLowerCase()
+                    .includes('mat-button-toggle-checked')
+                ) {
+                  return true;
+                }
+                return false;
+              };
+
+              const controls = Array.from(
+                container.querySelectorAll(
+                  'mat-button-toggle button, mat-button-toggle, button, [role="radio"], [role="tab"], [role="button"]',
+                ),
+              ) as HTMLElement[];
+
+              // Duyệt từ cuối lên để ưu tiên nút trong popover mới mở nhất
+              for (let i = controls.length - 1; i >= 0; i--) {
+                const el = controls[i];
+                const r = el.getBoundingClientRect();
+                if (r.width <= 0 || r.height <= 0) continue;
+                // Không nhầm với nút dropdown chọn model
+                const txt = norm(el.innerText || el.textContent || '');
+                if (/Nano|Imagen/i.test(txt)) continue;
+                if (!isMatch(txt)) continue;
+
+                const active = isElActive(el);
+                if (!active && wantClick) {
+                  el.click();
+                }
+                return { found: true, active, matchedText: txt };
+              }
+              return { found: false, active: false, matchedText: '' };
+            },
+            { labels: candidates, wantClick: doClick },
+          )
+          .catch(() => ({ found: false, active: false, matchedText: '' }));
+
+      // 1. Kiểm tra trước trên các nút/tab chọn khung hình trực tiếp
+      const preCheck = await inspectAndMaybeClick(false);
+      if (preCheck.found && preCheck.active) {
+        return { ok: true, confirmed: true, skippedOriginal: false };
+      }
+
+      if (preCheck.found && !preCheck.active) {
+        // Click bằng Playwright Locator lẫn JS click để chắc chắn kích hoạt Ripple/Angular state
+        const ratioBtn = page
+          .locator(
+            '.cdk-overlay-container mat-button-toggle, .cdk-overlay-container button, .cdk-overlay-container [role="radio"], .cdk-overlay-container [role="tab"], .cdk-overlay-container [role="button"]',
+          )
+          .filter({ hasText: cleanRatio })
+          .last();
+
+        if (await ratioBtn.isVisible().catch(() => false)) {
+          try {
+            await ratioBtn.click({ force: true, timeout: 3000 });
+          } catch {
+            await inspectAndMaybeClick(true);
+          }
+        } else {
+          await inspectAndMaybeClick(true);
+        }
+
+        await this.interruptibleSleep(ctrl, 250);
+        const postCheck = await inspectAndMaybeClick(false);
+        if (postCheck.found && postCheck.active) {
+          return { ok: true, confirmed: true, skippedOriginal: false };
+        }
+        lastReason = `Đã bấm "${preCheck.matchedText || cleanRatio}" nhưng trạng thái active trên DOM chưa bật.`;
+      } else {
+        // 2. Fallback: trường hợp Google Flow đặt tỷ lệ khung hình trong dropdown/combobox riêng
+        const ratioCombo = page
+          .locator(
+            '.cdk-overlay-container mat-select, .cdk-overlay-container [role="combobox"]',
+          )
+          .filter({
+            hasNotText: /Nano|Imagen/i,
+          })
+          .first();
+
+        if (await ratioCombo.isVisible().catch(() => false)) {
+          const comboTxt = (await ratioCombo.innerText().catch(() => '')).trim();
+          if (
+            candidates.some((c) =>
+              comboTxt.toLowerCase().includes(c.toLowerCase()),
+            )
+          ) {
+            return { ok: true, confirmed: true, skippedOriginal: false };
+          }
+          await ratioCombo.click({ force: true, timeout: 3000 }).catch(() => undefined);
+          await this.interruptibleSleep(ctrl, 300);
+
+          const opt = page
+            .locator(
+              '.cdk-overlay-container mat-option, .cdk-overlay-container [role="option"], .cdk-overlay-container [role="menuitem"]',
+            )
+            .filter({ hasText: cleanRatio })
+            .first();
+          if (await opt.isVisible().catch(() => false)) {
+            await opt.click({ force: true, timeout: 3000 }).catch(() => undefined);
+            await this.interruptibleSleep(ctrl, 250);
+            const afterComboTxt = (
+              await ratioCombo.innerText().catch(() => '')
+            ).trim();
+            if (
+              candidates.some((c) =>
+                afterComboTxt.toLowerCase().includes(c.toLowerCase()),
+              )
+            ) {
+              return { ok: true, confirmed: true, skippedOriginal: false };
+            }
+          }
         }
       }
 
-      await pickerPanel
-        .waitFor({ state: 'hidden', timeout: 2500 })
-        .catch(() => undefined);
       await this.interruptibleSleep(ctrl, 250);
-    } catch (err) {
-      if (ctrl.stopped || (err instanceof Error && err.message === '__STOPPED__')) {
-        throw err;
-      }
-      const msg = err instanceof Error ? err.message : String(err);
-      this.addLog(
-        'task1',
-        'warn',
-        `⚠️ Bỏ qua cảnh báo lúc cấu hình Model/Tỷ lệ (vẫn tiếp tục điền Prompt): ${msg}`,
-      );
-    } finally {
-      await this.closeFloatingMenusIfOpen(page);
     }
+
+    return {
+      ok: false,
+      confirmed: false,
+      skippedOriginal: false,
+      reason: lastReason,
+    };
   }
 
   private async submitPromptForOpenEditor(
@@ -3014,8 +3244,14 @@ export class GoogleFlowService {
     config: FlowTask1Config,
     ctrl: TaskController,
     imageName: string,
-    shouldConfigureModel: boolean,
-  ): Promise<{ ok: boolean; driftedOut?: boolean }> {
+    imageOrderIndex: number,
+  ): Promise<{
+    ok: boolean;
+    driftedOut?: boolean;
+    modelChanged?: boolean;
+    ratioConfirmed?: boolean;
+    ratioSkippedOriginal?: boolean;
+  }> {
     if (!(await this.isInEditorView(page))) {
       return { ok: false, driftedOut: true };
     }
@@ -3036,21 +3272,68 @@ export class GoogleFlowService {
       );
     }
 
-    // CHỈ cấu hình Model & Khung hình 1 lần duy nhất ở ảnh đầu tiên (nếu chưa cấu hình)
-    if (shouldConfigureModel) {
-      await this.configureModelAndRatioInEditor(
+    // Nghỉ đệm 500ms để Google Flow hoàn tất hydrate & reset khung hình nội bộ của ảnh mới
+    await this.interruptibleSleep(ctrl, 500);
+
+    const targetModel = config.model || 'Nano Banana Pro';
+    const targetRatio = config.aspectRatio || '16:9';
+
+    // Bước A: Chọn Model TRƯỚC (ảnh đầu hoặc nếu bị lệch tên Model)
+    let modelChanged = false;
+    try {
+      const modelRes = await this.ensureModelOnce(
         page,
-        config.model || 'Nano Banana Pro',
-        config.aspectRatio || '16:9',
+        targetModel,
         ctrl,
+        imageOrderIndex === 1,
       );
-      if (!(await this.isInEditorView(page))) {
-        return { ok: false, driftedOut: true };
+      modelChanged = modelRes.changed;
+      if (modelChanged) {
+        await this.interruptibleSleep(ctrl, 400);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.addLog(
+        'task1',
+        'warn',
+        `⚠️ Cảnh báo chọn Model (${targetModel}) trên "${imageName}": ${msg}`,
+      );
+    }
+
+    // Bước B: Chọn & xác nhận lại Khung ảnh (mặc định 16:9) trên MỌI TẤM ẢNH SAU KHI MODEL ĐÃ ỔN ĐỊNH
+    let ratioConfirmed = false;
+    let ratioSkippedOriginal = false;
+    if (config.enforceAspectRatioPerImage !== false) {
+      try {
+        const ratioRes = await this.enforceAspectRatioEveryImage(
+          page,
+          targetRatio,
+          ctrl,
+        );
+        ratioConfirmed = ratioRes.confirmed;
+        ratioSkippedOriginal = ratioRes.skippedOriginal;
+        if (!ratioRes.confirmed && !ratioRes.skippedOriginal) {
+          this.addLog(
+            'task1',
+            'warn',
+            `⚠️ [Ảnh #${imageOrderIndex}] Cảnh báo chưa xác nhận được khung ${targetRatio} cho "${imageName}": ${ratioRes.reason || 'Unknown'}`,
+          );
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.addLog(
+          'task1',
+          'warn',
+          `⚠️ [Ảnh #${imageOrderIndex}] Lỗi khi ép khung ${targetRatio} trên "${imageName}": ${msg}`,
+        );
       }
     }
 
-    // Đảm bảo không còn overlay nào đè lên trước khi focus vào div.ProseMirror
-    await this.closeFloatingMenusIfOpen(page);
+    // Bước C: Đóng sạch Popover cấu hình trước khi focus ô Prompt & bấm Gửi
+    await this.closePickerPopoverCleanly(page, ctrl);
+    if (!(await this.isInEditorView(page))) {
+      return { ok: false, driftedOut: true };
+    }
 
     const maxAttempts = 4;
     const backoffMs = [12000, 15000, 15000, 15000];
@@ -3100,7 +3383,12 @@ export class GoogleFlowService {
       const errText = await this.hasFlowErrorSnackbar(page);
       const sbState = await this.readFlowSnackbarState(page);
       if (!errText && !sbState.hasErrorIcon) {
-        return { ok: true };
+        return {
+          ok: true,
+          modelChanged,
+          ratioConfirmed,
+          ratioSkippedOriginal,
+        };
       }
 
       const reason = errText || sbState.text || 'Google Flow báo lỗi / quá tải';
@@ -3125,12 +3413,22 @@ export class GoogleFlowService {
         const afterErr = await this.hasFlowErrorSnackbar(page);
         const afterSb = await this.readFlowSnackbarState(page);
         if (!afterErr && !afterSb.hasErrorIcon) {
-          return { ok: true };
+          return {
+            ok: true,
+            modelChanged,
+            ratioConfirmed,
+            ratioSkippedOriginal,
+          };
         }
       }
     }
 
-    return { ok: false };
+    return {
+      ok: false,
+      modelChanged,
+      ratioConfirmed,
+      ratioSkippedOriginal,
+    };
   }
 
   private async runTask1AutoPrompt(config: FlowTask1Config) {
@@ -3141,7 +3439,6 @@ export class GoogleFlowService {
     const checkedTailKeys = new Set<string>();
     const justSubmittedSeenCount = new Map<string, number>();
     let lastValidEditUrl = '';
-    let isModelConfigured = false;
     const smartBoundaryStop = config.smartBoundaryStop ?? true;
     const EARLY_STOP_THRESHOLD = 3;
 
@@ -3284,31 +3581,45 @@ export class GoogleFlowService {
             if (headConsecutiveDone >= 2) break;
           } else {
             headConsecutiveDone = 0;
-            this.task1State.step = `⚡ [Pha A] Đang nhập Prompt cho ảnh đầu chưa sửa "${info.imageName}"...`;
+            const imgNum = this.task1State.processed + 1;
+            const totalLabel =
+              this.task1State.total > 0 ? String(this.task1State.total) : '?';
+            const usedModel = config.model || 'Nano Banana Pro';
+            const usedRatio = config.aspectRatio || '16:9';
+
+            this.task1State.step = `⚡ [Pha A] Đang cấu hình & nhập Prompt cho ảnh #${imgNum} "${info.imageName}"...`;
             this.gateway.emitTask1({ ...this.task1State });
 
             const submitRes = await this.submitPromptForOpenEditor(
               page,
               {
                 ...config,
-                model: config.model || 'Nano Banana Pro',
-                aspectRatio: config.aspectRatio || '16:9',
+                model: usedModel,
+                aspectRatio: usedRatio,
               },
               this.task1Ctrl,
               info.imageName,
-              !isModelConfigured,
+              imgNum,
             );
 
             if (submitRes.driftedOut) continue;
-            isModelConfigured = true;
 
             if (submitRes.ok) {
               submittedIds.add(editId);
               this.task1State.processed += 1;
+              const ratioStatus = submitRes.ratioSkippedOriginal
+                ? 'Khung gốc'
+                : submitRes.ratioConfirmed
+                  ? `Chọn khung ${usedRatio} (Đã xác nhận)`
+                  : `Khung ${usedRatio} (Chưa xác nhận DOM)`;
+              const prefix =
+                imgNum === 1 || submitRes.modelChanged
+                  ? `[Ảnh ${this.task1State.processed}/${totalLabel}] Đã thiết lập Model: ${usedModel} + ${ratioStatus}`
+                  : `[Ảnh ${this.task1State.processed}/${totalLabel}] Giữ nguyên Model (${usedModel}) • Đã chọn lại ${usedRatio} (${submitRes.ratioConfirmed ? 'Đã xác nhận' : submitRes.ratioSkippedOriginal ? 'Khung gốc' : 'Chưa xác nhận DOM'})`;
               this.addLog(
                 'task1',
                 'success',
-                `✅ [Pha A] Đã gửi Prompt cho "${info.imageName}" (${this.task1State.processed} ảnh).`,
+                `✅ [Pha A] ${prefix} → Đã gửi Prompt ("${info.imageName}")`,
               );
             } else {
               this.task1State.failed += 1;
@@ -3494,34 +3805,47 @@ export class GoogleFlowService {
           }
         } else {
           consecutiveEditedCount = 0;
-          this.task1State.step = `Đang nhập Prompt cho "${info.imageName}"...`;
+          const imgNum = this.task1State.processed + 1;
+          const totalLabel =
+            this.task1State.total > 0 ? String(this.task1State.total) : '?';
+          const usedModel = config.model || 'Nano Banana Pro';
+          const usedRatio = config.aspectRatio || '16:9';
+
+          this.task1State.step = `Đang cấu hình & nhập Prompt cho ảnh #${imgNum} "${info.imageName}"...`;
           this.gateway.emitTask1({ ...this.task1State });
 
           const submitRes = await this.submitPromptForOpenEditor(
             page,
             {
               ...config,
-              model: config.model || 'Nano Banana Pro',
-              aspectRatio: config.aspectRatio || '16:9',
+              model: usedModel,
+              aspectRatio: usedRatio,
             },
             this.task1Ctrl,
             info.imageName,
-            !isModelConfigured,
+            imgNum,
           );
 
           if (submitRes.driftedOut) {
             continue;
           }
 
-          isModelConfigured = true;
-
           if (submitRes.ok) {
             submittedIds.add(editId);
             this.task1State.processed += 1;
+            const ratioStatus = submitRes.ratioSkippedOriginal
+              ? 'Khung gốc'
+              : submitRes.ratioConfirmed
+                ? `Đã xác nhận khung ${usedRatio}`
+                : `Khung ${usedRatio} (Chưa xác nhận DOM)`;
+            const summary =
+              imgNum === 1 || submitRes.modelChanged
+                ? `[Ảnh ${this.task1State.processed}/${totalLabel}] Đã thiết lập Model: ${usedModel} + Chọn khung ${usedRatio} (${submitRes.ratioConfirmed ? 'Đã xác nhận' : ratioStatus})`
+                : `[Ảnh ${this.task1State.processed}/${totalLabel}] Giữ nguyên Model (${usedModel}) • Đã chọn lại khung ${usedRatio} (${submitRes.ratioConfirmed ? 'Đã xác nhận' : ratioStatus})`;
             this.addLog(
               'task1',
               'success',
-              `✅ Đã gửi Prompt cho "${info.imageName}" (${this.task1State.processed} ảnh) ➔ Google Flow tự đẩy lên đầu trái!`,
+              `✅ ${summary} → Đã gửi Prompt ("${info.imageName}")`,
             );
           } else {
             checkedTailKeys.add(slotKey);
