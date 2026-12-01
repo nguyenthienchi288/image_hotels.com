@@ -503,6 +503,10 @@ export interface FlowTask1Config {
   startFromFirstInFilmstrip?: boolean;
   smartBoundaryStop?: boolean;
   enforceAspectRatioPerImage?: boolean;
+  safeWaitMode?: boolean;
+  maxWaitTimeoutSec?: number;
+  retryOnGenError?: boolean;
+  delayAfterCompleteMs?: number;
 }
 
 export type FallbackResolutionPolicy =
@@ -1053,6 +1057,9 @@ export interface MultiStationConfig {
   delayMs: number;
   waitAfterTask1Sec: number;
   jpegQuality: number;
+  safeWaitMode: boolean;
+  maxWaitTimeoutSec: number;
+  retryOnGenError: boolean;
 }
 
 export interface SavedFolderLinkEntry {

@@ -88,6 +88,9 @@ const DEFAULT_CONFIG: MultiStationConfig = {
   delayMs: 2000,
   waitAfterTask1Sec: 25,
   jpegQuality: 95,
+  safeWaitMode: true,
+  maxWaitTimeoutSec: 180,
+  retryOnGenError: true,
 };
 
 const ASPECT_RATIO_OPTIONS: Array<{
@@ -597,6 +600,17 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
                 : config.routingMode === 'quality_pro'
                   ? '💎 100% Nano Banana Pro'
                   : '⚡ 100% Nano Banana 2.1'}
+            </span>
+            <span
+              className={`rounded-lg border px-2.5 py-1 font-semibold ${
+                config.safeWaitMode
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                  : 'border-slate-200 bg-slate-50 text-slate-600'
+              }`}
+            >
+              {config.safeWaitMode
+                ? `🛡️ An toàn: Đợi 100% (tối đa ${config.maxWaitTimeoutSec}s)`
+                : `⚡ Liên hoàn nhanh (${config.delayMs}ms)`}
             </span>
             <span className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-medium text-slate-600">
               ⏱️ Đợi sau Task 1: {config.waitAfterTask1Sec}s • Delay:{' '}
@@ -1303,6 +1317,106 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
               <FolderOpen className="h-4 w-4 text-amber-500" />
               Mở thư mục đầu ra
             </button>
+          )}
+        </div>
+
+        {/* Công tắc Chế độ An Toàn (Safe Sequential Mode) cho Task 1 Đa Thư Mục */}
+        <div
+          className={`rounded-xl border px-3.5 py-2.5 transition ${
+            config.safeWaitMode
+              ? 'border-emerald-300 bg-emerald-50/70'
+              : 'border-slate-200 bg-slate-50'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={config.safeWaitMode}
+                disabled={isRunning}
+                onClick={() =>
+                  setConfig((p) => ({ ...p, safeWaitMode: !p.safeWaitMode }))
+                }
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-50 ${
+                  config.safeWaitMode ? 'bg-emerald-600' : 'bg-slate-300'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                    config.safeWaitMode ? 'translate-x-4' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+              <button
+                type="button"
+                disabled={isRunning}
+                onClick={() =>
+                  setConfig((p) => ({ ...p, safeWaitMode: !p.safeWaitMode }))
+                }
+                className="text-left text-xs font-bold text-slate-900 cursor-pointer disabled:opacity-60"
+              >
+                🛡️ Chế độ An Toàn (Đợi từng ảnh tạo xong 100% rồi mới qua ảnh kế tiếp)
+              </button>
+            </div>
+
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                config.safeWaitMode
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-slate-200 text-slate-700'
+              }`}
+            >
+              {config.safeWaitMode ? 'ĐANG BẬT' : 'ĐANG TẮT'}
+            </span>
+          </div>
+
+          {config.safeWaitMode ? (
+            <div className="mt-2 flex flex-wrap items-center gap-4 border-t border-emerald-200/70 pt-2 text-[11px] text-emerald-950">
+              <label className="inline-flex items-center gap-1.5 font-semibold">
+                <span>Chờ tối đa:</span>
+                <input
+                  type="number"
+                  min={30}
+                  max={600}
+                  step={10}
+                  disabled={isRunning}
+                  value={config.maxWaitTimeoutSec}
+                  onChange={(e) =>
+                    setConfig((p) => ({
+                      ...p,
+                      maxWaitTimeoutSec: Math.min(
+                        600,
+                        Math.max(30, Number(e.target.value) || 180),
+                      ),
+                    }))
+                  }
+                  className="w-16 rounded-lg border border-emerald-300 bg-white px-2 py-0.5 text-center font-mono text-xs font-bold text-slate-900"
+                />
+                <span>giây/ảnh</span>
+              </label>
+
+              <label className="inline-flex cursor-pointer items-center gap-1.5 font-semibold select-none">
+                <span>Thử lại nếu lỗi:</span>
+                <input
+                  type="checkbox"
+                  disabled={isRunning}
+                  checked={config.retryOnGenError}
+                  onChange={(e) =>
+                    setConfig((p) => ({
+                      ...p,
+                      retryOnGenError: e.target.checked,
+                    }))
+                  }
+                  className="h-3.5 w-3.5 rounded border-emerald-400 text-emerald-600"
+                />
+                <span>1 lần</span>
+              </label>
+            </div>
+          ) : (
+            <p className="mt-1.5 text-[11px] text-slate-500">
+              ⚡ Chế độ Liên hoàn nhanh: gửi Prompt xong nghỉ {config.delayMs}ms rồi qua ảnh kế tiếp.
+            </p>
           )}
         </div>
 

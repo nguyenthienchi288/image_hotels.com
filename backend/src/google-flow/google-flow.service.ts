@@ -28,6 +28,14 @@ import {
   ReplyResolutionFallbackPayload,
   Task2DownloadMode,
 } from './google-flow.types';
+import {
+  FlowGenerationProbe,
+  PreSubmitSnapshot,
+  detectGenerationStarted,
+  evaluateGenerationComplete,
+  formatSafeWaitStepText,
+  shouldEmitSafeWaitLog,
+} from './safe-wait-evaluator';
 
 interface TaskController {
   paused: boolean;
@@ -551,10 +559,19 @@ export class GoogleFlowService {
       startedAt: Date.now(),
     };
     this.gateway.emitTask1({ ...this.task1State });
+    const isSafeMode = config.safeWaitMode ?? true;
+    const maxTimeoutSec = Math.min(
+      600,
+      Math.max(30, Math.round(config.maxWaitTimeoutSec ?? 180)),
+    );
     this.addLog(
       'task1',
       'info',
-      `Bắt đầu Công việc 1 (Model: ${config.model}, Khung: ${config.aspectRatio}, Delay: ${config.delayMs}ms)`,
+      `Bắt đầu Công việc 1 (${
+        isSafeMode
+          ? `🛡️ Chế độ An Toàn - Đợi tạo xong 100%, chờ tối đa ${maxTimeoutSec}s/ảnh`
+          : `⚡ Chế độ Liên hoàn nhanh, Delay: ${config.delayMs}ms`
+      } • Model: ${config.model}, Khung: ${config.aspectRatio})`,
     );
 
     void this.runTask1AutoPrompt(config);
@@ -3239,6 +3256,528 @@ export class GoogleFlowService {
     };
   }
 
+  private async probeCurrentGenerationState(
+    page: Page,
+  ): Promise<FlowGenerationProbe> {
+    return page
+      .evaluate(() => {
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const url = window.location.href;
+        const inEditor = /\/edit\//i.test(url);
+
+        const isVisible = (el: Element): boolean => {
+          const st = window.getComputedStyle(el);
+          if (
+            st.display === 'none' ||
+            st.visibility === 'hidden' ||
+            parseFloat(st.opacity || '1') === 0
+          ) {
+            return false;
+          }
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        };
+
+        // 1. Scan percent text nodes (/^\s*\d{1,3}%\s*$/) in history panel and center stage
+        let percentValue: number | null = null;
+        let percentText: string | null = null;
+        const percentRe = /^\s*(\d{1,3})%\s*$/;
+        const textCandidates = Array.from(
+          document.querySelectorAll(
+            'flow-editor-history-panel span, flow-editor-history-panel div, flow-editor-history-panel p, span, div, p',
+          ),
+        );
+        for (let i = 0; i < textCandidates.length; i++) {
+          const el = textCandidates[i];
+          if (el.childElementCount > 0) continue;
+          if (
+            el.closest(
+              'flow-editor-header, flow-footer-disclaimer, flow-edit-image-prompt-box, .cdk-overlay-container',
+            )
+          ) {
+            continue;
+          }
+          if (!isVisible(el)) continue;
+          const r = el.getBoundingClientRect();
+          if (r.top < 75) continue;
+          const txt = (el.textContent || '').trim();
+          const m = txt.match(percentRe);
+          if (m) {
+            const pct = Number(m[1]);
+            if (Number.isFinite(pct) && pct >= 0 && pct <= 100) {
+              percentValue = pct;
+              percentText = txt;
+              break;
+            }
+          }
+        }
+
+        // 2. Check active Filmstrip thumb + history/center aria-busy, progressbar, shimmer/loading
+        const activeRailBtn = document.querySelector(
+          'flow-navigation-rail button.thumbnail-button.active, flow-navigation-rail button[aria-current="true"]',
+        );
+        const activeThumbBusy =
+          activeRailBtn?.getAttribute('aria-busy') === 'true';
+
+        const stageBusyNodes = Array.from(
+          document.querySelectorAll('[aria-busy="true"]'),
+        ).filter((el) => {
+          if (
+            el.closest(
+              'flow-navigation-rail, flow-editor-header, flow-footer-disclaimer, .cdk-overlay-container',
+            )
+          ) {
+            return false;
+          }
+          return isVisible(el);
+        });
+        const hasAriaBusy = activeThumbBusy || stageBusyNodes.length > 0;
+
+        const hasProgressbar = Array.from(
+          document.querySelectorAll(
+            '[role="progressbar"], mat-spinner, mat-progress-bar',
+          ),
+        ).some((el) => {
+          if (
+            el.closest(
+              'flow-editor-header, flow-footer-disclaimer, .cdk-overlay-container, .flow-snackbar-panel, mat-snack-bar-container',
+            )
+          ) {
+            return false;
+          }
+          if (!isVisible(el)) return false;
+          return el.getBoundingClientRect().top >= 75;
+        });
+
+        const hasShimmerOrLoadingClass = Array.from(
+          document.querySelectorAll(
+            'flow-editor-history-panel [class*="shimmer" i], flow-editor-history-panel [class*="skeleton" i], flow-editor-history-panel [class*="loading" i], main [class*="shimmer" i], main [class*="skeleton" i]',
+          ),
+        ).some((el) => {
+          if (
+            el.closest(
+              'flow-editor-header, flow-footer-disclaimer, flow-edit-image-prompt-box, .cdk-overlay-container, flow-navigation-rail',
+            )
+          ) {
+            return false;
+          }
+          if (!isVisible(el)) return false;
+          const r = el.getBoundingClientRect();
+          return r.width >= 40 && r.height >= 40 && r.top >= 75;
+        });
+
+        // 3. Center main canvas <img>
+        let mainImgPresent = false;
+        let mainImgComplete = false;
+        let mainImgWidth = 0;
+        let mainImgHeight = 0;
+        let mainImgSrc = '';
+        let bestMainArea = 0;
+
+        const imgs = Array.from(document.querySelectorAll('img'));
+        for (const el of imgs) {
+          if (
+            el.closest(
+              'flow-navigation-rail, flow-editor-history-panel, flow-editor-header, flow-edit-image-prompt-box, .cdk-overlay-container, mat-sidenav',
+            )
+          ) {
+            continue;
+          }
+          if (!isVisible(el)) continue;
+          const r = el.getBoundingClientRect();
+          if (r.top < 70 || r.width < 120 || r.height < 80) continue;
+          const img = el as HTMLImageElement;
+          const area = r.width * r.height;
+          if (area > bestMainArea) {
+            bestMainArea = area;
+            mainImgPresent = true;
+            mainImgComplete = Boolean(img.complete);
+            mainImgWidth = img.naturalWidth || 0;
+            mainImgHeight = img.naturalHeight || 0;
+            mainImgSrc = img.currentSrc || img.src || '';
+          }
+        }
+
+        // 4. Right history panel state (flow-editor-history-panel)
+        const histPanel = document.querySelector('flow-editor-history-panel');
+        const histRect = histPanel?.getBoundingClientRect();
+        const historyPanelOpen = Boolean(
+          histPanel && histRect && histRect.width > 80 && histRect.height > 80,
+        );
+        let historyCardCount = 0;
+        let historyLoadedImgCount = 0;
+        let historyPlaceholderCardCount = 0;
+        const historyImgSrcs: string[] = [];
+
+        if (histPanel && historyPanelOpen) {
+          let cards = Array.from(
+            histPanel.querySelectorAll('flow-editor-history-step-image'),
+          ).filter((el) => {
+            const r = el.getBoundingClientRect();
+            return r.width >= 60 && r.height >= 40;
+          });
+          if (cards.length === 0) {
+            cards = Array.from(
+              histPanel.querySelectorAll('flow-tile-container, flow-image-tile'),
+            ).filter((el) => {
+              const r = el.getBoundingClientRect();
+              return r.width >= 60 && r.height >= 40;
+            });
+          }
+          historyCardCount = cards.length;
+          for (const card of cards) {
+            const cardImgs = Array.from(
+              card.querySelectorAll('img'),
+            ) as HTMLImageElement[];
+            const loaded = cardImgs.find(
+              (im) =>
+                im.complete &&
+                im.naturalWidth > 150 &&
+                Boolean(im.currentSrc || im.src),
+            );
+            if (loaded) {
+              historyLoadedImgCount += 1;
+              historyImgSrcs.push(loaded.currentSrc || loaded.src || '');
+            } else {
+              historyPlaceholderCardCount += 1;
+            }
+          }
+        }
+
+        // 5. Header top-right Download button state (↓)
+        let downloadBtnFound = false;
+        let downloadBtnDisabled = false;
+        const allBtns = Array.from(
+          document.querySelectorAll('button, [role="button"]'),
+        ) as HTMLElement[];
+        const headerBtns = allBtns
+          .map((btn) => {
+            const r = btn.getBoundingClientRect();
+            if (r.width === 0 || r.height === 0 || r.top < 0 || r.bottom > 95 || r.left < vw * 0.4) {
+              return null;
+            }
+            const iconText = Array.from(btn.querySelectorAll('mat-icon'))
+              .map((m) => (m.textContent || '').trim().toLowerCase())
+              .join(' ');
+            const aria = (btn.getAttribute('aria-label') || '').trim();
+            const tooltip = (btn.getAttribute('mattooltip') || '').trim();
+            return { btn, left: r.left, iconText, aria, tooltip };
+          })
+          .filter((x): x is NonNullable<typeof x> => Boolean(x))
+          .sort((a, b) => a.left - b.left);
+
+        const dlEntry =
+          headerBtns.find((b) =>
+            /\b(download|file_download|download_2|save_alt|arrow_downward)\b/.test(
+              b.iconText,
+            ),
+          ) ||
+          headerBtns.find((b) =>
+            /tải xuống|download/i.test(`${b.aria} ${b.tooltip}`),
+          );
+        if (dlEntry) {
+          downloadBtnFound = true;
+          const st = window.getComputedStyle(dlEntry.btn);
+          downloadBtnDisabled =
+            Boolean((dlEntry.btn as HTMLButtonElement).disabled) ||
+            dlEntry.btn.getAttribute('aria-disabled') === 'true' ||
+            dlEntry.btn.classList.contains('mat-mdc-button-disabled') ||
+            parseFloat(st.opacity || '1') < 0.5 ||
+            st.pointerEvents === 'none';
+        }
+
+        // 6. Inline card/toast error text inside history panel / stage
+        let inlineErrorText: string | null = null;
+        const inlineErrorRe =
+          /không thể tạo|đã xảy ra lỗi|something went wrong|couldn['’]?t generate|could not generate|unable to generate|generation failed|failed to generate|vi phạm chính sách|violates .* policy/i;
+        const errorNodes = Array.from(
+          document.querySelectorAll(
+            'flow-editor-history-panel p, flow-editor-history-panel span, flow-editor-history-panel div, [role="alert"], [role="status"]',
+          ),
+        );
+        for (const node of errorNodes) {
+          if (node.childElementCount > 0) continue;
+          if (
+            node.closest(
+              'flow-footer-disclaimer, flow-edit-image-prompt-box, flow-editor-header, flow-navigation-rail',
+            )
+          ) {
+            continue;
+          }
+          if (!isVisible(node)) continue;
+          const txt = (node.textContent || '').replace(/\s+/g, ' ').trim();
+          if (txt && txt.length <= 240 && inlineErrorRe.test(txt)) {
+            inlineErrorText = txt;
+            break;
+          }
+        }
+
+        // 7. Prompt input empty check
+        const inputEl = document.querySelector(
+          'flow-edit-image-prompt-box div.ProseMirror[contenteditable="true"], flow-edit-image-prompt-box textarea',
+        ) as HTMLElement | null;
+        const promptInputEmpty = inputEl
+          ? ((inputEl as HTMLTextAreaElement).value ??
+              inputEl.innerText ??
+              inputEl.textContent ??
+              '')
+              .trim().length === 0
+          : true;
+
+        void vh;
+        return {
+          url,
+          inEditor,
+          percentValue,
+          percentText,
+          hasAriaBusy,
+          hasProgressbar,
+          hasShimmerOrLoadingClass,
+          mainImgPresent,
+          mainImgComplete,
+          mainImgWidth,
+          mainImgHeight,
+          mainImgSrc,
+          historyPanelOpen,
+          historyCardCount,
+          historyLoadedImgCount,
+          historyPlaceholderCardCount,
+          historyImgSrcs,
+          downloadBtnFound,
+          downloadBtnDisabled,
+          inlineErrorText,
+          promptInputEmpty,
+        };
+      })
+      .catch(() => ({
+        url: page.url(),
+        inEditor: /\/edit\//i.test(page.url()),
+        percentValue: null,
+        percentText: null,
+        hasAriaBusy: false,
+        hasProgressbar: false,
+        hasShimmerOrLoadingClass: false,
+        mainImgPresent: false,
+        mainImgComplete: false,
+        mainImgWidth: 0,
+        mainImgHeight: 0,
+        mainImgSrc: '',
+        historyPanelOpen: false,
+        historyCardCount: 0,
+        historyLoadedImgCount: 0,
+        historyPlaceholderCardCount: 0,
+        historyImgSrcs: [],
+        downloadBtnFound: false,
+        downloadBtnDisabled: false,
+        inlineErrorText: null,
+        promptInputEmpty: true,
+      }));
+  }
+
+  private async capturePreSubmitSnapshot(
+    page: Page,
+  ): Promise<PreSubmitSnapshot> {
+    const probe = await this.probeCurrentGenerationState(page);
+    return {
+      url: probe.url,
+      mainImgSrc: probe.mainImgSrc,
+      historyPanelOpen: probe.historyPanelOpen,
+      historyCardCount: probe.historyCardCount,
+      historyLoadedImgCount: probe.historyLoadedImgCount,
+      historyImgSrcs: probe.historyImgSrcs,
+      downloadBtnFound: probe.downloadBtnFound,
+      downloadBtnDisabled: probe.downloadBtnDisabled,
+      capturedAt: Date.now(),
+    };
+  }
+
+  async waitForCurrentImageGenerationComplete(
+    page: Page,
+    preSubmitSnapshot: PreSubmitSnapshot,
+    options: {
+      ctrl: TaskController;
+      imageName: string;
+      currentIndex: number;
+      totalLabel: string;
+      maxWaitTimeoutSec: number;
+      delayAfterCompleteMs: number;
+    },
+  ): Promise<{
+    status: 'completed' | 'timeout' | 'error';
+    elapsedSec: number;
+    reason?: string;
+  }> {
+    const {
+      ctrl,
+      imageName,
+      currentIndex,
+      totalLabel,
+      maxWaitTimeoutSec,
+      delayAfterCompleteMs,
+    } = options;
+    const waitStartMs = Date.now();
+    const maxWaitMs =
+      Math.min(600, Math.max(30, Math.round(maxWaitTimeoutSec || 180))) * 1000;
+    const settleDelayMs = Math.max(200, Math.round(delayAfterCompleteMs ?? 800));
+
+    let sawLoadingSignal = false;
+    let alreadyRenderedNew = false;
+
+    // ==================== PHA 1 (0s - 10s): XÁC NHẬN GOOGLE FLOW ĐÃ BẮT ĐẦU TẠO ẢNH ====================
+    const phase1EndMs = waitStartMs + 10000;
+    while (Date.now() < phase1EndMs) {
+      await this.checkPauseOrStop(ctrl);
+
+      const probe = await this.probeCurrentGenerationState(page);
+      const errSnack = await this.hasFlowErrorSnackbar(page);
+      const sbState = await this.readFlowSnackbarState(page);
+      const fatalErr =
+        probe.inlineErrorText ||
+        errSnack ||
+        (sbState.hasErrorIcon ? sbState.text : '');
+      if (fatalErr) {
+        return {
+          status: 'error',
+          elapsedSec: Math.round((Date.now() - waitStartMs) / 1000),
+          reason: fatalErr,
+        };
+      }
+
+      const startCheck = detectGenerationStarted(preSubmitSnapshot, probe);
+      if (startCheck.started) {
+        sawLoadingSignal = !startCheck.alreadyRenderedNew;
+        alreadyRenderedNew = startCheck.alreadyRenderedNew;
+        this.addLog(
+          'task1',
+          'info',
+          `🛡️ [Pha 1] Google Flow đã nhận lệnh tạo "${imageName}" (${startCheck.signal})...`,
+        );
+        break;
+      }
+
+      await this.interruptibleSleep(ctrl, 500);
+    }
+
+    // Nếu hết 10s không thấy bất kỳ dấu hiệu tạo ảnh nào & Prompt vẫn kẹt trong ô nhập
+    if (!sawLoadingSignal && !alreadyRenderedNew) {
+      const checkAfterP1 = await this.probeCurrentGenerationState(page);
+      if (!checkAfterP1.promptInputEmpty) {
+        return {
+          status: 'error',
+          elapsedSec: Math.round((Date.now() - waitStartMs) / 1000),
+          reason:
+            'Sau 10s lệnh Prompt vẫn nằm trong ô nhập liệu (Google Flow chưa bắt đầu tạo ảnh).',
+        };
+      }
+      this.addLog(
+        'task1',
+        'warn',
+        `⏳ [Pha 1] Đã qua 10s cho "${imageName}", tiếp tục theo dõi tới khi xuất hiện ảnh mới...`,
+      );
+    }
+
+    // ==================== PHA 2 (POLLING 1000ms): ĐỢI TẠO XONG 100% + KIỂM TRA ỔN ĐỊNH KÉP ====================
+    let lastLoggedPercent: number | null = null;
+    let lastLogTimeMs = 0;
+
+    while (Date.now() - waitStartMs < maxWaitMs) {
+      await this.checkPauseOrStop(ctrl);
+      const nowMs = Date.now();
+      const elapsedSec = Math.max(1, Math.round((nowMs - waitStartMs) / 1000));
+
+      const probe = await this.probeCurrentGenerationState(page);
+      const errSnack = await this.hasFlowErrorSnackbar(page);
+      const sbState = await this.readFlowSnackbarState(page);
+      const fatalErr =
+        probe.inlineErrorText ||
+        errSnack ||
+        (sbState.hasErrorIcon ? sbState.text : '');
+      if (fatalErr) {
+        return {
+          status: 'error',
+          elapsedSec,
+          reason: fatalErr,
+        };
+      }
+
+      if (
+        probe.percentValue !== null ||
+        probe.hasAriaBusy ||
+        probe.hasProgressbar ||
+        probe.hasShimmerOrLoadingClass
+      ) {
+        sawLoadingSignal = true;
+      }
+
+      const stepText = formatSafeWaitStepText({
+        currentIndex,
+        totalLabel,
+        percentValue: probe.percentValue,
+        elapsedSec,
+      });
+      this.task1State.step = stepText;
+      this.gateway.emitTask1({ ...this.task1State });
+
+      if (
+        shouldEmitSafeWaitLog({
+          percentValue: probe.percentValue,
+          lastLoggedPercent,
+          nowMs,
+          lastLogTimeMs,
+        })
+      ) {
+        if (probe.percentValue !== null) {
+          lastLoggedPercent = probe.percentValue;
+        }
+        lastLogTimeMs = nowMs;
+        this.addLog('task1', 'info', stepText);
+      }
+
+      const doneCheck = evaluateGenerationComplete(
+        preSubmitSnapshot,
+        probe,
+        sawLoadingSignal,
+      );
+      if (doneCheck.complete) {
+        // Kiểm tra ổn định kép (Double-Check 600ms)
+        await this.interruptibleSleep(ctrl, 600);
+        const verifyProbe = await this.probeCurrentGenerationState(page);
+        const verifyErr =
+          verifyProbe.inlineErrorText || (await this.hasFlowErrorSnackbar(page));
+        if (verifyErr) {
+          return {
+            status: 'error',
+            elapsedSec: Math.round((Date.now() - waitStartMs) / 1000),
+            reason: verifyErr,
+          };
+        }
+        const verifyDone = evaluateGenerationComplete(
+          preSubmitSnapshot,
+          verifyProbe,
+          sawLoadingSignal,
+        );
+        if (verifyDone.complete) {
+          await this.interruptibleSleep(ctrl, settleDelayMs);
+          return {
+            status: 'completed',
+            elapsedSec: Math.round((Date.now() - waitStartMs) / 1000),
+          };
+        }
+      }
+
+      // Nghỉ 1000ms chia thành 2 nhịp 500ms để thoát ngay tức thì khi bấm Dừng
+      await this.interruptibleSleep(ctrl, 500);
+      await this.interruptibleSleep(ctrl, 500);
+    }
+
+    return {
+      status: 'timeout',
+      elapsedSec: Math.round((Date.now() - waitStartMs) / 1000),
+      reason: `Quá giới hạn chờ ${Math.round(maxWaitMs / 1000)}s`,
+    };
+  }
+
   private async submitPromptForOpenEditor(
     page: Page,
     config: FlowTask1Config,
@@ -3251,6 +3790,7 @@ export class GoogleFlowService {
     modelChanged?: boolean;
     ratioConfirmed?: boolean;
     ratioSkippedOriginal?: boolean;
+    preSubmitSnapshot?: PreSubmitSnapshot;
   }> {
     if (!(await this.isInEditorView(page))) {
       return { ok: false, driftedOut: true };
@@ -3371,14 +3911,20 @@ export class GoogleFlowService {
         await this.interruptibleSleep(ctrl, 300);
       }
 
+      // Chụp snapshot gốc NGAY TRƯỚC khi bấm Gửi để chống báo xong giả ở giây thứ 0
+      const preSubmitSnapshot = await this.capturePreSubmitSnapshot(page);
+
       if (sendBtn && (await sendBtn.isVisible().catch(() => false))) {
         await sendBtn.click({ timeout: 4000 });
       } else {
         await page.keyboard.press('Enter').catch(() => undefined);
       }
 
-      // Chờ 2000ms xác nhận Google Flow đã nhận lệnh & kiểm tra lỗi quá tải
-      await this.interruptibleSleep(ctrl, 2000);
+      // Chờ kiểm tra nhanh lỗi quá tải ban đầu (1200ms ở Chế độ An Toàn, 2000ms ở Liên hoàn nhanh)
+      await this.interruptibleSleep(
+        ctrl,
+        config.safeWaitMode === false ? 2000 : 1200,
+      );
 
       const errText = await this.hasFlowErrorSnackbar(page);
       const sbState = await this.readFlowSnackbarState(page);
@@ -3388,6 +3934,7 @@ export class GoogleFlowService {
           modelChanged,
           ratioConfirmed,
           ratioSkippedOriginal,
+          preSubmitSnapshot,
         };
       }
 
@@ -3409,7 +3956,10 @@ export class GoogleFlowService {
         .first();
       if (await retryBtn.isVisible().catch(() => false)) {
         await retryBtn.click().catch(() => undefined);
-        await this.interruptibleSleep(ctrl, 2000);
+        await this.interruptibleSleep(
+          ctrl,
+          config.safeWaitMode === false ? 2000 : 1200,
+        );
         const afterErr = await this.hasFlowErrorSnackbar(page);
         const afterSb = await this.readFlowSnackbarState(page);
         if (!afterErr && !afterSb.hasErrorIcon) {
@@ -3418,6 +3968,7 @@ export class GoogleFlowService {
             modelChanged,
             ratioConfirmed,
             ratioSkippedOriginal,
+            preSubmitSnapshot,
           };
         }
       }
@@ -3429,6 +3980,172 @@ export class GoogleFlowService {
       ratioConfirmed,
       ratioSkippedOriginal,
     };
+  }
+
+  private async executeTask1SubmitAndMaybeWait(params: {
+    page: Page;
+    config: FlowTask1Config;
+    ctrl: TaskController;
+    imageName: string;
+    imgNum: number;
+    totalLabel: string;
+    phaseLabel: 'Pha A' | 'Pha B';
+  }): Promise<{
+    outcome: 'done' | 'timeout' | 'gen_error' | 'submit_failed' | 'drifted';
+  }> {
+    const { page, config, ctrl, imageName, imgNum, totalLabel, phaseLabel } =
+      params;
+    const usedModel = config.model || 'Nano Banana Pro';
+    const usedRatio = config.aspectRatio || '16:9';
+    const safeWaitMode = config.safeWaitMode ?? true;
+    const maxWaitTimeoutSec = Math.min(
+      600,
+      Math.max(30, Math.round(config.maxWaitTimeoutSec ?? 180)),
+    );
+    const retryOnGenError = config.retryOnGenError ?? true;
+    const delayAfterCompleteMs = Math.max(
+      200,
+      Math.round(config.delayAfterCompleteMs ?? 800),
+    );
+
+    const submitOnce = () =>
+      this.submitPromptForOpenEditor(
+        page,
+        {
+          ...config,
+          model: usedModel,
+          aspectRatio: usedRatio,
+        },
+        ctrl,
+        imageName,
+        imgNum,
+      );
+
+    let submitRes = await submitOnce();
+    if (submitRes.driftedOut) return { outcome: 'drifted' };
+
+    if (!submitRes.ok) {
+      this.task1State.failed += 1;
+      this.addLog(
+        'task1',
+        'error',
+        `❌ [${phaseLabel}] Không gửi được Prompt cho "${imageName}" sau 4 lần thử lại.`,
+      );
+      this.gateway.emitTask1({ ...this.task1State });
+      return { outcome: 'submit_failed' };
+    }
+
+    const ratioStatus = submitRes.ratioSkippedOriginal
+      ? 'Khung gốc'
+      : submitRes.ratioConfirmed
+        ? `Chọn khung ${usedRatio} (Đã xác nhận)`
+        : `Khung ${usedRatio} (Chưa xác nhận DOM)`;
+
+    // Nếu tắt Chế độ An Toàn -> giữ nguyên 100% hành vi liên hoàn nhanh cũ
+    if (!safeWaitMode || !submitRes.preSubmitSnapshot) {
+      this.task1State.processed += 1;
+      const prefix =
+        imgNum === 1 || submitRes.modelChanged
+          ? `[Ảnh ${this.task1State.processed}/${totalLabel}] Đã thiết lập Model: ${usedModel} + ${ratioStatus}`
+          : `[Ảnh ${this.task1State.processed}/${totalLabel}] Giữ nguyên Model (${usedModel}) • Đã chọn lại ${usedRatio} (${submitRes.ratioConfirmed ? 'Đã xác nhận' : submitRes.ratioSkippedOriginal ? 'Khung gốc' : 'Chưa xác nhận DOM'})`;
+      this.addLog(
+        'task1',
+        'success',
+        `✅ [${phaseLabel}] ${prefix} → Đã gửi Prompt ("${imageName}")`,
+      );
+      this.gateway.emitTask1({ ...this.task1State });
+      await this.interruptibleSleep(
+        ctrl,
+        Math.max(1500, config.delayMs ?? 1500),
+      );
+      return { outcome: 'done' };
+    }
+
+    // Chế độ An Toàn (BẬT): Đợi Google Flow tạo xong 100% ảnh hiện tại rồi mới qua ảnh kế tiếp
+    this.addLog(
+      'task1',
+      'info',
+      `🛡️ [${phaseLabel}] Đã gửi Prompt #${imgNum} "${imageName}" (${usedModel} • ${ratioStatus}), bắt đầu đợi tạo xong 100%...`,
+    );
+
+    let waitRes = await this.waitForCurrentImageGenerationComplete(
+      page,
+      submitRes.preSubmitSnapshot,
+      {
+        ctrl,
+        imageName,
+        currentIndex: imgNum,
+        totalLabel,
+        maxWaitTimeoutSec,
+        delayAfterCompleteMs,
+      },
+    );
+
+    if (waitRes.status === 'error' && retryOnGenError) {
+      this.addLog(
+        'task1',
+        'warn',
+        `🔄 [${phaseLabel}] Ảnh #${imgNum} "${imageName}" gặp lỗi tạo ảnh (${waitRes.reason || 'Lỗi Google Flow'}) — Tự động thử gửi lại 1 lần...`,
+      );
+      this.task1State.step = `🔄 Đang thử lại 1 lần cho ảnh #${imgNum} "${imageName}"...`;
+      this.gateway.emitTask1({ ...this.task1State });
+      await this.dismissFlowSnackbarViaJs(page, ctrl);
+      await this.interruptibleSleep(ctrl, 2000);
+
+      submitRes = await submitOnce();
+      if (submitRes.driftedOut) return { outcome: 'drifted' };
+      if (submitRes.ok && submitRes.preSubmitSnapshot) {
+        waitRes = await this.waitForCurrentImageGenerationComplete(
+          page,
+          submitRes.preSubmitSnapshot,
+          {
+            ctrl,
+            imageName,
+            currentIndex: imgNum,
+            totalLabel,
+            maxWaitTimeoutSec,
+            delayAfterCompleteMs,
+          },
+        );
+      } else {
+        waitRes = {
+          status: 'error',
+          elapsedSec: waitRes.elapsedSec,
+          reason: 'Không gửi lại được Prompt lần 2',
+        };
+      }
+    }
+
+    if (waitRes.status === 'completed') {
+      this.task1State.processed += 1;
+      this.addLog(
+        'task1',
+        'success',
+        `✅ [${phaseLabel} • An toàn 100%] Đã tạo xong ảnh ${this.task1State.processed}/${totalLabel} "${imageName}" trong ${waitRes.elapsedSec}s → chuyển sang ảnh tiếp theo!`,
+      );
+      this.gateway.emitTask1({ ...this.task1State });
+      return { outcome: 'done' };
+    }
+
+    if (waitRes.status === 'timeout') {
+      this.task1State.processed += 1;
+      this.addLog(
+        'task1',
+        'warn',
+        `⚠️ [${phaseLabel}] Ảnh #${imgNum} "${imageName}" chờ quá ${maxWaitTimeoutSec}s (${waitRes.elapsedSec}s) chưa xong — bỏ qua chờ để chuyển an toàn sang ảnh tiếp theo.`,
+      );
+      this.gateway.emitTask1({ ...this.task1State });
+      return { outcome: 'timeout' };
+    }
+
+    this.task1State.failed += 1;
+    this.addLog(
+      'task1',
+      'warn',
+      `⚠️ Ảnh #${imgNum} "${imageName}" gặp lỗi tạo ảnh trên Google Flow (${waitRes.reason || 'Unknown'}) — bỏ qua an toàn để chuyển sang ảnh tiếp theo.`,
+    );
+    this.gateway.emitTask1({ ...this.task1State });
+    return { outcome: 'gen_error' };
   }
 
   private async runTask1AutoPrompt(config: FlowTask1Config) {
@@ -3590,50 +4307,28 @@ export class GoogleFlowService {
             this.task1State.step = `⚡ [Pha A] Đang cấu hình & nhập Prompt cho ảnh #${imgNum} "${info.imageName}"...`;
             this.gateway.emitTask1({ ...this.task1State });
 
-            const submitRes = await this.submitPromptForOpenEditor(
+            const execRes = await this.executeTask1SubmitAndMaybeWait({
               page,
-              {
+              config: {
                 ...config,
                 model: usedModel,
                 aspectRatio: usedRatio,
               },
-              this.task1Ctrl,
-              info.imageName,
+              ctrl: this.task1Ctrl,
+              imageName: info.imageName,
               imgNum,
-            );
+              totalLabel,
+              phaseLabel: 'Pha A',
+            });
 
-            if (submitRes.driftedOut) continue;
-
-            if (submitRes.ok) {
+            if (execRes.outcome === 'drifted') continue;
+            if (
+              execRes.outcome === 'done' ||
+              execRes.outcome === 'timeout' ||
+              execRes.outcome === 'gen_error'
+            ) {
               submittedIds.add(editId);
-              this.task1State.processed += 1;
-              const ratioStatus = submitRes.ratioSkippedOriginal
-                ? 'Khung gốc'
-                : submitRes.ratioConfirmed
-                  ? `Chọn khung ${usedRatio} (Đã xác nhận)`
-                  : `Khung ${usedRatio} (Chưa xác nhận DOM)`;
-              const prefix =
-                imgNum === 1 || submitRes.modelChanged
-                  ? `[Ảnh ${this.task1State.processed}/${totalLabel}] Đã thiết lập Model: ${usedModel} + ${ratioStatus}`
-                  : `[Ảnh ${this.task1State.processed}/${totalLabel}] Giữ nguyên Model (${usedModel}) • Đã chọn lại ${usedRatio} (${submitRes.ratioConfirmed ? 'Đã xác nhận' : submitRes.ratioSkippedOriginal ? 'Khung gốc' : 'Chưa xác nhận DOM'})`;
-              this.addLog(
-                'task1',
-                'success',
-                `✅ [Pha A] ${prefix} → Đã gửi Prompt ("${info.imageName}")`,
-              );
-            } else {
-              this.task1State.failed += 1;
-              this.addLog(
-                'task1',
-                'error',
-                `❌ Không gửi được Prompt cho "${info.imageName}" sau 4 lần thử lại.`,
-              );
             }
-            this.gateway.emitTask1({ ...this.task1State });
-            await this.interruptibleSleep(
-              this.task1Ctrl,
-              Math.max(1500, config.delayMs ?? 1500),
-            );
           }
         }
       }
@@ -3814,55 +4509,32 @@ export class GoogleFlowService {
           this.task1State.step = `Đang cấu hình & nhập Prompt cho ảnh #${imgNum} "${info.imageName}"...`;
           this.gateway.emitTask1({ ...this.task1State });
 
-          const submitRes = await this.submitPromptForOpenEditor(
+          const execRes = await this.executeTask1SubmitAndMaybeWait({
             page,
-            {
+            config: {
               ...config,
               model: usedModel,
               aspectRatio: usedRatio,
             },
-            this.task1Ctrl,
-            info.imageName,
+            ctrl: this.task1Ctrl,
+            imageName: info.imageName,
             imgNum,
-          );
+            totalLabel,
+            phaseLabel: 'Pha B',
+          });
 
-          if (submitRes.driftedOut) {
+          if (execRes.outcome === 'drifted') {
             continue;
           }
 
-          if (submitRes.ok) {
+          if (execRes.outcome === 'done' || execRes.outcome === 'timeout') {
             submittedIds.add(editId);
-            this.task1State.processed += 1;
-            const ratioStatus = submitRes.ratioSkippedOriginal
-              ? 'Khung gốc'
-              : submitRes.ratioConfirmed
-                ? `Đã xác nhận khung ${usedRatio}`
-                : `Khung ${usedRatio} (Chưa xác nhận DOM)`;
-            const summary =
-              imgNum === 1 || submitRes.modelChanged
-                ? `[Ảnh ${this.task1State.processed}/${totalLabel}] Đã thiết lập Model: ${usedModel} + Chọn khung ${usedRatio} (${submitRes.ratioConfirmed ? 'Đã xác nhận' : ratioStatus})`
-                : `[Ảnh ${this.task1State.processed}/${totalLabel}] Giữ nguyên Model (${usedModel}) • Đã chọn lại khung ${usedRatio} (${submitRes.ratioConfirmed ? 'Đã xác nhận' : ratioStatus})`;
-            this.addLog(
-              'task1',
-              'success',
-              `✅ ${summary} → Đã gửi Prompt ("${info.imageName}")`,
-            );
           } else {
+            // Lỗi tạo ảnh / gửi lỗi -> đánh dấu bỏ qua trên Filmstrip để chuyển tiếp an toàn, không kẹt vòng lặp
             checkedTailKeys.add(slotKey);
             skippedAtTailCount += 1;
-            this.task1State.failed += 1;
-            this.addLog(
-              'task1',
-              'error',
-              `❌ Không gửi được Prompt cho "${info.imageName}" sau 4 lần thử lại.`,
-            );
+            submittedIds.add(editId);
           }
-
-          this.gateway.emitTask1({ ...this.task1State });
-          await this.interruptibleSleep(
-            this.task1Ctrl,
-            Math.max(1500, config.delayMs ?? 1500),
-          );
         }
       }
 

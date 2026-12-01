@@ -25,6 +25,9 @@ export interface MultiStationConfig {
   delayMs: number;
   waitAfterTask1Sec: number;
   jpegQuality: number;
+  safeWaitMode: boolean;
+  maxWaitTimeoutSec: number;
+  retryOnGenError: boolean;
 }
 
 export const DEFAULT_MULTI_STATION_CONFIG: MultiStationConfig = {
@@ -40,6 +43,9 @@ export const DEFAULT_MULTI_STATION_CONFIG: MultiStationConfig = {
   delayMs: 2000,
   waitAfterTask1Sec: 25,
   jpegQuality: 95,
+  safeWaitMode: true,
+  maxWaitTimeoutSec: 180,
+  retryOnGenError: true,
 };
 
 export interface SavedFolderLinkEntry {

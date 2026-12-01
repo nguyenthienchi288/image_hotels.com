@@ -27,6 +27,10 @@ export interface FlowTask1Config {
   startFromFirstInFilmstrip?: boolean;
   smartBoundaryStop?: boolean;
   enforceAspectRatioPerImage?: boolean;
+  safeWaitMode?: boolean;
+  maxWaitTimeoutSec?: number;
+  retryOnGenError?: boolean;
+  delayAfterCompleteMs?: number;
 }
 
 export type FallbackResolutionPolicy =

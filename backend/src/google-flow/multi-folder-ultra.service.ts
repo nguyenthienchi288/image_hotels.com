@@ -201,6 +201,22 @@ export class MultiFolderUltraService {
           Number(c.jpegQuality ?? DEFAULT_MULTI_STATION_CONFIG.jpegQuality),
         ),
       ),
+      safeWaitMode:
+        c.safeWaitMode ?? DEFAULT_MULTI_STATION_CONFIG.safeWaitMode,
+      maxWaitTimeoutSec: Math.min(
+        600,
+        Math.max(
+          30,
+          Math.round(
+            Number(
+              c.maxWaitTimeoutSec ??
+                DEFAULT_MULTI_STATION_CONFIG.maxWaitTimeoutSec,
+            ),
+          ),
+        ),
+      ),
+      retryOnGenError:
+        c.retryOnGenError ?? DEFAULT_MULTI_STATION_CONFIG.retryOnGenError,
     };
   }
 
@@ -874,7 +890,10 @@ export class MultiFolderUltraService {
 
   private async waitForSingleTaskDone(
     which: 'task1' | 'task2',
+    onProgress?: (step: string, processed: number) => void,
   ): Promise<{ status: string; processed: number; savedCount: number; error?: string }> {
+    let lastStep = '';
+    let lastProcessed = -1;
     while (true) {
       if (this.stopRequested) {
         if (which === 'task1') this.googleFlowService.stopTask1();
@@ -892,7 +911,12 @@ export class MultiFolderUltraService {
           error: t.error,
         };
       }
-      await new Promise((r) => setTimeout(r, 900));
+      if (onProgress && (t.step !== lastStep || (t.processed || 0) !== lastProcessed)) {
+        lastStep = t.step || '';
+        lastProcessed = t.processed || 0;
+        onProgress(lastStep, lastProcessed);
+      }
+      await new Promise((r) => setTimeout(r, 700));
     }
   }
 
@@ -1150,7 +1174,9 @@ export class MultiFolderUltraService {
             );
 
             prog.status = 'task1';
-            prog.message = `✍️ Đang gửi Prompt (${targetModel} • ${targetFlowRatio})...`;
+            prog.message = config.safeWaitMode
+              ? `🛡️ Đang gửi Prompt An Toàn (${targetModel} • ${targetFlowRatio})...`
+              : `✍️ Đang gửi Prompt (${targetModel} • ${targetFlowRatio})...`;
             this.state.step = `(${i + 1}/${folders.length}) Task 1: ${folder.displayName}`;
             this.emitState();
 
@@ -1165,9 +1191,22 @@ export class MultiFolderUltraService {
               startFromFirstInFilmstrip: true,
               smartBoundaryStop: true,
               enforceAspectRatioPerImage: true,
+              safeWaitMode: config.safeWaitMode,
+              maxWaitTimeoutSec: config.maxWaitTimeoutSec,
+              retryOnGenError: config.retryOnGenError,
             });
 
-            const t1Res = await this.waitForSingleTaskDone('task1');
+            const t1Res = await this.waitForSingleTaskDone(
+              'task1',
+              (step, processed) => {
+                if (step) {
+                  prog.message = step;
+                  prog.processedTask1 = processed;
+                  this.state.step = `(${i + 1}/${folders.length}) ${folder.displayName}: ${step}`;
+                  this.emitState();
+                }
+              },
+            );
             prog.processedTask1 = t1Res.processed;
             this.state.totalTask1Processed += t1Res.processed;
 
@@ -1190,19 +1229,24 @@ export class MultiFolderUltraService {
             );
             this.addLog(
               'success',
-              `Task 1 xong "${folder.displayName}": đã gửi ${t1Res.processed} ảnh (${targetModel}).`,
+              `Task 1 xong "${folder.displayName}": đã gửi ${t1Res.processed} ảnh (${targetModel}${config.safeWaitMode ? ' • An toàn 100%' : ''}).`,
             );
           }
 
           if (this.stopRequested) break;
 
-          // Chờ ảnh gen xong nếu chạy trọn gói
+          // Chờ ảnh gen xong nếu chạy trọn gói (khi bật Chế độ An Toàn chỉ cần nghỉ đệm ngắn vì từng ảnh đã đợi xong 100%)
           if (!skipTask1 && !skipTask2 && config.waitAfterTask1Sec > 0) {
+            const settleSec = config.safeWaitMode
+              ? Math.min(3, config.waitAfterTask1Sec)
+              : config.waitAfterTask1Sec;
             prog.status = 'waiting';
-            prog.message = `⏳ Đợi ${config.waitAfterTask1Sec}s để ảnh sinh xong trước khi tải ${config.outputResolution}...`;
+            prog.message = config.safeWaitMode
+              ? `🛡️ Đã đợi toàn bộ ảnh tạo xong 100%, nghỉ đệm ${settleSec}s trước khi tải ${config.outputResolution}...`
+              : `⏳ Đợi ${settleSec}s để ảnh sinh xong trước khi tải ${config.outputResolution}...`;
             this.state.step = `(${i + 1}/${folders.length}) ${prog.message}`;
             this.emitState();
-            for (let s = 0; s < config.waitAfterTask1Sec; s++) {
+            for (let s = 0; s < settleSec; s++) {
               if (this.stopRequested) break;
               await new Promise((r) => setTimeout(r, 1000));
             }
