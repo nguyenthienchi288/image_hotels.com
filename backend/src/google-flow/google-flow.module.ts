@@ -8,11 +8,14 @@ import { MultiFolderUltraController } from './multi-folder-ultra.controller';
 import { MultiFolderUltraService } from './multi-folder-ultra.service';
 import { NanoBananaApiController } from './nano-banana-api.controller';
 import { NanoBananaApiService } from './nano-banana-api.service';
+import { PromptLibraryController } from './prompt-library.controller';
+import { PromptLibraryService } from './prompt-library.service';
 
 @Module({
   imports: [ImageToolsModule],
   controllers: [
     GoogleFlowController,
+    PromptLibraryController,
     NanoBananaApiController,
     MultiFolderUltraController,
   ],
@@ -20,6 +23,7 @@ import { NanoBananaApiService } from './nano-banana-api.service';
     GoogleFlowService,
     GoogleFlowGateway,
     FlowFallbackStoreService,
+    PromptLibraryService,
     NanoBananaApiService,
     MultiFolderUltraService,
   ],

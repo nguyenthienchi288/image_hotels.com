@@ -7,6 +7,7 @@ import {
   CdpStatusResponse,
   CleanDuplicatesDiskResponse,
   CreateActivityLogPayload,
+  CreatePromptTemplatePayload,
   DeduplicateScope,
   DownloadedHotelSummary,
   FinalizeNaverMapPayload,
@@ -18,6 +19,7 @@ import {
   FlowTaskState,
   GeminiConfigStatus,
   GeminiTestResult,
+  ImportPromptLibraryPayload,
   JobState,
   KeeperPriorityMode,
   MultiStationScanResponse,
@@ -30,6 +32,8 @@ import {
   NaverMapPlace,
   PinterestSearchRequest,
   PinterestSearchResponse,
+  PromptLibraryListResponse,
+  PromptTemplateItem,
   ReplyResolutionFallbackPayload,
   SavedFolderLinkEntry,
   ScanDuplicatesResponse,
@@ -49,6 +53,7 @@ import {
   StudioSaveMode,
   Task2DownloadMode,
   TranslateFoldersResponse,
+  UpdatePromptTemplatePayload,
   WorkspaceImageFile,
   YanoljaJobState,
 } from '../types';
@@ -708,6 +713,116 @@ export async function stopMultiStationRun(): Promise<MultiStationState> {
   if (!res.ok) {
     throw new Error(
       await parseHttpErrorDetail(res, 'Không dừng được Trạm Đa Thư Mục.'),
+    );
+  }
+  return res.json();
+}
+
+// ==================== PROMPT LIBRARY CRUD API ====================
+
+export async function getPromptTemplates(): Promise<PromptLibraryListResponse> {
+  const res = await fetch('/api/google-flow/prompt-templates');
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không tải được Thư viện Prompt.'),
+    );
+  }
+  return res.json();
+}
+
+export async function updatePromptTemplate(
+  id: string,
+  payload: UpdatePromptTemplatePayload,
+): Promise<{ template: PromptTemplateItem; templates: PromptTemplateItem[] }> {
+  const res = await fetch(
+    `/api/google-flow/prompt-templates/${encodeURIComponent(id)}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  );
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không lưu được chỉnh sửa mẫu Prompt.'),
+    );
+  }
+  return res.json();
+}
+
+export async function createPromptTemplate(
+  payload: CreatePromptTemplatePayload,
+): Promise<{ template: PromptTemplateItem; templates: PromptTemplateItem[] }> {
+  const res = await fetch('/api/google-flow/prompt-templates', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không tạo được mẫu Prompt mới.'),
+    );
+  }
+  return res.json();
+}
+
+export async function deleteOrResetPromptTemplate(id: string): Promise<{
+  action: 'reset' | 'deleted';
+  template?: PromptTemplateItem;
+  deletedId?: string;
+  templates: PromptTemplateItem[];
+}> {
+  const res = await fetch(
+    `/api/google-flow/prompt-templates/${encodeURIComponent(id)}`,
+    {
+      method: 'DELETE',
+    },
+  );
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(
+        res,
+        'Không xóa hoặc khôi phục được mẫu Prompt.',
+      ),
+    );
+  }
+  return res.json();
+}
+
+export async function resetAllPromptTemplates(
+  keepCustomTemplates = true,
+): Promise<{ resetCount: number; templates: PromptTemplateItem[] }> {
+  const res = await fetch('/api/google-flow/prompt-templates/reset-all', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ keepCustomTemplates }),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(
+        res,
+        'Không khôi phục được toàn bộ thư viện Prompt về mặc định.',
+      ),
+    );
+  }
+  return res.json();
+}
+
+export async function importPromptTemplates(
+  payload: ImportPromptLibraryPayload,
+): Promise<{
+  importedOverrides: number;
+  importedCustom: number;
+  templates: PromptTemplateItem[];
+}> {
+  const res = await fetch('/api/google-flow/prompt-templates/import', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không nhập được file JSON Thư viện Prompt.'),
     );
   }
   return res.json();

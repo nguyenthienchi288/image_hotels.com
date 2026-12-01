@@ -22,6 +22,7 @@ import {
   checkNanoBananaQuota,
   getGeminiConfig,
   getNanoBananaState,
+  getPromptTemplates,
   openImageToolsLocalFolder,
   scanNanoBananaFolders,
   startNanoBananaBatch,
@@ -34,6 +35,7 @@ import {
   GeminiConfigStatus,
   NanoBananaJobState,
   NanoBananaQuotaCheckResponse,
+  PromptTemplateItem,
   ScanStudioFoldersResponse,
   ScannedStudioFolder,
   SceneCategoryKey,
@@ -45,9 +47,14 @@ import {
   ToastMessage,
 } from '../types';
 import {
+  FALLBACK_PROMPT_TEMPLATES,
+  PROMPT_LIBRARY_UPDATED_EVENT,
   applyMinimalistDeclutterToPrompt,
+  dispatchPromptLibraryUpdated,
+  readCachedPromptTemplates,
   syncPromptAspectRatio,
 } from '../utils/minimalistPrompts';
+import { PromptLibraryModal } from './PromptLibraryModal';
 
 interface NanoBananaApiStudioProps {
   defaultFolderPath?: string;
@@ -57,8 +64,9 @@ interface NanoBananaApiStudioProps {
   onDiskUpdated?: () => void;
 }
 
-const CONFIG_STORAGE_KEY = 'nano_banana_studio_config_v3_minimalist';
-const PROMPTS_STORAGE_KEY = 'nano_banana_custom_prompts_v3_minimalist';
+const CONFIG_STORAGE_KEY = 'nano_banana_studio_config_v4_flat_bed_editable';
+const LEGACY_CONFIG_STORAGE_KEY = 'nano_banana_studio_config_v3_minimalist';
+const PROMPTS_STORAGE_KEY = 'nano_banana_custom_prompts_v4_flat_bed_editable';
 
 const DEFAULT_CONFIG: StudioGenerationConfig = {
   aspectRatio: '16:9',
@@ -126,7 +134,9 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
 
   const [config, setConfig] = useState<StudioGenerationConfig>(() => {
     try {
-      const saved = localStorage.getItem(CONFIG_STORAGE_KEY);
+      const saved =
+        localStorage.getItem(CONFIG_STORAGE_KEY) ||
+        localStorage.getItem(LEGACY_CONFIG_STORAGE_KEY);
       if (saved) {
         return { ...DEFAULT_CONFIG, ...JSON.parse(saved) };
       }
@@ -135,6 +145,11 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
     }
     return DEFAULT_CONFIG;
   });
+
+  const [promptTemplates, setPromptTemplates] = useState<PromptTemplateItem[]>(
+    () => readCachedPromptTemplates() || FALLBACK_PROMPT_TEMPLATES,
+  );
+  const [promptModalOpen, setPromptModalOpen] = useState(false);
 
   const [customPromptsMap, setCustomPromptsMap] = useState<Record<string, string>>(
     () => {
@@ -196,7 +211,77 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
     }
   }, [defaultFolderPath]);
 
+  const syncFolderRowsWithTemplates = (nextTemplates: PromptTemplateItem[]) => {
+    setPromptTemplates(nextTemplates);
+    setFolderRows((prev) =>
+      prev.map((row) => {
+        const matched = nextTemplates.find(
+          (t) => t.group === 'room_preset' && t.id === row.category,
+        );
+        if (!matched) return row;
+        const nextDefault = config.syncAspectRatioToPrompt
+          ? syncPromptAspectRatio(matched.prompt, config.aspectRatio)
+          : matched.prompt;
+        const effRatio =
+          row.aspectRatioOverride === 'inherit'
+            ? config.aspectRatio
+            : row.aspectRatioOverride;
+        const prevEffectiveDefault = syncPromptAspectRatio(
+          applyMinimalistDeclutterToPrompt(
+            row.defaultPrompt,
+            row.category,
+            config.minimalistDeclutter,
+          ),
+          effRatio,
+        );
+        const hasLocalOverride = Boolean(customPromptsMap[row.category]);
+        const isUsingDefault =
+          !hasLocalOverride &&
+          (row.promptText.trim() === prevEffectiveDefault.trim() ||
+            row.promptText.trim() === row.defaultPrompt.trim());
+        const nextRowPrompt = syncPromptAspectRatio(
+          applyMinimalistDeclutterToPrompt(
+            matched.prompt,
+            row.category,
+            config.minimalistDeclutter,
+          ),
+          effRatio,
+        );
+        return {
+          ...row,
+          defaultPrompt: nextDefault,
+          promptText: isUsingDefault
+            ? config.syncAspectRatioToPrompt
+              ? nextRowPrompt
+              : applyMinimalistDeclutterToPrompt(
+                  matched.prompt,
+                  row.category,
+                  config.minimalistDeclutter,
+                )
+            : row.promptText,
+        };
+      }),
+    );
+  };
+
   useEffect(() => {
+    getPromptTemplates()
+      .then((res) => {
+        if (Array.isArray(res?.templates) && res.templates.length > 0) {
+          setPromptTemplates(res.templates);
+          dispatchPromptLibraryUpdated(res.templates);
+        }
+      })
+      .catch(() => undefined);
+
+    const onLibraryUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<PromptTemplateItem[]>).detail;
+      if (Array.isArray(detail) && detail.length > 0) {
+        syncFolderRowsWithTemplates(detail);
+      }
+    };
+    window.addEventListener(PROMPT_LIBRARY_UPDATED_EVENT, onLibraryUpdated);
+
     getGeminiConfig()
       .then((cfg) => {
         setGeminiConfig(cfg);
@@ -230,6 +315,7 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
       }
     });
     return () => {
+      window.removeEventListener(PROMPT_LIBRARY_UPDATED_EVENT, onLibraryUpdated);
       socket.disconnect();
     };
   }, []);
@@ -473,7 +559,7 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {geminiConfig?.hasDefaultKey ? (
               <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">
                 <KeyRound className="h-3.5 w-3.5" />
@@ -484,6 +570,16 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
                 ⚠️ {geminiConfigError}
               </span>
             ) : null}
+
+            <button
+              type="button"
+              disabled={isRunning}
+              onClick={() => setPromptModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 cursor-pointer disabled:opacity-50"
+            >
+              <Settings2 className="h-3.5 w-3.5 text-indigo-600" />
+              ⚙️ Quản lý &amp; Sửa tất cả Prompt
+            </button>
 
             <button
               type="button"
@@ -1076,37 +1172,86 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
 
                   {row.expanded && (
                     <div className="mt-2.5 space-y-1.5 border-t border-slate-100 pt-2.5">
-                      <div className="flex items-center justify-between text-[11px]">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                         <span className="font-semibold text-slate-600">
                           Prompt tiếng Anh cho <code>{row.displayName}</code> (
                           {row.categoryLabelVi})
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const resetText = config.syncAspectRatioToPrompt
-                              ? syncPromptAspectRatio(
-                                  row.defaultPrompt,
-                                  row.aspectRatioOverride === 'inherit'
-                                    ? config.aspectRatio
-                                    : row.aspectRatioOverride,
-                                )
-                              : row.defaultPrompt;
-                            setFolderRows((prev) =>
-                              prev.map((r, i) =>
-                                i === idx ? { ...r, promptText: resetText } : r,
-                              ),
-                            );
-                            setCustomPromptsMap((prev) => {
-                              const next = { ...prev };
-                              delete next[row.category];
-                              return next;
-                            });
-                          }}
-                          className="text-indigo-600 hover:underline font-medium cursor-pointer"
-                        >
-                          ↺ Khôi phục Prompt gốc
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select
+                            disabled={isRunning}
+                            value=""
+                            onChange={(e) => {
+                              const tpl = promptTemplates.find(
+                                (t) => t.id === e.target.value,
+                              );
+                              if (!tpl) return;
+                              const eff =
+                                row.aspectRatioOverride === 'inherit'
+                                  ? config.aspectRatio
+                                  : row.aspectRatioOverride;
+                              const applied = config.syncAspectRatioToPrompt
+                                ? syncPromptAspectRatio(
+                                    applyMinimalistDeclutterToPrompt(
+                                      tpl.prompt,
+                                      row.category,
+                                      config.minimalistDeclutter,
+                                    ),
+                                    eff,
+                                  )
+                                : applyMinimalistDeclutterToPrompt(
+                                    tpl.prompt,
+                                    row.category,
+                                    config.minimalistDeclutter,
+                                  );
+                              setFolderRows((prev) =>
+                                prev.map((r, i) =>
+                                  i === idx ? { ...r, promptText: applied } : r,
+                                ),
+                              );
+                              setCustomPromptsMap((prev) => ({
+                                ...prev,
+                                [row.category]: applied,
+                              }));
+                            }}
+                            className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700"
+                          >
+                            <option value="">Áp mẫu từ Thư viện...</option>
+                            {promptTemplates
+                              .filter((t) => t.group !== 'lighting')
+                              .map((t) => (
+                                <option key={t.id} value={t.id}>
+                                  {t.icon} {t.labelVi}
+                                </option>
+                              ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const resetText = config.syncAspectRatioToPrompt
+                                ? syncPromptAspectRatio(
+                                    row.defaultPrompt,
+                                    row.aspectRatioOverride === 'inherit'
+                                      ? config.aspectRatio
+                                      : row.aspectRatioOverride,
+                                  )
+                                : row.defaultPrompt;
+                              setFolderRows((prev) =>
+                                prev.map((r, i) =>
+                                  i === idx ? { ...r, promptText: resetText } : r,
+                                ),
+                              );
+                              setCustomPromptsMap((prev) => {
+                                const next = { ...prev };
+                                delete next[row.category];
+                                return next;
+                              });
+                            }}
+                            className="text-indigo-600 hover:underline font-medium cursor-pointer"
+                          >
+                            ↺ Khôi phục Prompt gốc
+                          </button>
+                        </div>
                       </div>
                       <textarea
                         rows={4}
@@ -1374,6 +1519,13 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
           </div>
         )}
       </section>
+
+      <PromptLibraryModal
+        open={promptModalOpen}
+        onClose={() => setPromptModalOpen(false)}
+        onNotify={onNotify}
+        onTemplatesChanged={syncFolderRowsWithTemplates}
+      />
     </div>
   );
 };

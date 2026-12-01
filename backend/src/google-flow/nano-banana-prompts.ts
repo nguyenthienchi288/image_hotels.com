@@ -101,7 +101,7 @@ export function syncPromptAspectRatio(
   return updated;
 }
 
-const LIGHTING_OVERRIDE_TEXT: Record<StudioLightingPreset, string> = {
+export const LIGHTING_OVERRIDE_TEXT: Record<StudioLightingPreset, string> = {
   default: '',
   morning_sun:
     'Lighting override: Crisp early morning sunlight filtering naturally, clean airy highlights, bright balanced shadows.',
@@ -125,18 +125,28 @@ export function applyLightingPresetToPrompt(
   category: SceneCategoryKey,
   keepBathroomWarm3200k: boolean,
   isFromGlobalPreset = false,
+  customLightingOverrides?: Partial<Record<StudioLightingPreset, string>>,
 ): string {
   const base = (prompt || '').replace(LIGHTING_LINE_RE, '').trim();
   let effectivePreset = preset;
   if (isFromGlobalPreset && keepBathroomWarm3200k && category === 'bathroom') {
     effectivePreset = preset === 'default' ? 'default' : 'spa_warm_3200k';
   }
-  const addition = LIGHTING_OVERRIDE_TEXT[effectivePreset];
-  if (!addition) return base;
-  return `${base}\n${addition}`;
+  const rawAddition =
+    customLightingOverrides?.[effectivePreset] ??
+    LIGHTING_OVERRIDE_TEXT[effectivePreset];
+  const trimmed = (rawAddition || '').trim();
+  if (!trimmed) return base;
+  const normalizedAddition = /^Lighting override:/i.test(trimmed)
+    ? trimmed
+    : `Lighting override: ${trimmed}`;
+  return `${base}\n${normalizedAddition}`;
 }
 
-export const PROMPT_PRESET_VERSION = 'v3_minimalist';
+export const PROMPT_PRESET_VERSION = 'v4_flat_bed_editable';
+
+export const CONDITIONAL_FLAT_BEDDING_RULE =
+  'If any bed or pillows appear in the frame, render all sheets, duvets, and pillowcases pulled drum-tight and razor-flat with zero wrinkles, zero creases, and zero wavy ripples.';
 
 export const MINIMALIST_DECLUTTER_RULE =
   'Cleanly remove all non-essential decorative items, wall art, and visual clutter from the room—completely eliminate any flowers, floral arrangements, vases, decorative plants, framed paintings, wall pictures, posters, hanging artworks, sculptures, figurines, candles, decorative trays, books, magazines, plush toys, promotional signs/cards, and loose tabletop or countertop knick-knacks. Seamlessly reconstruct clean, bare, unadorned walls and tidy, empty surfaces in their place matching the exact surrounding wall, wood, tile, or stone texture.';
@@ -214,7 +224,15 @@ export function applyMinimalistDeclutterToPrompt(
 
   text = text
     .replace(MINIMALIST_DECLUTTER_RULE, '')
+    .replace(
+      /Cleanly remove all non-essential decorative items[^.]*\.\s*(?:Seamlessly reconstruct clean, bare[^.]*\.\s*)?/gi,
+      '',
+    )
     .replace(ESSENTIAL_ONLY_PRESERVATION_RULE, STANDARD_PRESERVATION_RULE)
+    .replace(
+      /Strictly preserve 100% of the exact room architecture[^.]*\./gi,
+      STANDARD_PRESERVATION_RULE,
+    )
     .replace(/\s{2,}/g, ' ')
     .trim();
   return text;
@@ -231,13 +249,14 @@ export const ROOM_PROMPT_PRESETS: Record<SceneCategoryKey, RoomPromptPreset> = {
     category: 'bedroom',
     labelVi: SCENE_CATEGORY_MAP.bedroom.labelVi,
     defaultSlot: 'banana_pro',
-    defaultPrompt: `${INDOOR_MINIMALIST_BASE} Minimalist luxury hotel bedroom photograph. Smooth out every single wrinkle and crease so the bedsheet, duvet, and plain pillowcases are 100% flat, taut, and wrinkle-free without changing bed size, headboard structure, or bed color. Leave walls completely bare without paintings or framed pictures, and leave nightstands/tables completely empty with zero flowers, vases, or cards. Balance soft natural window daylight using Smart HDR with gentle bedside lamp light, and Frame the 16:9 widescreen shot cleanly.`,
+    defaultPrompt:
+      'Create an authentic, unedited horizontal 16:9 photograph captured on an iPhone 18 Pro Max (24mm main camera, natural optical depth, Smart HDR window balance, straight vertical architectural lines, level horizon, zero CGI look). CRITICAL BEDDING RULE: Every bed in the frame—including all bed sheets, fitted sheets, flat sheets, duvet covers, comforters, blankets, bed runners, and pillows/pillowcases—MUST be freshly ironed razor-flat and pulled drum-tight with crisp, tailored 5-star hotel corners. Render the entire top and side surfaces of the mattress, bedding, and pillows 100% planar, taut, and ultra-smooth with ABSOLUTELY ZERO wrinkles, ZERO creases, ZERO ripples, ZERO waves, ZERO surface undulations, ZERO sags, ZERO dents, and ZERO fabric bunching or wavy shadows anywhere, while strictly keeping their exact original colors and bedding design. Strictly preserve 100% of the exact room architecture (walls, floor, ceiling, windows, doors, built-in cabinets, curtains/blinds, permanent light fixtures) and ONLY the essential core functional furniture and appliances in their exact original positions, proportions, and colors (beds, plain pillows, nightstands, wardrobes, desks, essential chairs, sofas, TVs). Cleanly remove all non-essential decorative items, wall art, and visual clutter—completely eliminate any flowers, vases, decorative plants, framed paintings, wall pictures, posters, sculptures, candles, trays, books, signs, and loose tabletop knick-knacks, seamlessly reconstructing clean, bare walls and tidy empty surfaces matching the surrounding material. Render realistic wood, wall, and glass reflections with crisp taut hotel linen finish and subtle natural camera sensor grain.',
   },
   living_room: {
     category: 'living_room',
     labelVi: SCENE_CATEGORY_MAP.living_room.labelVi,
     defaultSlot: 'banana_pro',
-    defaultPrompt: `${INDOOR_MINIMALIST_BASE} Balanced wide-angle minimalist hotel living room & suite lounge photograph free of edge distortion. Smooth sofa upholstery cushions neatly while keeping the exact sofa, TV, and essential seating untouched. Clear the coffee table, side tables, and shelves so surfaces are completely empty, and leave walls bare without paintings, posters, flowers, or plants. Maintain clean window daylight balanced against warm indoor ambient lights, and Frame the 16:9 widescreen shot naturally.`,
+    defaultPrompt: `${INDOOR_MINIMALIST_BASE} Balanced wide-angle minimalist hotel living room & suite lounge photograph free of edge distortion. Smooth sofa upholstery cushions neatly while keeping the exact sofa, TV, and essential seating untouched. ${CONDITIONAL_FLAT_BEDDING_RULE} Clear the coffee table, side tables, and shelves so surfaces are completely empty, and leave walls bare without paintings, posters, flowers, or plants. Maintain clean window daylight balanced against warm indoor ambient lights, and Frame the 16:9 widescreen shot naturally.`,
   },
   bathroom: {
     category: 'bathroom',
@@ -279,7 +298,7 @@ export const ROOM_PROMPT_PRESETS: Record<SceneCategoryKey, RoomPromptPreset> = {
     category: 'family',
     labelVi: SCENE_CATEGORY_MAP.family.labelVi,
     defaultSlot: 'banana_2_1',
-    defaultPrompt: `${INDOOR_MINIMALIST_BASE} Clean tidy minimalist family room interior photograph with true natural colors, neatly arranged core furniture and beds (sheets 100% wrinkle-free), bare uncluttered walls and surfaces free of plush toys, loose knick-knacks, wall posters, or decorative flowers, bright gentle non-glare indoor lighting, and Frame the 16:9 widescreen shot warmly.`,
+    defaultPrompt: `${INDOOR_MINIMALIST_BASE} Clean tidy minimalist family room interior photograph with true natural colors, neatly arranged core furniture and beds. ${CONDITIONAL_FLAT_BEDDING_RULE} Keep walls bare and surfaces uncluttered free of plush toys, loose knick-knacks, wall posters, or decorative flowers, bright gentle non-glare indoor lighting, and Frame the 16:9 widescreen shot warmly.`,
   },
   public_areas: {
     category: 'public_areas',
@@ -301,7 +320,7 @@ export const ROOM_PROMPT_PRESETS: Record<SceneCategoryKey, RoomPromptPreset> = {
   },
 };
 
-export const SINGLE_FLOW_DEFAULT_MINIMALIST_PROMPT = `${INDOOR_MINIMALIST_BASE} Clean minimalist editorial hotel room photograph. Smooth any bedding, pillows, or sofa cushions so fabrics look 100% flat, taut, and wrinkle-free, keep walls bare and all tables/counters empty and spotless, balance natural window daylight with warm indoor lighting, and Frame the 16:9 widescreen shot cleanly.`;
+export const SINGLE_FLOW_DEFAULT_MINIMALIST_PROMPT = `${INDOOR_MINIMALIST_BASE} Clean minimalist editorial hotel room photograph. ${CONDITIONAL_FLAT_BEDDING_RULE} Smooth any sofa cushions cleanly, keep walls bare and all tables/counters empty and spotless, balance natural window daylight with warm indoor lighting, and Frame the 16:9 widescreen shot cleanly.`;
 
 export interface SingleFlowQuickPreset {
   id: string;

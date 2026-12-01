@@ -1,0 +1,798 @@
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
+import * as fs from 'fs';
+import * as path from 'path';
+import {
+  SCENE_CATEGORY_MAP,
+  SceneCategoryKey,
+} from '../image-tools/scene-classifier.types';
+import { StudioLightingPreset } from './nano-banana-api.types';
+import {
+  LIGHTING_OVERRIDE_TEXT,
+  PROMPT_PRESET_VERSION,
+  ROOM_PROMPT_PRESETS,
+  RoomPromptPreset,
+  SINGLE_FLOW_DEFAULT_MINIMALIST_PROMPT,
+  SingleFlowQuickPreset,
+} from './nano-banana-prompts';
+import {
+  CreatePromptTemplateDto,
+  ImportPromptLibraryDto,
+  PromptLibraryListResponse,
+  PromptTemplateGroup,
+  PromptTemplateItem,
+  StoredCustomPromptTemplate,
+  StoredPromptLibraryFile,
+  StoredPromptOverride,
+  UpdatePromptTemplateDto,
+} from './prompt-library.types';
+
+export const PROMPT_LIBRARY_FILE_PATH = 'PROMPT_LIBRARY_FILE_PATH';
+
+interface BuiltInPromptSeed {
+  id: string;
+  labelVi: string;
+  icon: string;
+  categoryKey: SceneCategoryKey;
+  lightingPresetKey?: Exclude<StudioLightingPreset, 'default'>;
+  group: PromptTemplateGroup;
+  defaultPrompt: string;
+  isQuickPreset: boolean;
+}
+
+const VALID_CATEGORIES = new Set<SceneCategoryKey>(
+  Object.keys(SCENE_CATEGORY_MAP) as SceneCategoryKey[],
+);
+
+const BUILT_IN_SEEDS: BuiltInPromptSeed[] = [
+  // 9 nút Preset tối giản nhanh (hiển thị ngay trên thanh Công việc 1)
+  {
+    id: 'general_indoor',
+    labelVi: 'Phòng tổng quát (Tối giản)',
+    icon: '🏠',
+    categoryKey: 'other',
+    group: 'room_preset',
+    defaultPrompt: SINGLE_FLOW_DEFAULT_MINIMALIST_PROMPT,
+    isQuickPreset: true,
+  },
+  {
+    id: 'bedroom',
+    labelVi: 'Phòng ngủ',
+    icon: '🛏️',
+    categoryKey: 'bedroom',
+    group: 'room_preset',
+    defaultPrompt: ROOM_PROMPT_PRESETS.bedroom.defaultPrompt,
+    isQuickPreset: true,
+  },
+  {
+    id: 'living_room',
+    labelVi: 'Phòng khách',
+    icon: '🛋️',
+    categoryKey: 'living_room',
+    group: 'room_preset',
+    defaultPrompt: ROOM_PROMPT_PRESETS.living_room.defaultPrompt,
+    isQuickPreset: true,
+  },
+  {
+    id: 'bathroom',
+    labelVi: 'Phòng tắm (3200K)',
+    icon: '🛁',
+    categoryKey: 'bathroom',
+    group: 'room_preset',
+    defaultPrompt: ROOM_PROMPT_PRESETS.bathroom.defaultPrompt,
+    isQuickPreset: true,
+  },
+  {
+    id: 'kitchen',
+    labelVi: 'Nhà bếp',
+    icon: '🍳',
+    categoryKey: 'kitchen',
+    group: 'room_preset',
+    defaultPrompt: ROOM_PROMPT_PRESETS.kitchen.defaultPrompt,
+    isQuickPreset: true,
+  },
+  {
+    id: 'dining_area',
+    labelVi: 'Nhà ăn',
+    icon: '🍽️',
+    categoryKey: 'dining_area',
+    group: 'room_preset',
+    defaultPrompt: ROOM_PROMPT_PRESETS.dining_area.defaultPrompt,
+    isQuickPreset: true,
+  },
+  {
+    id: 'public_areas',
+    labelVi: 'Sảnh / Chung',
+    icon: '🏛️',
+    categoryKey: 'public_areas',
+    group: 'room_preset',
+    defaultPrompt: ROOM_PROMPT_PRESETS.public_areas.defaultPrompt,
+    isQuickPreset: true,
+  },
+  {
+    id: 'exterior',
+    labelVi: 'Ngoại thất',
+    icon: '🏢',
+    categoryKey: 'exterior',
+    group: 'room_preset',
+    defaultPrompt: ROOM_PROMPT_PRESETS.exterior.defaultPrompt,
+    isQuickPreset: true,
+  },
+  {
+    id: 'surrounding_views',
+    labelVi: 'View ngoài trời',
+    icon: '🌊',
+    categoryKey: 'surrounding_views',
+    group: 'room_preset',
+    defaultPrompt: ROOM_PROMPT_PRESETS.surrounding_views.defaultPrompt,
+    isQuickPreset: true,
+  },
+  // 5 danh mục OTA bổ sung (hiển thị & sửa trong Modal + tự ánh xạ Multi-Folder & API Studio)
+  {
+    id: 'dining_food',
+    labelVi: 'Nhà hàng / Cafe (03_Dining_Food)',
+    icon: '☕',
+    categoryKey: 'dining_food',
+    group: 'room_preset',
+    defaultPrompt: ROOM_PROMPT_PRESETS.dining_food.defaultPrompt,
+    isQuickPreset: false,
+  },
+  {
+    id: 'recreation',
+    labelVi: 'Giải trí / Hồ bơi / Gym (04_Recreation)',
+    icon: '🏊',
+    categoryKey: 'recreation',
+    group: 'room_preset',
+    defaultPrompt: ROOM_PROMPT_PRESETS.recreation.defaultPrompt,
+    isQuickPreset: false,
+  },
+  {
+    id: 'business',
+    labelVi: 'Công việc / Phòng họp (05_Business)',
+    icon: '💼',
+    categoryKey: 'business',
+    group: 'room_preset',
+    defaultPrompt: ROOM_PROMPT_PRESETS.business.defaultPrompt,
+    isQuickPreset: false,
+  },
+  {
+    id: 'family',
+    labelVi: 'Gia đình (06_Family)',
+    icon: '👨‍👩‍👧',
+    categoryKey: 'family',
+    group: 'room_preset',
+    defaultPrompt: ROOM_PROMPT_PRESETS.family.defaultPrompt,
+    isQuickPreset: false,
+  },
+  {
+    id: 'other',
+    labelVi: 'Không gian khác (09_Other)',
+    icon: '📦',
+    categoryKey: 'other',
+    group: 'room_preset',
+    defaultPrompt: ROOM_PROMPT_PRESETS.other.defaultPrompt,
+    isQuickPreset: false,
+  },
+  // 4 biến thể khung giờ ánh sáng
+  {
+    id: 'lighting_morning_sun',
+    labelVi: 'Ánh sáng: Nắng sáng sớm',
+    icon: '☀️',
+    categoryKey: 'other',
+    lightingPresetKey: 'morning_sun',
+    group: 'lighting',
+    defaultPrompt: LIGHTING_OVERRIDE_TEXT.morning_sun,
+    isQuickPreset: false,
+  },
+  {
+    id: 'lighting_warm_sunset',
+    labelVi: 'Ánh sáng: Hoàng hôn ấm',
+    icon: '🌅',
+    categoryKey: 'other',
+    lightingPresetKey: 'warm_sunset',
+    group: 'lighting',
+    defaultPrompt: LIGHTING_OVERRIDE_TEXT.warm_sunset,
+    isQuickPreset: false,
+  },
+  {
+    id: 'lighting_blue_hour',
+    labelVi: 'Ánh sáng: Buổi tối Giờ xanh',
+    icon: '🌆',
+    categoryKey: 'other',
+    lightingPresetKey: 'blue_hour',
+    group: 'lighting',
+    defaultPrompt: LIGHTING_OVERRIDE_TEXT.blue_hour,
+    isQuickPreset: false,
+  },
+  {
+    id: 'lighting_spa_warm_3200k',
+    labelVi: 'Ánh sáng: Đèn vàng Spa 3200K',
+    icon: '💡',
+    categoryKey: 'bathroom',
+    lightingPresetKey: 'spa_warm_3200k',
+    group: 'lighting',
+    defaultPrompt: LIGHTING_OVERRIDE_TEXT.spa_warm_3200k,
+    isQuickPreset: false,
+  },
+];
+
+const BUILT_IN_MAP = new Map<string, BuiltInPromptSeed>(
+  BUILT_IN_SEEDS.map((seed) => [seed.id, seed]),
+);
+
+@Injectable()
+export class PromptLibraryService {
+  private readonly logger = new Logger(PromptLibraryService.name);
+  private readonly storageFilePath: string;
+  private loaded = false;
+  private store: StoredPromptLibraryFile = {
+    version: 1,
+    updatedAt: 0,
+    overrides: {},
+    customTemplates: [],
+  };
+
+  constructor(
+    @Optional()
+    @Inject(PROMPT_LIBRARY_FILE_PATH)
+    customFilePath?: string,
+  ) {
+    if (customFilePath) {
+      this.storageFilePath = path.resolve(customFilePath);
+    } else {
+      this.storageFilePath = path.resolve(
+        __dirname,
+        '..',
+        '..',
+        'data',
+        'custom-prompts.json',
+      );
+    }
+  }
+
+  private normalizeCategory(raw: unknown): SceneCategoryKey {
+    if (typeof raw === 'string' && VALID_CATEGORIES.has(raw as SceneCategoryKey)) {
+      return raw as SceneCategoryKey;
+    }
+    return 'other';
+  }
+
+  private normalizeText(raw: unknown, maxLen = 4000): string {
+    return String(raw ?? '').trim().slice(0, maxLen);
+  }
+
+  private normalizeLabel(raw: unknown, maxLen = 80): string {
+    return String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+  }
+
+  private normalizeIcon(raw: unknown, fallback = '✨'): string {
+    const clean = String(raw ?? '').trim().slice(0, 8);
+    return clean || fallback;
+  }
+
+  private ensureLoaded(): void {
+    if (this.loaded) return;
+    this.loaded = true;
+    try {
+      if (!fs.existsSync(this.storageFilePath)) {
+        return;
+      }
+      const raw = fs.readFileSync(this.storageFilePath, 'utf-8');
+      const parsed = JSON.parse(raw) as Partial<StoredPromptLibraryFile>;
+      const overrides: Record<string, StoredPromptOverride> = {};
+
+      if (parsed?.overrides && typeof parsed.overrides === 'object') {
+        for (const [id, ov] of Object.entries(parsed.overrides)) {
+          if (!BUILT_IN_MAP.has(id) || !ov || typeof ov !== 'object') continue;
+          const prompt = this.normalizeText(ov.prompt);
+          if (!prompt) continue;
+          overrides[id] = {
+            prompt,
+            labelVi: ov.labelVi ? this.normalizeLabel(ov.labelVi) : undefined,
+            icon: ov.icon ? this.normalizeIcon(ov.icon) : undefined,
+            categoryKey: ov.categoryKey
+              ? this.normalizeCategory(ov.categoryKey)
+              : undefined,
+            updatedAt: Number(ov.updatedAt) || Date.now(),
+          };
+        }
+      }
+
+      const customTemplates: StoredCustomPromptTemplate[] = [];
+      if (Array.isArray(parsed?.customTemplates)) {
+        for (const item of parsed.customTemplates) {
+          if (!item || typeof item !== 'object') continue;
+          const prompt = this.normalizeText(item.prompt);
+          const labelVi = this.normalizeLabel(item.labelVi);
+          if (!prompt || !labelVi) continue;
+          const id =
+            this.normalizeLabel(item.id, 60) ||
+            `custom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+          customTemplates.push({
+            id,
+            labelVi,
+            icon: this.normalizeIcon(item.icon, '✨'),
+            categoryKey: this.normalizeCategory(item.categoryKey),
+            prompt,
+            isQuickPreset: item.isQuickPreset ?? true,
+            updatedAt: Number(item.updatedAt) || Date.now(),
+          });
+        }
+      }
+
+      this.store = {
+        version: Number(parsed?.version) || 1,
+        updatedAt: Number(parsed?.updatedAt) || Date.now(),
+        overrides,
+        customTemplates,
+      };
+    } catch (err) {
+      this.logger.warn(
+        `Không đọc được file custom-prompts.json, dùng mặc định: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  }
+
+  private persist(): void {
+    try {
+      this.store.updatedAt = Date.now();
+      const dir = path.dirname(this.storageFilePath);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      fs.writeFileSync(
+        this.storageFilePath,
+        JSON.stringify(this.store, null, 2),
+        'utf-8',
+      );
+    } catch (err) {
+      this.logger.warn(
+        `Không ghi được file custom-prompts.json: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  }
+
+  private buildTemplatesList(): PromptTemplateItem[] {
+    this.ensureLoaded();
+    const builtIns: PromptTemplateItem[] = BUILT_IN_SEEDS.map((seed) => {
+      const ov = this.store.overrides[seed.id];
+      const effectiveLabel = ov?.labelVi?.trim() || seed.labelVi;
+      const effectiveIcon = ov?.icon?.trim() || seed.icon;
+      const effectiveCategory = ov?.categoryKey || seed.categoryKey;
+      const effectivePrompt = ov?.prompt?.trim() || seed.defaultPrompt;
+
+      const isModified =
+        Boolean(ov) &&
+        (effectivePrompt !== seed.defaultPrompt ||
+          effectiveLabel !== seed.labelVi ||
+          effectiveIcon !== seed.icon ||
+          effectiveCategory !== seed.categoryKey);
+
+      return {
+        id: seed.id,
+        labelVi: effectiveLabel,
+        icon: effectiveIcon,
+        categoryKey: effectiveCategory,
+        lightingPresetKey: seed.lightingPresetKey,
+        group: seed.group,
+        defaultPrompt: seed.defaultPrompt,
+        customPrompt: isModified ? effectivePrompt : undefined,
+        prompt: effectivePrompt,
+        isBuiltIn: true,
+        isQuickPreset: seed.isQuickPreset,
+        isModified,
+        updatedAt: ov?.updatedAt || 0,
+      };
+    });
+
+    const customs: PromptTemplateItem[] = this.store.customTemplates.map(
+      (item) => ({
+        id: item.id,
+        labelVi: item.labelVi,
+        icon: item.icon,
+        categoryKey: item.categoryKey,
+        group: 'custom',
+        defaultPrompt: item.prompt,
+        customPrompt: item.prompt,
+        prompt: item.prompt,
+        isBuiltIn: false,
+        isQuickPreset: item.isQuickPreset,
+        isModified: true,
+        updatedAt: item.updatedAt,
+      }),
+    );
+
+    return [...builtIns, ...customs];
+  }
+
+  listTemplates(): PromptLibraryListResponse {
+    const templates = this.buildTemplatesList();
+    return {
+      version: PROMPT_PRESET_VERSION,
+      updatedAt: this.store.updatedAt,
+      templates,
+    };
+  }
+
+  getTemplateById(id: string): PromptTemplateItem | undefined {
+    return this.buildTemplatesList().find((t) => t.id === id);
+  }
+
+  getEffectivePromptByCategory(category: SceneCategoryKey): string {
+    this.ensureLoaded();
+    const ov = this.store.overrides[category];
+    if (ov?.prompt?.trim()) {
+      return ov.prompt.trim();
+    }
+    return ROOM_PROMPT_PRESETS[category].defaultPrompt;
+  }
+
+  getEffectiveRoomPresetsMap(): Record<SceneCategoryKey, RoomPromptPreset> {
+    this.ensureLoaded();
+    const result = {} as Record<SceneCategoryKey, RoomPromptPreset>;
+    for (const [catKey, preset] of Object.entries(ROOM_PROMPT_PRESETS) as Array<
+      [SceneCategoryKey, RoomPromptPreset]
+    >) {
+      const ov = this.store.overrides[catKey];
+      result[catKey] = {
+        ...preset,
+        labelVi: ov?.labelVi?.trim() || preset.labelVi,
+        defaultPrompt: ov?.prompt?.trim() || preset.defaultPrompt,
+      };
+    }
+    return result;
+  }
+
+  getEffectiveSingleFlowPresets(): SingleFlowQuickPreset[] {
+    return this.buildTemplatesList()
+      .filter((t) => t.group !== 'lighting' && (t.isQuickPreset || !t.isBuiltIn))
+      .map((t) => ({
+        id: t.id,
+        labelVi: `${t.icon} ${t.labelVi}`.trim(),
+        category: t.categoryKey,
+        prompt: t.prompt,
+      }));
+  }
+
+  getEffectiveLightingOverrides(): Partial<Record<StudioLightingPreset, string>> {
+    this.ensureLoaded();
+    const map: Partial<Record<StudioLightingPreset, string>> = {};
+    for (const seed of BUILT_IN_SEEDS) {
+      if (seed.group === 'lighting' && seed.lightingPresetKey) {
+        const ov = this.store.overrides[seed.id];
+        map[seed.lightingPresetKey] = ov?.prompt?.trim() || seed.defaultPrompt;
+      }
+    }
+    return map;
+  }
+
+  updateTemplate(
+    id: string,
+    dto: UpdatePromptTemplateDto,
+  ): { template: PromptTemplateItem; templates: PromptTemplateItem[] } {
+    this.ensureLoaded();
+    const trimmedPrompt = this.normalizeText(dto?.prompt);
+    if (!trimmedPrompt) {
+      throw new BadRequestException('Nội dung Prompt không được để trống.');
+    }
+
+    const builtInSeed = BUILT_IN_MAP.get(id);
+    if (builtInSeed) {
+      const nextLabel = dto.labelVi
+        ? this.normalizeLabel(dto.labelVi)
+        : builtInSeed.labelVi;
+      const nextIcon = dto.icon
+        ? this.normalizeIcon(dto.icon, builtInSeed.icon)
+        : builtInSeed.icon;
+      const nextCategory = dto.categoryKey
+        ? this.normalizeCategory(dto.categoryKey)
+        : builtInSeed.categoryKey;
+
+      const matchesFactory =
+        trimmedPrompt === builtInSeed.defaultPrompt &&
+        nextLabel === builtInSeed.labelVi &&
+        nextIcon === builtInSeed.icon &&
+        nextCategory === builtInSeed.categoryKey;
+
+      if (matchesFactory) {
+        delete this.store.overrides[id];
+      } else {
+        this.store.overrides[id] = {
+          prompt: trimmedPrompt,
+          labelVi: nextLabel !== builtInSeed.labelVi ? nextLabel : undefined,
+          icon: nextIcon !== builtInSeed.icon ? nextIcon : undefined,
+          categoryKey:
+            nextCategory !== builtInSeed.categoryKey ? nextCategory : undefined,
+          updatedAt: Date.now(),
+        };
+      }
+
+      this.persist();
+      const templates = this.buildTemplatesList();
+      const updated = templates.find((t) => t.id === id)!;
+      return { template: updated, templates };
+    }
+
+    const customIdx = this.store.customTemplates.findIndex((t) => t.id === id);
+    if (customIdx < 0) {
+      throw new NotFoundException(`Không tìm thấy mẫu Prompt với mã "${id}".`);
+    }
+
+    const existing = this.store.customTemplates[customIdx];
+    const nextLabel = dto.labelVi
+      ? this.normalizeLabel(dto.labelVi)
+      : existing.labelVi;
+    if (!nextLabel) {
+      throw new BadRequestException('Tên mẫu Prompt không được để trống.');
+    }
+
+    this.store.customTemplates[customIdx] = {
+      ...existing,
+      labelVi: nextLabel,
+      icon: dto.icon ? this.normalizeIcon(dto.icon, existing.icon) : existing.icon,
+      categoryKey: dto.categoryKey
+        ? this.normalizeCategory(dto.categoryKey)
+        : existing.categoryKey,
+      prompt: trimmedPrompt,
+      isQuickPreset:
+        dto.isQuickPreset !== undefined
+          ? Boolean(dto.isQuickPreset)
+          : existing.isQuickPreset,
+      updatedAt: Date.now(),
+    };
+
+    this.persist();
+    const templates = this.buildTemplatesList();
+    const updated = templates.find((t) => t.id === id)!;
+    return { template: updated, templates };
+  }
+
+  private buildUniqueCustomId(labelVi: string): string {
+    const ascii = labelVi
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 28);
+    const base = `custom_${ascii || 'preset'}`;
+    const existingIds = new Set([
+      ...BUILT_IN_SEEDS.map((s) => s.id),
+      ...this.store.customTemplates.map((c) => c.id),
+    ]);
+    if (!existingIds.has(base)) return base;
+    let candidate = `${base}_${Math.random().toString(36).slice(2, 6)}`;
+    while (existingIds.has(candidate)) {
+      candidate = `${base}_${Math.random().toString(36).slice(2, 6)}`;
+    }
+    return candidate;
+  }
+
+  createTemplate(
+    dto: CreatePromptTemplateDto,
+  ): { template: PromptTemplateItem; templates: PromptTemplateItem[] } {
+    this.ensureLoaded();
+    const labelVi = this.normalizeLabel(dto?.labelVi);
+    const prompt = this.normalizeText(dto?.prompt);
+    if (!labelVi) {
+      throw new BadRequestException('Vui lòng nhập tên cho loại Prompt mới.');
+    }
+    if (!prompt) {
+      throw new BadRequestException('Nội dung Prompt không được để trống.');
+    }
+
+    const id = this.buildUniqueCustomId(labelVi);
+    const item: StoredCustomPromptTemplate = {
+      id,
+      labelVi,
+      icon: this.normalizeIcon(dto.icon, '✨'),
+      categoryKey: this.normalizeCategory(dto.categoryKey),
+      prompt,
+      isQuickPreset: dto.isQuickPreset ?? true,
+      updatedAt: Date.now(),
+    };
+
+    this.store.customTemplates.push(item);
+    this.persist();
+
+    const templates = this.buildTemplatesList();
+    const created = templates.find((t) => t.id === id)!;
+    return { template: created, templates };
+  }
+
+  deleteOrResetTemplate(id: string): {
+    action: 'reset' | 'deleted';
+    template?: PromptTemplateItem;
+    deletedId?: string;
+    templates: PromptTemplateItem[];
+  } {
+    this.ensureLoaded();
+    if (BUILT_IN_MAP.has(id)) {
+      delete this.store.overrides[id];
+      this.persist();
+      const templates = this.buildTemplatesList();
+      const template = templates.find((t) => t.id === id);
+      return {
+        action: 'reset',
+        template,
+        templates,
+      };
+    }
+
+    const beforeLen = this.store.customTemplates.length;
+    this.store.customTemplates = this.store.customTemplates.filter(
+      (t) => t.id !== id,
+    );
+    if (this.store.customTemplates.length === beforeLen) {
+      throw new NotFoundException(`Không tìm thấy mẫu Prompt với mã "${id}".`);
+    }
+
+    this.persist();
+    return {
+      action: 'deleted',
+      deletedId: id,
+      templates: this.buildTemplatesList(),
+    };
+  }
+
+  resetAllDefaults(keepCustomTemplates = true): {
+    resetCount: number;
+    templates: PromptTemplateItem[];
+  } {
+    this.ensureLoaded();
+    const resetCount = Object.keys(this.store.overrides).length;
+    this.store.overrides = {};
+    if (!keepCustomTemplates) {
+      this.store.customTemplates = [];
+    }
+    this.persist();
+    return {
+      resetCount,
+      templates: this.buildTemplatesList(),
+    };
+  }
+
+  importLibrary(dto: ImportPromptLibraryDto): {
+    importedOverrides: number;
+    importedCustom: number;
+    templates: PromptTemplateItem[];
+  } {
+    this.ensureLoaded();
+    let importedOverrides = 0;
+    let importedCustom = 0;
+
+    if (dto.replaceCustomTemplates) {
+      this.store.customTemplates = [];
+    }
+
+    // Format A: exported `{ templates: PromptTemplateItem[] }`
+    if (Array.isArray(dto?.templates)) {
+      for (const raw of dto.templates) {
+        if (!raw || typeof raw !== 'object') continue;
+        const prompt = this.normalizeText(raw.prompt);
+        if (!prompt) continue;
+
+        if (raw.id && BUILT_IN_MAP.has(raw.id)) {
+          const seed = BUILT_IN_MAP.get(raw.id)!;
+          const labelVi = raw.labelVi
+            ? this.normalizeLabel(raw.labelVi)
+            : seed.labelVi;
+          const icon = raw.icon
+            ? this.normalizeIcon(raw.icon, seed.icon)
+            : seed.icon;
+          const categoryKey = raw.categoryKey
+            ? this.normalizeCategory(raw.categoryKey)
+            : seed.categoryKey;
+          const matchesFactory =
+            prompt === seed.defaultPrompt &&
+            labelVi === seed.labelVi &&
+            icon === seed.icon &&
+            categoryKey === seed.categoryKey;
+          if (!matchesFactory) {
+            this.store.overrides[seed.id] = {
+              prompt,
+              labelVi: labelVi !== seed.labelVi ? labelVi : undefined,
+              icon: icon !== seed.icon ? icon : undefined,
+              categoryKey:
+                categoryKey !== seed.categoryKey ? categoryKey : undefined,
+              updatedAt: Date.now(),
+            };
+            importedOverrides += 1;
+          }
+        } else if (raw.isBuiltIn === false || raw.group === 'custom') {
+          const labelVi = this.normalizeLabel(raw.labelVi);
+          if (!labelVi) continue;
+          const existingIdx = raw.id
+            ? this.store.customTemplates.findIndex((c) => c.id === raw.id)
+            : -1;
+          const nextEntry: StoredCustomPromptTemplate = {
+            id:
+              existingIdx >= 0
+                ? this.store.customTemplates[existingIdx].id
+                : raw.id && !BUILT_IN_MAP.has(raw.id)
+                  ? this.normalizeLabel(raw.id, 60)
+                  : this.buildUniqueCustomId(labelVi),
+            labelVi,
+            icon: this.normalizeIcon(raw.icon, '✨'),
+            categoryKey: this.normalizeCategory(raw.categoryKey),
+            prompt,
+            isQuickPreset: raw.isQuickPreset ?? true,
+            updatedAt: Date.now(),
+          };
+          if (existingIdx >= 0) {
+            this.store.customTemplates[existingIdx] = nextEntry;
+          } else {
+            this.store.customTemplates.push(nextEntry);
+          }
+          importedCustom += 1;
+        }
+      }
+    }
+
+    // Format B: raw `{ overrides, customTemplates }`
+    if (dto?.overrides && typeof dto.overrides === 'object') {
+      for (const [id, ov] of Object.entries(dto.overrides)) {
+        if (!BUILT_IN_MAP.has(id) || !ov || typeof ov !== 'object') continue;
+        const prompt = this.normalizeText(ov.prompt);
+        if (!prompt) continue;
+        this.store.overrides[id] = {
+          prompt,
+          labelVi: ov.labelVi ? this.normalizeLabel(ov.labelVi) : undefined,
+          icon: ov.icon ? this.normalizeIcon(ov.icon) : undefined,
+          categoryKey: ov.categoryKey
+            ? this.normalizeCategory(ov.categoryKey)
+            : undefined,
+          updatedAt: Date.now(),
+        };
+        importedOverrides += 1;
+      }
+    }
+
+    if (Array.isArray(dto?.customTemplates)) {
+      for (const item of dto.customTemplates) {
+        if (!item || typeof item !== 'object') continue;
+        const prompt = this.normalizeText(item.prompt);
+        const labelVi = this.normalizeLabel(item.labelVi);
+        if (!prompt || !labelVi) continue;
+        const existingIdx = item.id
+          ? this.store.customTemplates.findIndex((c) => c.id === item.id)
+          : -1;
+        const entry: StoredCustomPromptTemplate = {
+          id:
+            existingIdx >= 0
+              ? this.store.customTemplates[existingIdx].id
+              : this.buildUniqueCustomId(labelVi),
+          labelVi,
+          icon: this.normalizeIcon(item.icon, '✨'),
+          categoryKey: this.normalizeCategory(item.categoryKey),
+          prompt,
+          isQuickPreset: item.isQuickPreset ?? true,
+          updatedAt: Date.now(),
+        };
+        if (existingIdx >= 0) {
+          this.store.customTemplates[existingIdx] = entry;
+        } else {
+          this.store.customTemplates.push(entry);
+        }
+        importedCustom += 1;
+      }
+    }
+
+    this.persist();
+    return {
+      importedOverrides,
+      importedCustom,
+      templates: this.buildTemplatesList(),
+    };
+  }
+}

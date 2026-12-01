@@ -39,14 +39,13 @@ import {
   MINIMALIST_DECLUTTER_RULE,
   PRO_CORE_CATEGORIES,
   PROMPT_PRESET_VERSION,
-  ROOM_PROMPT_PRESETS,
-  SINGLE_FLOW_QUICK_PRESETS,
   applyLightingPresetToPrompt,
   applyMinimalistDeclutterToPrompt,
   detectCategoryFromFolderPath,
   resolveTargetDimensions,
   syncPromptAspectRatio,
 } from './nano-banana-prompts';
+import { PromptLibraryService } from './prompt-library.service';
 
 const SUPPORTED_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
 const MANIFEST_FILENAME = '.banana-2k-manifest.json';
@@ -122,6 +121,7 @@ export class NanoBananaApiService {
   constructor(
     private readonly geminiClient: GeminiClientService,
     private readonly gateway: GoogleFlowGateway,
+    private readonly promptLibrary: PromptLibraryService,
     @Optional() private readonly activityLog?: ActivityLogService,
   ) {
     this.gateway.registerApiStudioStateProvider(() => this.getState());
@@ -177,8 +177,8 @@ export class NanoBananaApiService {
       defaultConfig: { ...DEFAULT_STUDIO_GENERATION_CONFIG },
       minimalistDeclutterRule: MINIMALIST_DECLUTTER_RULE,
       essentialPreservationRule: ESSENTIAL_ONLY_PRESERVATION_RULE,
-      roomPresets: ROOM_PROMPT_PRESETS,
-      singleFlowPresets: SINGLE_FLOW_QUICK_PRESETS,
+      roomPresets: this.promptLibrary.getEffectiveRoomPresetsMap(),
+      singleFlowPresets: this.promptLibrary.getEffectiveSingleFlowPresets(),
     };
   }
 
@@ -958,7 +958,7 @@ export class NanoBananaApiService {
       const category = detectCategoryFromFolderPath(
         folderRel === '.' ? path.basename(resolvedRoot) : folderRel,
       );
-      const preset = ROOM_PROMPT_PRESETS[category];
+      const effectivePrompt = this.promptLibrary.getEffectivePromptByCategory(category);
       const recommendedSlot: BananaSlot = PRO_CORE_CATEGORIES.has(category)
         ? 'banana_pro'
         : 'banana_2_1';
@@ -990,7 +990,7 @@ export class NanoBananaApiService {
         imageCount: imgs.length,
         alreadyCompletedCount: completedCount,
         recommendedSlot,
-        defaultPrompt: syncPromptAspectRatio(preset.defaultPrompt, ratio),
+        defaultPrompt: syncPromptAspectRatio(effectivePrompt, ratio),
         samplePreviewUrl: sampleUrl,
       });
     }
@@ -1138,7 +1138,7 @@ export class NanoBananaApiService {
 
       let prompt =
         (effectiveFolderCfg.customPrompt || '').trim() ||
-        ROOM_PROMPT_PRESETS[category].defaultPrompt;
+        this.promptLibrary.getEffectivePromptByCategory(category);
       prompt = applyMinimalistDeclutterToPrompt(
         prompt,
         category,
@@ -1153,6 +1153,7 @@ export class NanoBananaApiService {
         category,
         config.keepBathroomWarm3200k,
         isFromGlobalPreset,
+        this.promptLibrary.getEffectiveLightingOverrides(),
       );
 
       for (const img of imgs) {

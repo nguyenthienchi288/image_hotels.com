@@ -14,8 +14,10 @@ import {
   Loader2,
   Pause,
   Play,
+  Plus,
   RefreshCw,
   RotateCcw,
+  Save,
   Settings2,
   ShieldCheck,
   Sparkles,
@@ -33,13 +35,16 @@ import {
   clearGoogleFlowLogs,
   controlFlowTask,
   createGoogleFlowSocket,
+  createPromptTemplate,
+  deleteOrResetPromptTemplate,
   getGoogleFlowStatus,
-  getNanoBananaPresets,
+  getPromptTemplates,
   launchWorkingChrome,
   openFlowEditUrl,
   replyTask2ResolutionFallback,
   retry1KRecordsToHigherRes,
   setTask2DownloadMode,
+  updatePromptTemplate,
 } from '../services/api';
 import {
   AskResolutionFallbackPayload,
@@ -53,16 +58,19 @@ import {
   FlowTask1Config,
   FlowTask2Config,
   FlowTaskState,
+  PromptTemplateItem,
   SceneCategoryKey,
   StudioAspectRatio,
   Task2DownloadMode,
   ToastMessage,
 } from '../types';
 import {
+  FALLBACK_PROMPT_TEMPLATES,
+  PROMPT_LIBRARY_UPDATED_EVENT,
   SINGLE_FLOW_DEFAULT_MINIMALIST_PROMPT,
-  SINGLE_FLOW_QUICK_PRESETS,
-  SingleFlowQuickPreset,
   applyMinimalistDeclutterToPrompt,
+  dispatchPromptLibraryUpdated,
+  readCachedPromptTemplates,
   syncPromptAspectRatio,
 } from '../utils/minimalistPrompts';
 import {
@@ -71,6 +79,7 @@ import {
   sendDesktopNotification,
 } from '../utils/notifications';
 import { MultiFolderUltraStation } from './MultiFolderUltraStation';
+import { PromptLibraryModal } from './PromptLibraryModal';
 
 interface GoogleFlowAutomationProps {
   onNotify: (type: ToastMessage['type'], text: string) => void;
@@ -103,8 +112,12 @@ const DEFAULT_CDP: CdpStatusResponse = {
 };
 
 const MULTI_STATION_STORAGE_KEY = 'google_flow_ultra_multi_station_enabled';
-const LEGACY_TASK1_SETTINGS_STORAGE_KEY = 'google_flow_task1_settings_v1';
-const TASK1_SETTINGS_STORAGE_KEY = 'google_flow_task1_settings_v3_minimalist';
+const LEGACY_TASK1_SETTINGS_STORAGE_KEYS = [
+  'google_flow_task1_settings_v3_minimalist',
+  'google_flow_task1_settings_v1',
+];
+const TASK1_SETTINGS_STORAGE_KEY =
+  'google_flow_task1_settings_v4_flat_bed_editable';
 
 function toStudioAspectRatio(
   ratio: FlowTask1Config['aspectRatio'],
@@ -131,23 +144,22 @@ function readSavedTask1Settings(): SavedTask1Settings {
     if (raw) {
       return JSON.parse(raw) as SavedTask1Settings;
     }
-    // Di trú cấu hình không phải prompt từ bản cũ (bỏ hẳn prompt cũ để nạp bộ Tối Giản mới)
-    const legacyRaw = localStorage.getItem(LEGACY_TASK1_SETTINGS_STORAGE_KEY);
-    if (legacyRaw) {
-      const legacy = JSON.parse(legacyRaw) as SavedTask1Settings;
-      return {
-        model: legacy.model,
-        aspectRatio: legacy.aspectRatio,
-        task1DelayMs: legacy.task1DelayMs,
-        skipAiAndExisting: legacy.skipAiAndExisting,
-        task1StartFromFirst: legacy.task1StartFromFirst,
-        task1SmartBoundaryStop: legacy.task1SmartBoundaryStop,
-        minimalistDeclutter: true,
-        prompt: syncPromptAspectRatio(
-          SINGLE_FLOW_DEFAULT_MINIMALIST_PROMPT,
-          toStudioAspectRatio(legacy.aspectRatio || '16:9'),
-        ),
-      };
+    // Di trú cấu hình không phải prompt từ bản cũ (bỏ prompt cũ để nạp bản Bedroom 0 nhăn / 0 gợn sóng mới)
+    for (const legacyKey of LEGACY_TASK1_SETTINGS_STORAGE_KEYS) {
+      const legacyRaw = localStorage.getItem(legacyKey);
+      if (legacyRaw) {
+        const legacy = JSON.parse(legacyRaw) as SavedTask1Settings;
+        return {
+          model: legacy.model,
+          aspectRatio: legacy.aspectRatio,
+          task1DelayMs: legacy.task1DelayMs,
+          skipAiAndExisting: legacy.skipAiAndExisting,
+          task1StartFromFirst: legacy.task1StartFromFirst,
+          task1SmartBoundaryStop: legacy.task1SmartBoundaryStop,
+          minimalistDeclutter: legacy.minimalistDeclutter ?? true,
+          selectedPresetId: legacy.selectedPresetId || 'general_indoor',
+        };
+      }
     }
     return {};
   } catch {
@@ -187,10 +199,11 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
       : 'unsupported',
   );
 
-  // Cấu hình Công việc 1 (cố định lưu localStorage v3_minimalist tránh kẹt prompt cũ)
+  // Cấu hình Công việc 1 (cố định lưu localStorage v4_flat_bed_editable + đồng bộ backend custom-prompts.json)
   const [savedTask1] = useState<SavedTask1Settings>(() => readSavedTask1Settings());
-  const [quickPresets, setQuickPresets] = useState<SingleFlowQuickPreset[]>(
-    SINGLE_FLOW_QUICK_PRESETS,
+  const hasUserEditedDraftRef = useRef(false);
+  const [promptTemplates, setPromptTemplates] = useState<PromptTemplateItem[]>(
+    () => readCachedPromptTemplates() || FALLBACK_PROMPT_TEMPLATES,
   );
   const [selectedPresetId, setSelectedPresetId] = useState<string>(
     () => savedTask1.selectedPresetId || 'general_indoor',
@@ -201,14 +214,29 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
   const [aspectRatio, setAspectRatio] = useState<FlowTask1Config['aspectRatio']>(
     () => savedTask1.aspectRatio || '16:9',
   );
-  const [prompt, setPrompt] = useState(
-    () =>
-      savedTask1.prompt ||
-      syncPromptAspectRatio(
-        SINGLE_FLOW_DEFAULT_MINIMALIST_PROMPT,
-        toStudioAspectRatio(savedTask1.aspectRatio || '16:9'),
+  const [prompt, setPrompt] = useState(() => {
+    if (savedTask1.prompt) return savedTask1.prompt;
+    const cached = readCachedPromptTemplates() || FALLBACK_PROMPT_TEMPLATES;
+    const initialTpl =
+      cached.find((t) => t.id === (savedTask1.selectedPresetId || 'general_indoor')) ||
+      cached[0];
+    const base = initialTpl?.prompt || SINGLE_FLOW_DEFAULT_MINIMALIST_PROMPT;
+    const cat = initialTpl?.categoryKey || 'other';
+    return syncPromptAspectRatio(
+      applyMinimalistDeclutterToPrompt(
+        base,
+        cat,
+        savedTask1.minimalistDeclutter ?? true,
       ),
-  );
+      toStudioAspectRatio(savedTask1.aspectRatio || '16:9'),
+    );
+  });
+  const [savingInlinePrompt, setSavingInlinePrompt] = useState(false);
+  const [showNewPresetForm, setShowNewPresetForm] = useState(false);
+  const [newPresetLabel, setNewPresetLabel] = useState('');
+  const [newPresetIcon, setNewPresetIcon] = useState('✨');
+  const [promptLibraryModalOpen, setPromptLibraryModalOpen] = useState(false);
+
   const [model, setModel] = useState(() => savedTask1.model || 'Nano Banana Pro');
   const [task1DelayMs, setTask1DelayMs] = useState(
     () => savedTask1.task1DelayMs ?? 2000,
@@ -224,13 +252,46 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
   );
 
   useEffect(() => {
-    getNanoBananaPresets()
+    getPromptTemplates()
       .then((res) => {
-        if (Array.isArray(res?.singleFlowPresets) && res.singleFlowPresets.length > 0) {
-          setQuickPresets(res.singleFlowPresets);
+        if (Array.isArray(res?.templates) && res.templates.length > 0) {
+          setPromptTemplates(res.templates);
+          dispatchPromptLibraryUpdated(res.templates);
+          // Nếu trình duyệt vừa nâng cache v4 hoặc chưa từng sửa nháp, đồng bộ mẫu đã lưu từ Backend
+          if (!savedTask1.prompt && !hasUserEditedDraftRef.current) {
+            const targetTpl =
+              res.templates.find((t) => t.id === selectedPresetId) ||
+              res.templates.find((t) => t.id === 'general_indoor') ||
+              res.templates[0];
+            if (targetTpl) {
+              const eff =
+                targetTpl.group === 'lighting'
+                  ? targetTpl.prompt
+                  : syncPromptAspectRatio(
+                      applyMinimalistDeclutterToPrompt(
+                        targetTpl.prompt,
+                        targetTpl.categoryKey,
+                        minimalistDeclutter,
+                      ),
+                      toStudioAspectRatio(aspectRatio || '16:9'),
+                    );
+              setPrompt(eff);
+            }
+          }
         }
       })
       .catch(() => undefined);
+
+    const onLibraryUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<PromptTemplateItem[]>).detail;
+      if (Array.isArray(detail) && detail.length > 0) {
+        setPromptTemplates(detail);
+      }
+    };
+    window.addEventListener(PROMPT_LIBRARY_UPDATED_EVENT, onLibraryUpdated);
+    return () => {
+      window.removeEventListener(PROMPT_LIBRARY_UPDATED_EVENT, onLibraryUpdated);
+    };
   }, []);
 
   useEffect(() => {
@@ -472,8 +533,41 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
     task2.status === 'running' ||
     task2.status === 'paused';
 
+  const quickBarTemplates = promptTemplates.filter(
+    (t) => t.group !== 'lighting' && (t.isQuickPreset || !t.isBuiltIn),
+  );
+
+  const selectedTemplate = promptTemplates.find(
+    (t) => t.id === selectedPresetId,
+  );
+
   const activePresetCategory: SceneCategoryKey =
-    quickPresets.find((p) => p.id === selectedPresetId)?.category || 'other';
+    selectedTemplate?.categoryKey || 'other';
+
+  const computeEffectiveTemplatePrompt = (
+    tpl: PromptTemplateItem,
+    nextMinimalist = minimalistDeclutter,
+    nextRatio = aspectRatio,
+  ) => {
+    if (tpl.group === 'lighting') return tpl.prompt;
+    const withMinimalist = applyMinimalistDeclutterToPrompt(
+      tpl.prompt,
+      tpl.categoryKey,
+      nextMinimalist,
+    );
+    return syncPromptAspectRatio(
+      withMinimalist,
+      toStudioAspectRatio(nextRatio || '16:9'),
+    );
+  };
+
+  const expectedSavedPrompt = selectedTemplate
+    ? computeEffectiveTemplatePrompt(selectedTemplate)
+    : '';
+
+  const isPromptDirty =
+    Boolean(selectedTemplate) &&
+    prompt.trim() !== expectedSavedPrompt.trim();
 
   const handleToggleMinimalistDeclutter = (nextEnabled: boolean) => {
     setMinimalistDeclutter(nextEnabled);
@@ -485,19 +579,107 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
     );
   };
 
-  const handleSelectQuickPreset = (preset: SingleFlowQuickPreset) => {
-    setSelectedPresetId(preset.id);
-    const withMinimalist = applyMinimalistDeclutterToPrompt(
-      preset.prompt,
-      preset.category,
-      minimalistDeclutter,
-    );
-    setPrompt(
-      syncPromptAspectRatio(
-        withMinimalist,
-        toStudioAspectRatio(aspectRatio || '16:9'),
-      ),
-    );
+  const handleSelectQuickPreset = (tpl: PromptTemplateItem) => {
+    hasUserEditedDraftRef.current = false;
+    setShowNewPresetForm(false);
+    setSelectedPresetId(tpl.id);
+    setPrompt(computeEffectiveTemplatePrompt(tpl));
+  };
+
+  const handleSaveInlinePromptUpdate = async () => {
+    if (!selectedTemplate || !prompt.trim()) return;
+    setSavingInlinePrompt(true);
+    try {
+      const res = await updatePromptTemplate(selectedTemplate.id, {
+        prompt: prompt.trim(),
+      });
+      setPromptTemplates(res.templates);
+      dispatchPromptLibraryUpdated(res.templates);
+      onNotify(
+        'success',
+        `Đã lưu cập nhật vào mẫu "${res.template.icon} ${res.template.labelVi}" (đồng bộ toàn Bước 3).`,
+      );
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error ? err.message : 'Không lưu được cập nhật mẫu.',
+      );
+    } finally {
+      setSavingInlinePrompt(false);
+    }
+  };
+
+  const handleCreateNewInlinePreset = async () => {
+    if (!newPresetLabel.trim()) {
+      onNotify('warning', 'Vui lòng nhập tên cho loại Prompt mới.');
+      return;
+    }
+    if (!prompt.trim()) {
+      onNotify('warning', 'Nội dung Prompt không được để trống.');
+      return;
+    }
+    setSavingInlinePrompt(true);
+    try {
+      const res = await createPromptTemplate({
+        labelVi: newPresetLabel.trim(),
+        icon: newPresetIcon.trim() || '✨',
+        categoryKey: activePresetCategory,
+        prompt: prompt.trim(),
+        isQuickPreset: true,
+      });
+      setPromptTemplates(res.templates);
+      dispatchPromptLibraryUpdated(res.templates);
+      setSelectedPresetId(res.template.id);
+      setPrompt(computeEffectiveTemplatePrompt(res.template));
+      setShowNewPresetForm(false);
+      setNewPresetLabel('');
+      onNotify(
+        'success',
+        `Đã thêm loại Prompt mới "${res.template.icon} ${res.template.labelVi}" vào thanh Preset nhanh!`,
+      );
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error ? err.message : 'Không tạo được loại Prompt mới.',
+      );
+    } finally {
+      setSavingInlinePrompt(false);
+    }
+  };
+
+  const handleRevertDraftToSaved = () => {
+    if (!selectedTemplate) return;
+    hasUserEditedDraftRef.current = false;
+    setShowNewPresetForm(false);
+    setPrompt(computeEffectiveTemplatePrompt(selectedTemplate));
+  };
+
+  const handleResetSelectedBuiltInDefault = async () => {
+    if (!selectedTemplate || !selectedTemplate.isBuiltIn) return;
+    setSavingInlinePrompt(true);
+    try {
+      const res = await deleteOrResetPromptTemplate(selectedTemplate.id);
+      setPromptTemplates(res.templates);
+      dispatchPromptLibraryUpdated(res.templates);
+      const restored =
+        res.template ||
+        res.templates.find((t) => t.id === selectedTemplate.id);
+      if (restored) {
+        hasUserEditedDraftRef.current = false;
+        setPrompt(computeEffectiveTemplatePrompt(restored));
+      }
+      onNotify(
+        'info',
+        `Đã khôi phục "${selectedTemplate.labelVi}" về bản gốc mặc định.`,
+      );
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error ? err.message : 'Không khôi phục được mặc định.',
+      );
+    } finally {
+      setSavingInlinePrompt(false);
+    }
   };
 
   const handleAspectRatioChange = (nextRatio: FlowTask1Config['aspectRatio']) => {
@@ -1071,28 +1253,58 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
                 </span>
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-semibold text-slate-600">
-                  Preset tối giản nhanh:
-                </span>
-                {quickPresets.map((preset) => {
-                  const active = selectedPresetId === preset.id;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      disabled={task1.status === 'running' || task1.status === 'paused'}
-                      onClick={() => handleSelectQuickPreset(preset)}
-                      className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer disabled:opacity-50 ${
-                        active
-                          ? 'border-emerald-600 bg-emerald-600 text-white shadow-xs'
-                          : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50'
-                      }`}
-                    >
-                      {preset.labelVi}
-                    </button>
-                  );
-                })}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-semibold text-slate-600">
+                    Preset tối giản nhanh:
+                  </span>
+                  {quickBarTemplates.map((tpl) => {
+                    const active = selectedPresetId === tpl.id;
+                    return (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        disabled={task1.status === 'running' || task1.status === 'paused'}
+                        onClick={() => handleSelectQuickPreset(tpl)}
+                        title={
+                          !tpl.isBuiltIn
+                            ? 'Mẫu tự tạo'
+                            : tpl.isModified
+                              ? 'Mẫu đã chỉnh sửa tùy chỉnh'
+                              : tpl.labelVi
+                        }
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer disabled:opacity-50 ${
+                          active
+                            ? 'border-emerald-600 bg-emerald-600 text-white shadow-xs'
+                            : tpl.isModified || !tpl.isBuiltIn
+                              ? 'border-blue-300 bg-blue-50/70 text-slate-800 hover:border-blue-400 hover:bg-blue-100/70'
+                              : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50'
+                        }`}
+                      >
+                        <span>
+                          {tpl.icon} {tpl.labelVi}
+                        </span>
+                        {(tpl.isModified || !tpl.isBuiltIn) && (
+                          <span
+                            className={`inline-block h-1.5 w-1.5 rounded-full ${
+                              active ? 'bg-amber-200' : 'bg-blue-500'
+                            }`}
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={task1.status === 'running' || task1.status === 'paused'}
+                  onClick={() => setPromptLibraryModalOpen(true)}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-indigo-300 bg-white px-2.5 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-50 cursor-pointer disabled:opacity-50"
+                >
+                  <Settings2 className="h-3.5 w-3.5" />
+                  ⚙️ Quản lý &amp; Sửa tất cả các loại Prompt
+                </button>
               </div>
             </div>
 
@@ -1100,10 +1312,116 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
               rows={5}
               disabled={task1.status === 'running' || task1.status === 'paused'}
               value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
+              onChange={(e) => {
+                hasUserEditedDraftRef.current = true;
+                setPrompt(e.target.value);
+              }}
               placeholder="Nhập câu lệnh Prompt muốn điền cho các ảnh gốc chưa chỉnh sửa trong thư mục Google Flow..."
               className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-sm text-slate-900 placeholder-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:opacity-60"
             />
+
+            {/* Thanh Sửa & Lưu Nháp Nhanh Trực Tiếp */}
+            {(isPromptDirty ||
+              (selectedTemplate?.isBuiltIn && selectedTemplate.isModified)) && (
+              <div className="mt-2 rounded-xl border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold text-blue-900">
+                      {isPromptDirty
+                        ? `✏️ Đã chỉnh sửa khác với mẫu "${selectedTemplate?.icon} ${selectedTemplate?.labelVi}"`
+                        : `✨ Đang dùng bản tùy chỉnh của "${selectedTemplate?.icon} ${selectedTemplate?.labelVi}"`}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {isPromptDirty && selectedTemplate && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={savingInlinePrompt}
+                          onClick={() => void handleSaveInlinePromptUpdate()}
+                          className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-blue-700 cursor-pointer disabled:opacity-50"
+                        >
+                          {savingInlinePrompt ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Save className="h-3 w-3" />
+                          )}
+                          💾 Lưu cập nhật vào mẫu &quot;{selectedTemplate.labelVi}&quot;
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={savingInlinePrompt}
+                          onClick={() => setShowNewPresetForm((p) => !p)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-white px-2.5 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-50 cursor-pointer disabled:opacity-50"
+                        >
+                          <Plus className="h-3 w-3" />
+                          ➕ Lưu thành loại Prompt mới...
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={savingInlinePrompt}
+                          onClick={handleRevertDraftToSaved}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                        >
+                          ↩️ Hoàn nguyên
+                        </button>
+                      </>
+                    )}
+
+                    {selectedTemplate?.isBuiltIn && selectedTemplate.isModified && (
+                      <button
+                        type="button"
+                        disabled={savingInlinePrompt}
+                        onClick={() => void handleResetSelectedBuiltInDefault()}
+                        className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 cursor-pointer disabled:opacity-50"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        ↺ Khôi phục gốc mặc định
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {showNewPresetForm && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-blue-200 pt-2">
+                    <input
+                      type="text"
+                      maxLength={8}
+                      value={newPresetIcon}
+                      onChange={(e) => setNewPresetIcon(e.target.value)}
+                      placeholder="✨"
+                      className="w-12 rounded-lg border border-slate-300 bg-white px-2 py-1 text-center text-xs"
+                    />
+                    <input
+                      type="text"
+                      maxLength={80}
+                      value={newPresetLabel}
+                      onChange={(e) => setNewPresetLabel(e.target.value)}
+                      placeholder="Tên loại Prompt mới (VD: Phòng ngủ nắng sớm)..."
+                      className="min-w-[220px] flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingInlinePrompt || !newPresetLabel.trim()}
+                      onClick={() => void handleCreateNewInlinePreset()}
+                      className="rounded-lg bg-indigo-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-indigo-700 cursor-pointer disabled:opacity-50"
+                    >
+                      Lưu mẫu mới
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowNewPresetForm(false)}
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] text-slate-600 cursor-pointer"
+                    >
+                      Hủy
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Tùy chọn nâng cao Task 1 */}
@@ -2146,6 +2464,27 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
       )}
         </>
       )}
+
+      <PromptLibraryModal
+        open={promptLibraryModalOpen}
+        initialTemplateId={selectedPresetId}
+        onClose={() => setPromptLibraryModalOpen(false)}
+        onNotify={onNotify}
+        onTemplatesChanged={(nextTemplates) => {
+          setPromptTemplates(nextTemplates);
+          const updatedActive = nextTemplates.find(
+            (t) => t.id === selectedPresetId,
+          );
+          if (updatedActive && !hasUserEditedDraftRef.current) {
+            setPrompt(computeEffectiveTemplatePrompt(updatedActive));
+          }
+        }}
+        onApplyTemplate={(tpl) => {
+          hasUserEditedDraftRef.current = false;
+          setSelectedPresetId(tpl.id);
+          setPrompt(computeEffectiveTemplatePrompt(tpl));
+        }}
+      />
     </div>
   );
 };

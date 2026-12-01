@@ -1172,3 +1172,68 @@ export interface ActiveFlowUrlResponse {
   isCollection: boolean;
   isEdit: boolean;
 }
+
+// ==================== PROMPT LIBRARY TYPES ====================
+
+export type PromptTemplateGroup = 'room_preset' | 'lighting' | 'custom';
+
+export interface PromptTemplateItem {
+  id: string;
+  labelVi: string;
+  icon: string;
+  categoryKey: SceneCategoryKey;
+  lightingPresetKey?: Exclude<StudioLightingPreset, 'default'>;
+  group: PromptTemplateGroup;
+  defaultPrompt: string;
+  customPrompt?: string;
+  prompt: string;
+  isBuiltIn: boolean;
+  isQuickPreset: boolean;
+  isModified: boolean;
+  updatedAt: number;
+}
+
+export interface PromptLibraryListResponse {
+  version: string;
+  updatedAt: number;
+  templates: PromptTemplateItem[];
+}
+
+export interface UpdatePromptTemplatePayload {
+  prompt: string;
+  labelVi?: string;
+  icon?: string;
+  categoryKey?: SceneCategoryKey;
+  isQuickPreset?: boolean;
+}
+
+export interface CreatePromptTemplatePayload {
+  labelVi: string;
+  icon?: string;
+  categoryKey?: SceneCategoryKey;
+  prompt: string;
+  isQuickPreset?: boolean;
+}
+
+export interface ImportPromptLibraryPayload {
+  overrides?: Record<
+    string,
+    {
+      labelVi?: string;
+      icon?: string;
+      categoryKey?: SceneCategoryKey;
+      prompt: string;
+      updatedAt?: number;
+    }
+  >;
+  customTemplates?: Array<{
+    id?: string;
+    labelVi: string;
+    icon?: string;
+    categoryKey?: SceneCategoryKey;
+    prompt: string;
+    isQuickPreset?: boolean;
+  }>;
+  templates?: Array<Partial<PromptTemplateItem>>;
+  replaceCustomTemplates?: boolean;
+}

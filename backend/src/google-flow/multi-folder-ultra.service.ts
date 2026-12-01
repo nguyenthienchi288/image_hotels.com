@@ -36,12 +36,12 @@ import {
 import {
   PRO_CORE_CATEGORIES,
   PROMPT_PRESET_VERSION,
-  ROOM_PROMPT_PRESETS,
   applyLightingPresetToPrompt,
   applyMinimalistDeclutterToPrompt,
   detectCategoryFromFolderPath,
   syncPromptAspectRatio,
 } from './nano-banana-prompts';
+import { PromptLibraryService } from './prompt-library.service';
 
 const SUPPORTED_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
 const LINKS_FILENAME = '.flow-ultra-links.json';
@@ -73,6 +73,7 @@ export class MultiFolderUltraService {
   constructor(
     private readonly googleFlowService: GoogleFlowService,
     private readonly gateway: GoogleFlowGateway,
+    private readonly promptLibrary: PromptLibraryService,
     @Optional() private readonly activityLog?: ActivityLogService,
   ) {
     this.gateway.registerMultiStationStateProvider(() => this.getState());
@@ -498,7 +499,7 @@ export class MultiFolderUltraService {
       const displayName =
         folderRel === '.' ? path.basename(resolvedRoot) : folderRel;
       const category = detectCategoryFromFolderPath(displayName);
-      const preset = ROOM_PROMPT_PRESETS[category];
+      const effectivePrompt = this.promptLibrary.getEffectivePromptByCategory(category);
       const recommendedSlot: BananaSlot = PRO_CORE_CATEGORIES.has(category)
         ? 'banana_pro'
         : 'banana_2_1';
@@ -520,7 +521,7 @@ export class MultiFolderUltraService {
         categoryLabelVi: SCENE_CATEGORY_MAP[category].labelVi,
         imageCount: imgs.length,
         recommendedSlot,
-        defaultPrompt: syncPromptAspectRatio(preset.defaultPrompt, ratio),
+        defaultPrompt: syncPromptAspectRatio(effectivePrompt, ratio),
         savedFlowUrl: savedEntry.flowUrl || matched?.href || '',
         libraryMatched: Boolean(matched),
         libraryMatchedName: matched?.label,
@@ -1130,7 +1131,7 @@ export class MultiFolderUltraService {
           if (!skipTask1) {
             let prompt =
               (folder.customPrompt || '').trim() ||
-              ROOM_PROMPT_PRESETS[folder.category].defaultPrompt;
+              this.promptLibrary.getEffectivePromptByCategory(folder.category);
             prompt = applyMinimalistDeclutterToPrompt(
               prompt,
               folder.category,
@@ -1145,6 +1146,7 @@ export class MultiFolderUltraService {
               folder.category,
               config.keepBathroomWarm3200k,
               isFromGlobalLight,
+              this.promptLibrary.getEffectiveLightingOverrides(),
             );
 
             prog.status = 'task1';

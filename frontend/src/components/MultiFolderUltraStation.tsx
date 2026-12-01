@@ -21,6 +21,7 @@ import {
 import {
   getActiveFlowUrl,
   getMultiStationState,
+  getPromptTemplates,
   openImageToolsLocalFolder,
   openMultiStationUrl,
   saveMultiStationLinks,
@@ -37,6 +38,7 @@ import {
   MultiStationScanResponse,
   MultiStationScannedFolder,
   MultiStationState,
+  PromptTemplateItem,
   SavedFolderLinkEntry,
   StudioAspectRatio,
   StudioLightingPreset,
@@ -45,10 +47,15 @@ import {
   ToastMessage,
 } from '../types';
 import {
+  FALLBACK_PROMPT_TEMPLATES,
+  PROMPT_LIBRARY_UPDATED_EVENT,
   PROMPT_PRESET_VERSION,
   applyMinimalistDeclutterToPrompt,
+  dispatchPromptLibraryUpdated,
+  readCachedPromptTemplates,
   syncPromptAspectRatio,
 } from '../utils/minimalistPrompts';
+import { PromptLibraryModal } from './PromptLibraryModal';
 
 interface MultiFolderUltraStationProps {
   cdpUrl: string;
@@ -60,8 +67,12 @@ interface MultiFolderUltraStationProps {
   onDiskUpdated?: () => void;
 }
 
-const CONFIG_STORAGE_KEY = 'flow_ultra_multi_station_config_v3_minimalist';
-const LINKS_STORAGE_PREFIX = 'flow_ultra_links_v3_minimalist_';
+const CONFIG_STORAGE_KEY =
+  'flow_ultra_multi_station_config_v4_flat_bed_editable';
+const LEGACY_CONFIG_STORAGE_KEY =
+  'flow_ultra_multi_station_config_v3_minimalist';
+const LINKS_STORAGE_PREFIX = 'flow_ultra_links_v4_flat_bed_editable_';
+const LEGACY_V3_LINKS_STORAGE_PREFIX = 'flow_ultra_links_v3_minimalist_';
 const LEGACY_LINKS_STORAGE_PREFIX = 'flow_ultra_links_';
 
 const DEFAULT_CONFIG: MultiStationConfig = {
@@ -132,13 +143,20 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
 
   const [config, setConfig] = useState<MultiStationConfig>(() => {
     try {
-      const saved = localStorage.getItem(CONFIG_STORAGE_KEY);
+      const saved =
+        localStorage.getItem(CONFIG_STORAGE_KEY) ||
+        localStorage.getItem(LEGACY_CONFIG_STORAGE_KEY);
       if (saved) return { ...DEFAULT_CONFIG, ...JSON.parse(saved) };
     } catch {
       // ignore
     }
     return DEFAULT_CONFIG;
   });
+
+  const [promptTemplates, setPromptTemplates] = useState<PromptTemplateItem[]>(
+    () => readCachedPromptTemplates() || FALLBACK_PROMPT_TEMPLATES,
+  );
+  const [promptModalOpen, setPromptModalOpen] = useState(false);
 
   const [scanning, setScanning] = useState(false);
   const [scanSummary, setScanSummary] =
@@ -169,7 +187,75 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
     }
   }, [defaultFolderPath]);
 
+  const syncFolderRowsWithTemplates = (nextTemplates: PromptTemplateItem[]) => {
+    setPromptTemplates(nextTemplates);
+    setFolderRows((prev) =>
+      prev.map((row) => {
+        const matched = nextTemplates.find(
+          (t) => t.group === 'room_preset' && t.id === row.category,
+        );
+        if (!matched) return row;
+        const nextDefault = config.syncAspectRatioToPrompt
+          ? syncPromptAspectRatio(matched.prompt, config.aspectRatio)
+          : matched.prompt;
+        const effRatio =
+          row.aspectRatioOverride === 'inherit'
+            ? config.aspectRatio
+            : row.aspectRatioOverride;
+        const prevEffectiveDefault = syncPromptAspectRatio(
+          applyMinimalistDeclutterToPrompt(
+            row.defaultPrompt,
+            row.category,
+            config.minimalistDeclutter,
+          ),
+          effRatio,
+        );
+        const isUsingDefault =
+          row.promptText.trim() === prevEffectiveDefault.trim() ||
+          row.promptText.trim() === row.defaultPrompt.trim();
+        const nextRowPrompt = syncPromptAspectRatio(
+          applyMinimalistDeclutterToPrompt(
+            matched.prompt,
+            row.category,
+            config.minimalistDeclutter,
+          ),
+          effRatio,
+        );
+        return {
+          ...row,
+          defaultPrompt: nextDefault,
+          promptText: isUsingDefault
+            ? config.syncAspectRatioToPrompt
+              ? nextRowPrompt
+              : applyMinimalistDeclutterToPrompt(
+                  matched.prompt,
+                  row.category,
+                  config.minimalistDeclutter,
+                )
+            : row.promptText,
+        };
+      }),
+    );
+  };
+
   useEffect(() => {
+    getPromptTemplates()
+      .then((res) => {
+        if (Array.isArray(res?.templates) && res.templates.length > 0) {
+          setPromptTemplates(res.templates);
+          dispatchPromptLibraryUpdated(res.templates);
+        }
+      })
+      .catch(() => undefined);
+
+    const onLibraryUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<PromptTemplateItem[]>).detail;
+      if (Array.isArray(detail) && detail.length > 0) {
+        syncFolderRowsWithTemplates(detail);
+      }
+    };
+    window.addEventListener(PROMPT_LIBRARY_UPDATED_EVENT, onLibraryUpdated);
+
     getMultiStationState()
       .then(setStationState)
       .catch(() => undefined);
@@ -190,6 +276,7 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
       }
     });
     return () => {
+      window.removeEventListener(PROMPT_LIBRARY_UPDATED_EVENT, onLibraryUpdated);
       socket.disconnect();
     };
   }, []);
@@ -268,10 +355,15 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
       setRootDirPath(res.rootDirPath);
 
       let localSaved: Record<string, SavedFolderLinkEntry> = {};
+      let legacyV3Links: Record<string, SavedFolderLinkEntry> = {};
       let legacyLinks: Record<string, SavedFolderLinkEntry> = {};
       try {
         const raw = localStorage.getItem(LINKS_STORAGE_PREFIX + res.rootDirPath);
         if (raw) localSaved = JSON.parse(raw);
+        const v3Raw = localStorage.getItem(
+          LEGACY_V3_LINKS_STORAGE_PREFIX + res.rootDirPath,
+        );
+        if (v3Raw) legacyV3Links = JSON.parse(v3Raw);
         const legacyRaw = localStorage.getItem(
           LEGACY_LINKS_STORAGE_PREFIX + res.rootDirPath,
         );
@@ -283,22 +375,25 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
       setFolderRows(
         res.folders.map((f) => {
           const cached = localSaved[f.relativePath] || {};
+          const v3 = legacyV3Links[f.relativePath] || {};
           const legacy = legacyLinks[f.relativePath] || {};
-          const flowUrl = f.savedFlowUrl || cached.flowUrl || legacy.flowUrl || '';
+          const flowUrl =
+            f.savedFlowUrl || cached.flowUrl || v3.flowUrl || legacy.flowUrl || '';
           const ratioOvr =
             f.savedAspectRatioOverride ||
             cached.aspectRatioOverride ||
+            v3.aspectRatioOverride ||
             legacy.aspectRatioOverride ||
             'inherit';
           const resolvedRatio =
             ratioOvr === 'inherit' ? config.aspectRatio : ratioOvr;
-          // Chỉ dùng customPrompt nếu đúng phiên bản v3_minimalist; bản cũ sẽ nạp f.defaultPrompt Tối Giản mới
-          const cachedMinimalistPrompt =
+          // Chỉ dùng customPrompt nếu đúng phiên bản v4_flat_bed_editable; bản cũ nạp f.defaultPrompt mới (Bedroom 0 nhăn / 0 gợn sóng)
+          const cachedCurrentPrompt =
             cached.promptVersion === PROMPT_PRESET_VERSION
               ? cached.customPrompt
               : undefined;
           const basePrompt =
-            f.savedCustomPrompt || cachedMinimalistPrompt || f.defaultPrompt;
+            f.savedCustomPrompt || cachedCurrentPrompt || f.defaultPrompt;
           const withMinimalist = applyMinimalistDeclutterToPrompt(
             basePrompt,
             f.category,
@@ -312,12 +407,14 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
             modelOverride:
               f.savedModelOverride ||
               cached.modelOverride ||
+              v3.modelOverride ||
               legacy.modelOverride ||
               'auto',
             aspectRatioOverride: ratioOvr,
             lightingPresetOverride:
               f.savedLightingOverride ||
               cached.lightingPresetOverride ||
+              v3.lightingPresetOverride ||
               legacy.lightingPresetOverride ||
               'inherit',
             promptText: config.syncAspectRatioToPrompt
@@ -507,19 +604,30 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
             </span>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setConfigExpanded((p) => !p)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
-          >
-            <Settings2 className="h-3.5 w-3.5 text-indigo-600" />
-            ⚙️ Chỉnh Cấu Hình Tạo Ảnh &amp; Prompt
-            {configExpanded ? (
-              <ChevronUp className="h-3.5 w-3.5" />
-            ) : (
-              <ChevronDown className="h-3.5 w-3.5" />
-            )}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={isRunning}
+              onClick={() => setPromptModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 cursor-pointer disabled:opacity-50"
+            >
+              <Settings2 className="h-3.5 w-3.5 text-indigo-600" />
+              ⚙️ Quản lý &amp; Sửa tất cả Prompt
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfigExpanded((p) => !p)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
+            >
+              <Settings2 className="h-3.5 w-3.5 text-indigo-600" />
+              ⚙️ Chỉnh Cấu Hình Tạo Ảnh &amp; Prompt
+              {configExpanded ? (
+                <ChevronUp className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </div>
         </div>
 
         {configExpanded && (
@@ -1050,31 +1158,76 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
 
                     {row.expanded && (
                       <div className="mt-2.5 space-y-1.5 border-t border-slate-100 pt-2.5">
-                        <div className="flex items-center justify-between text-[11px]">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                           <span className="font-semibold text-slate-600">
                             Prompt tiếng Anh ({row.categoryLabelVi})
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const eff =
-                                row.aspectRatioOverride === 'inherit'
-                                  ? config.aspectRatio
-                                  : row.aspectRatioOverride;
-                              const resetText = syncPromptAspectRatio(
-                                row.defaultPrompt,
-                                eff,
-                              );
-                              setFolderRows((p) =>
-                                p.map((r, i) =>
-                                  i === idx ? { ...r, promptText: resetText } : r,
-                                ),
-                              );
-                            }}
-                            className="text-indigo-600 hover:underline font-medium cursor-pointer"
-                          >
-                            ↺ Khôi phục Prompt gốc
-                          </button>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <select
+                              disabled={isRunning}
+                              value=""
+                              onChange={(e) => {
+                                const tpl = promptTemplates.find(
+                                  (t) => t.id === e.target.value,
+                                );
+                                if (!tpl) return;
+                                const eff =
+                                  row.aspectRatioOverride === 'inherit'
+                                    ? config.aspectRatio
+                                    : row.aspectRatioOverride;
+                                const applied = config.syncAspectRatioToPrompt
+                                  ? syncPromptAspectRatio(
+                                      applyMinimalistDeclutterToPrompt(
+                                        tpl.prompt,
+                                        row.category,
+                                        config.minimalistDeclutter,
+                                      ),
+                                      eff,
+                                    )
+                                  : applyMinimalistDeclutterToPrompt(
+                                      tpl.prompt,
+                                      row.category,
+                                      config.minimalistDeclutter,
+                                    );
+                                setFolderRows((p) =>
+                                  p.map((r, i) =>
+                                    i === idx ? { ...r, promptText: applied } : r,
+                                  ),
+                                );
+                              }}
+                              className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700"
+                            >
+                              <option value="">Áp mẫu từ Thư viện...</option>
+                              {promptTemplates
+                                .filter((t) => t.group !== 'lighting')
+                                .map((t) => (
+                                  <option key={t.id} value={t.id}>
+                                    {t.icon} {t.labelVi}
+                                  </option>
+                                ))}
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const eff =
+                                  row.aspectRatioOverride === 'inherit'
+                                    ? config.aspectRatio
+                                    : row.aspectRatioOverride;
+                                const resetText = syncPromptAspectRatio(
+                                  row.defaultPrompt,
+                                  eff,
+                                );
+                                setFolderRows((p) =>
+                                  p.map((r, i) =>
+                                    i === idx ? { ...r, promptText: resetText } : r,
+                                  ),
+                                );
+                              }}
+                              className="text-indigo-600 hover:underline font-medium cursor-pointer"
+                            >
+                              ↺ Khôi phục Prompt gốc
+                            </button>
+                          </div>
                         </div>
                         <textarea
                           rows={4}
@@ -1261,6 +1414,13 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
           </div>
         )}
       </section>
+
+      <PromptLibraryModal
+        open={promptModalOpen}
+        onClose={() => setPromptModalOpen(false)}
+        onNotify={onNotify}
+        onTemplatesChanged={syncFolderRowsWithTemplates}
+      />
     </div>
   );
 };
