@@ -35,9 +35,14 @@ import {
   StudioSaveMode,
 } from './nano-banana-api.types';
 import {
+  ESSENTIAL_ONLY_PRESERVATION_RULE,
+  MINIMALIST_DECLUTTER_RULE,
   PRO_CORE_CATEGORIES,
+  PROMPT_PRESET_VERSION,
   ROOM_PROMPT_PRESETS,
+  SINGLE_FLOW_QUICK_PRESETS,
   applyLightingPresetToPrompt,
+  applyMinimalistDeclutterToPrompt,
   detectCategoryFromFolderPath,
   resolveTargetDimensions,
   syncPromptAspectRatio,
@@ -168,8 +173,12 @@ export class NanoBananaApiService {
 
   getPresets() {
     return {
+      version: PROMPT_PRESET_VERSION,
       defaultConfig: { ...DEFAULT_STUDIO_GENERATION_CONFIG },
+      minimalistDeclutterRule: MINIMALIST_DECLUTTER_RULE,
+      essentialPreservationRule: ESSENTIAL_ONLY_PRESERVATION_RULE,
       roomPresets: ROOM_PROMPT_PRESETS,
+      singleFlowPresets: SINGLE_FLOW_QUICK_PRESETS,
     };
   }
 
@@ -239,6 +248,9 @@ export class NanoBananaApiService {
       syncAspectRatioToPrompt:
         c.syncAspectRatioToPrompt ??
         DEFAULT_STUDIO_GENERATION_CONFIG.syncAspectRatioToPrompt,
+      minimalistDeclutter:
+        c.minimalistDeclutter ??
+        DEFAULT_STUDIO_GENERATION_CONFIG.minimalistDeclutter,
       outputResolution: validRes.includes(
         c.outputResolution as StudioOutputResolution,
       )
@@ -1127,6 +1139,11 @@ export class NanoBananaApiService {
       let prompt =
         (effectiveFolderCfg.customPrompt || '').trim() ||
         ROOM_PROMPT_PRESETS[category].defaultPrompt;
+      prompt = applyMinimalistDeclutterToPrompt(
+        prompt,
+        category,
+        config.minimalistDeclutter,
+      );
       if (config.syncAspectRatioToPrompt) {
         prompt = syncPromptAspectRatio(prompt, folderAspectRatio);
       }

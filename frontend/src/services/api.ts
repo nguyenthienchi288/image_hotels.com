@@ -26,6 +26,10 @@ import {
   NanoBananaQuotaCheckResponse,
   NaverMapCdpStatus,
   NaverMapJobState,
+  NaverMapPhoto,
+  NaverMapPlace,
+  PinterestSearchRequest,
+  PinterestSearchResponse,
   ReplyResolutionFallbackPayload,
   SavedFolderLinkEntry,
   ScanDuplicatesResponse,
@@ -491,7 +495,10 @@ export async function getNanoBananaState(): Promise<NanoBananaJobState> {
 }
 
 export async function getNanoBananaPresets(): Promise<{
+  version?: string;
   defaultConfig: StudioGenerationConfig;
+  minimalistDeclutterRule?: string;
+  essentialPreservationRule?: string;
   roomPresets: Record<
     SceneCategoryKey,
     {
@@ -501,6 +508,12 @@ export async function getNanoBananaPresets(): Promise<{
       defaultPrompt: string;
     }
   >;
+  singleFlowPresets?: Array<{
+    id: string;
+    labelVi: string;
+    category: SceneCategoryKey;
+    prompt: string;
+  }>;
 }> {
   const res = await fetch('/api/google-flow/api-studio/presets');
   if (!res.ok) {
@@ -1285,5 +1298,99 @@ export async function finalizeNaverMapImages(
     );
   }
 
+  return res.json();
+}
+
+export function getPinterestProxyUrl(url: string): string {
+  return `/api/naver-map/pinterest-proxy?url=${encodeURIComponent(url)}`;
+}
+
+export async function searchPinterestWeb(
+  payload: PinterestSearchRequest,
+): Promise<PinterestSearchResponse> {
+  const res = await fetch('/api/naver-map/pinterest-search', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không tìm kiếm được ảnh trên Pinterest.'),
+    );
+  }
+  return res.json();
+}
+
+export async function addPinterestPhotosToPlace(params: {
+  jobId?: string;
+  placeId: string;
+  mode: 'append' | 'replace';
+  items: Array<{
+    imageUrl: string;
+    highResUrl?: string;
+    pinUrl?: string;
+    wideShotReason?: string;
+  }>;
+}): Promise<{
+  job: NaverMapJobState;
+  previousPhotos: NaverMapPhoto[];
+  addedPhotos: NaverMapPhoto[];
+}> {
+  const res = await fetch('/api/naver-map/place/add-pinterest-photos', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không thêm được ảnh Pinterest vào địa điểm.'),
+    );
+  }
+  return res.json();
+}
+
+export async function restoreNaverMapPlacePhotos(params: {
+  jobId?: string;
+  placeId: string;
+  photos: NaverMapPhoto[];
+  removeAddedFilePaths?: string[];
+}): Promise<NaverMapJobState> {
+  const res = await fetch('/api/naver-map/place/restore-photos', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không khôi phục được danh sách ảnh địa điểm.'),
+    );
+  }
+  return res.json();
+}
+
+export async function addCustomPinterestPlace(params: {
+  jobId?: string;
+  placeNameEn: string;
+  searchQuery?: string;
+  items: Array<{
+    imageUrl: string;
+    highResUrl?: string;
+    pinUrl?: string;
+    wideShotReason?: string;
+  }>;
+}): Promise<{
+  job: NaverMapJobState;
+  place: NaverMapPlace;
+}> {
+  const res = await fetch('/api/naver-map/pinterest-add-custom-place', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không thêm được địa điểm từ Pinterest.'),
+    );
+  }
   return res.json();
 }

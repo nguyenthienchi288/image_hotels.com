@@ -33,6 +33,7 @@ import {
   Martini,
   Navigation,
   Phone,
+  Pin,
   Play,
   RefreshCw,
   RotateCcw,
@@ -47,6 +48,8 @@ import {
   X,
 } from 'lucide-react';
 import {
+  addCustomPinterestPlace,
+  addPinterestPhotosToPlace,
   checkNaverMapCdp,
   clearNaverMapSession,
   createNaverMapSocket,
@@ -58,6 +61,7 @@ import {
   openNaverMapFolder,
   recalculateNaverMapDistance,
   renameNaverMapPlace,
+  restoreNaverMapPlacePhotos,
   restoreNaverMapSelection,
   startNaverMapJob,
   stopNaverMapJob,
@@ -69,6 +73,10 @@ import {
   sanitizeExportFolderName,
 } from '../utils/naverMapFinalize';
 import { NaverMapDistanceModal } from './NaverMapDistanceModal';
+import {
+  PinterestModalSubmitItem,
+  PinterestSearchModal,
+} from './PinterestSearchModal';
 import {
   NaverMapCdpStatus,
   NaverMapJobState,
@@ -208,6 +216,18 @@ type UndoEntry =
       type: 'bulk_selection';
       prevSelectionMap: Record<string, boolean>;
       actionLabel: string;
+    }
+  | {
+      type: 'pinterest_photos';
+      placeId: string;
+      placeName: string;
+      prevPhotos: NaverMapPhoto[];
+      addedFilePaths: string[];
+    }
+  | {
+      type: 'pinterest_custom_place';
+      placeId: string;
+      placeName: string;
     };
 
 interface FinalizeBannerState {
@@ -240,6 +260,15 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
   const [maxPlacesPerCategory, setMaxPlacesPerCategory] = useState(10);
   const [maxPhotosPerPlace, setMaxPhotosPerPlace] = useState(8);
   const [preferOfficialPhotos, setPreferOfficialPhotos] = useState(true);
+  const [preferPinterestWidePhotos, setPreferPinterestWidePhotos] =
+    useState(true);
+  const [wideShotOnly, setWideShotOnly] = useState(true);
+
+  const [pinterestModal, setPinterestModal] = useState<{
+    open: boolean;
+    mode: 'place' | 'free_search';
+    place: NaverMapPlace | null;
+  }>({ open: false, mode: 'free_search', place: null });
 
   const [job, setJob] = useState<NaverMapJobState>(INITIAL_JOB_STATE);
   const [starting, setStarting] = useState(false);
@@ -582,6 +611,8 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
         maxPlacesPerCategory,
         maxPhotosPerPlace,
         preferOfficialPhotos,
+        preferPinterestWidePhotos,
+        wideShotOnly,
       });
       setDeletedPlaceIds([]);
       setDeletedPhotoIds([]);
@@ -1129,6 +1160,33 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
         .then((updated) => setJob(updated))
         .catch(() => undefined);
       onNotify?.('info', `Đã hoàn tác thao tác "${lastEntry.actionLabel}"`);
+      return;
+    }
+
+    if (lastEntry.type === 'pinterest_photos') {
+      restoreNaverMapPlacePhotos({
+        jobId: job.jobId || undefined,
+        placeId: lastEntry.placeId,
+        photos: lastEntry.prevPhotos,
+        removeAddedFilePaths: lastEntry.addedFilePaths,
+      })
+        .then((updated) => setJob(updated))
+        .catch(() => undefined);
+      onNotify?.(
+        'info',
+        `Đã hoàn tác ảnh Pinterest cho "${lastEntry.placeName}"`,
+      );
+      return;
+    }
+
+    if (lastEntry.type === 'pinterest_custom_place') {
+      setDeletedPlaceIds((prev) =>
+        prev.includes(lastEntry.placeId) ? prev : [...prev, lastEntry.placeId],
+      );
+      onNotify?.(
+        'info',
+        `Đã hoàn tác thêm mục Pinterest "${lastEntry.placeName}"`,
+      );
     }
   }, [job.jobId, onNotify]);
 
@@ -1268,6 +1326,60 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
     }
   };
 
+  const handleApplyPinterestToPlace = async (
+    place: NaverMapPlace,
+    applyMode: 'append' | 'replace',
+    items: PinterestModalSubmitItem[],
+  ) => {
+    const res = await addPinterestPhotosToPlace({
+      jobId: job.jobId || undefined,
+      placeId: place.placeId,
+      mode: applyMode,
+      items,
+    });
+    setJob(res.job);
+    pushUndo({
+      type: 'pinterest_photos',
+      placeId: place.placeId,
+      placeName: place.nameEn,
+      prevPhotos: res.previousPhotos,
+      addedFilePaths: res.addedPhotos.map((ph) => ph.filePath),
+    });
+    showUndoToast(
+      `📌 Đã ${applyMode === 'replace' ? 'thay thế bằng' : 'thêm'} ${res.addedPhotos.length} ảnh Pinterest cho "${place.nameEn}"`,
+    );
+    onNotify?.(
+      'success',
+      `Đã lưu ${res.addedPhotos.length} ảnh Pinterest góc rộng cho "${place.nameEn}"!`,
+    );
+  };
+
+  const handleAddCustomPinterestPlace = async (
+    placeNameEn: string,
+    searchQuery: string,
+    items: PinterestModalSubmitItem[],
+  ) => {
+    const res = await addCustomPinterestPlace({
+      jobId: job.jobId || undefined,
+      placeNameEn,
+      searchQuery,
+      items,
+    });
+    setJob(res.job);
+    pushUndo({
+      type: 'pinterest_custom_place',
+      placeId: res.place.placeId,
+      placeName: res.place.nameEn,
+    });
+    showUndoToast(
+      `🔎 Đã thêm mục Pinterest "${res.place.nameEn}" (${res.place.photos.length} ảnh)`,
+    );
+    onNotify?.(
+      'success',
+      `Đã tạo mục "${res.place.nameEn}" với ${res.place.photos.length} ảnh Pinterest góc rộng!`,
+    );
+  };
+
   const handleCopyFinalizePath = async () => {
     if (!finalizeResult?.outputPath) return;
     try {
@@ -1340,6 +1452,21 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
                 className={`h-3.5 w-3.5 ${cdpBusy ? 'animate-spin' : ''}`}
               />
               Kiểm tra 9222
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                setPinterestModal({
+                  open: true,
+                  mode: 'free_search',
+                  place: null,
+                })
+              }
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700 transition hover:bg-rose-100"
+            >
+              <Pin className="h-3.5 w-3.5" />
+              🔎 Tìm tự do trên Pinterest Web
             </button>
 
             <button
@@ -1636,6 +1763,51 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
           </div>
         </div>
 
+        {/* Chế độ Nguồn ảnh Pinterest Góc Rộng & Lọc ảnh tổng thể */}
+        <div className="mt-4 grid grid-cols-1 gap-3 rounded-xl border border-rose-200/80 bg-gradient-to-r from-rose-50/60 via-white to-amber-50/50 p-3.5 lg:grid-cols-2">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={preferPinterestWidePhotos}
+                disabled={isRunning}
+                onClick={() => setPreferPinterestWidePhotos((p) => !p)}
+                className={`relative mt-0.5 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none disabled:opacity-50 ${
+                  preferPinterestWidePhotos ? 'bg-rose-600' : 'bg-slate-300'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                    preferPinterestWidePhotos ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+              <div className="text-xs">
+                <div className="font-bold text-slate-900">
+                  📌 Ưu tiên lấy ảnh Pinterest góc rộng
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  Tìm ảnh góc rộng đẹp trên Pinterest trước, nếu thiếu sẽ tự bù từ Naver Map (ngoại thất/nội thất/toàn cảnh).
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/60 px-3.5 py-2.5 text-xs font-semibold text-emerald-950 select-none">
+            <input
+              type="checkbox"
+              checked={wideShotOnly}
+              disabled={isRunning}
+              onChange={(e) => setWideShotOnly(e.target.checked)}
+              className="h-4 w-4 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
+            />
+            <span>
+              🏞️ Chỉ lấy hình tổng thể / bao quát (Cấm ảnh đồ ăn, ly cốc &amp; chi tiết lẻ)
+            </span>
+          </label>
+        </div>
+
         <div className="mt-5 flex flex-wrap items-center gap-3">
           <button
             type="button"
@@ -1712,6 +1884,13 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
               <span className="rounded-lg bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-700">
                 {job.totalPhotosSaved} ảnh .jpg
               </span>
+              {((job.pinterestPhotosCount || 0) > 0 ||
+                (job.naverPhotosCount || 0) > 0) && (
+                <span className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 font-semibold text-rose-700">
+                  📌 Pinterest: {job.pinterestPhotosCount || 0} • Naver:{' '}
+                  {job.naverPhotosCount || 0}
+                </span>
+              )}
               <button
                 type="button"
                 onClick={() => setLogsExpanded((prev) => !prev)}
@@ -2375,7 +2554,22 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
                       )}
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPinterestModal({
+                            open: true,
+                            mode: 'place',
+                            place,
+                          })
+                        }
+                        title="Tìm & thêm/thay ảnh góc rộng từ Web Pinterest cho địa điểm này"
+                        className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-700 transition hover:bg-rose-100"
+                      >
+                        <Pin className="h-3.5 w-3.5" />
+                        📌 Tìm ảnh Pinterest
+                      </button>
                       <span className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700">
                         {place.photos.length} ảnh .jpg
                       </span>
@@ -2414,11 +2608,15 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
                             />
                           </div>
 
-                          {photo.isOfficial && (
+                          {photo.source === 'pinterest' ? (
+                            <span className="absolute left-1.5 top-1.5 rounded bg-rose-600/95 px-1.5 py-0.5 text-[9px] font-bold text-white shadow-xs">
+                              📌 Pinterest
+                            </span>
+                          ) : photo.isOfficial ? (
                             <span className="absolute left-1.5 top-1.5 rounded bg-emerald-600/90 px-1.5 py-0.5 text-[9px] font-semibold text-white">
                               Chính chủ
                             </span>
-                          )}
+                          ) : null}
 
                           <button
                             type="button"
@@ -2570,6 +2768,19 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
           focusedPlace={mapModal.focusedPlace}
         />
       )}
+
+      {/* 6.5 Modal Tìm kiếm Web Pinterest (Theo từng địa điểm hoặc Tìm tự do) */}
+      <PinterestSearchModal
+        open={pinterestModal.open}
+        mode={pinterestModal.mode}
+        place={pinterestModal.place}
+        buildingQuery={job.buildingNameEn || job.buildingQuery || buildingQuery}
+        onClose={() =>
+          setPinterestModal({ open: false, mode: 'free_search', place: null })
+        }
+        onApplyToPlace={handleApplyPinterestToPlace}
+        onAddCustomPlace={handleAddCustomPinterestPlace}
+      />
 
       {/* 7. Toast Hoàn tác nhanh ở góc dưới màn hình (4.5 giây) */}
       {undoToast && (

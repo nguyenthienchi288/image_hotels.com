@@ -136,6 +136,31 @@ export function applyLightingPresetToPrompt(
   return `${base}\n${addition}`;
 }
 
+export const PROMPT_PRESET_VERSION = 'v3_minimalist';
+
+export const MINIMALIST_DECLUTTER_RULE =
+  'Cleanly remove all non-essential decorative items, wall art, and visual clutter from the room—completely eliminate any flowers, floral arrangements, vases, decorative plants, framed paintings, wall pictures, posters, hanging artworks, sculptures, figurines, candles, decorative trays, books, magazines, plush toys, promotional signs/cards, and loose tabletop or countertop knick-knacks. Seamlessly reconstruct clean, bare, unadorned walls and tidy, empty surfaces in their place matching the exact surrounding wall, wood, tile, or stone texture.';
+
+export const ESSENTIAL_ONLY_PRESERVATION_RULE =
+  'Strictly preserve 100% of the exact room architecture (walls, floor, ceiling, windows, doors, built-in cabinets, curtains/blinds, permanent light fixtures) and ONLY the essential, core functional furniture, major appliances, and sanitaryware in their exact original positions, proportions, and colors (such as beds, mattresses, plain pillows, nightstands, wardrobes, desks, essential chairs, sofas, TVs; core kitchen counters, stove, sink, refrigerator; core bathroom toilet, sink vanity, plain mirror, shower partition, bathtub, and plain neatly folded towels).';
+
+export const STANDARD_PRESERVATION_RULE =
+  'Preserve 100% of the exact original room geometry, furniture placement, wall textures, fixtures, and architectural proportions without adding or removing objects.';
+
+export const INDOOR_DECLUTTER_CATEGORIES = new Set<SceneCategoryKey>([
+  'bedroom',
+  'living_room',
+  'bathroom',
+  'kitchen',
+  'dining_area',
+  'dining_food',
+  'recreation',
+  'business',
+  'family',
+  'public_areas',
+  'other',
+]);
+
 export interface RoomPromptPreset {
   category: SceneCategoryKey;
   labelVi: string;
@@ -143,89 +168,204 @@ export interface RoomPromptPreset {
   defaultPrompt: string;
 }
 
-const CORE_CAMERA_PREFIX =
-  'Create an authentic, unedited horizontal 16:9 photograph captured on an iPhone 18 Pro Max (24mm main camera, natural optical depth, Smart HDR balance, no CGI look, no plastic AI smoothing). Preserve 100% of the exact original room geometry, furniture placement, wall textures, fixtures, and architectural proportions without adding or removing objects. Keep vertical lines razor-straight and level the horizon cleanly.';
+const INDOOR_CAMERA_PREFIX =
+  'Create an authentic, unedited horizontal 16:9 photograph captured on an iPhone 18 Pro Max (24mm main camera, natural optical depth, Smart HDR balance, no CGI look, no plastic AI smoothing). Keep vertical lines razor-straight and level the horizon cleanly.';
+
+const EXTERIOR_CAMERA_PREFIX =
+  'Create an authentic, unedited horizontal 16:9 photograph captured on an iPhone 18 Pro Max (24mm main camera, natural optical depth, Smart HDR balance, no CGI look, no plastic AI smoothing). Preserve 100% of the exact real-world architecture and scenery, cleanly removing any distracting text overlays, promo banners, or watermarks if present. Keep vertical lines razor-straight and level the horizon cleanly.';
+
+const INDOOR_MINIMALIST_BASE = `${INDOOR_CAMERA_PREFIX} ${ESSENTIAL_ONLY_PRESERVATION_RULE} ${MINIMALIST_DECLUTTER_RULE}`;
+
+/**
+ * Applies or strips the Minimalist Declutter & Essential-Only rules dynamically
+ * for indoor space categories while keeping exterior/surrounding views untouched.
+ */
+export function applyMinimalistDeclutterToPrompt(
+  prompt: string,
+  category: SceneCategoryKey,
+  enabled: boolean,
+): string {
+  let text = (prompt || '').trim();
+  if (!text) return text;
+  if (!INDOOR_DECLUTTER_CATEGORIES.has(category)) {
+    return text;
+  }
+
+  const hasMinimalist = text.includes(
+    'Cleanly remove all non-essential decorative items',
+  );
+  const hasEssential = text.includes(
+    'Strictly preserve 100% of the exact room architecture',
+  );
+
+  if (enabled) {
+    text = text.replace(STANDARD_PRESERVATION_RULE, '').replace(/\s{2,}/g, ' ').trim();
+    if (!hasEssential && !hasMinimalist) {
+      return `${text} ${ESSENTIAL_ONLY_PRESERVATION_RULE} ${MINIMALIST_DECLUTTER_RULE}`.trim();
+    }
+    if (!hasMinimalist) {
+      return `${text} ${MINIMALIST_DECLUTTER_RULE}`.trim();
+    }
+    if (!hasEssential) {
+      return `${text} ${ESSENTIAL_ONLY_PRESERVATION_RULE}`.trim();
+    }
+    return text;
+  }
+
+  text = text
+    .replace(MINIMALIST_DECLUTTER_RULE, '')
+    .replace(ESSENTIAL_ONLY_PRESERVATION_RULE, STANDARD_PRESERVATION_RULE)
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return text;
+}
 
 export const ROOM_PROMPT_PRESETS: Record<SceneCategoryKey, RoomPromptPreset> = {
   exterior: {
     category: 'exterior',
     labelVi: SCENE_CATEGORY_MAP.exterior.labelVi,
     defaultSlot: 'banana_pro',
-    defaultPrompt: `${CORE_CAMERA_PREFIX} Architectural hotel exterior facade captured cleanly from street/entrance angle with deep sharp focus across the entire building structure. Keep all existing shop signs, building logos, trees, pavement, and vehicles in their exact original places. Render clear crisp natural daylight sky, realistic stone/glass/metal facade textures, and Frame the 16:9 widescreen shot with perfectly plumb vertical edges.`,
+    defaultPrompt: `${EXTERIOR_CAMERA_PREFIX} Architectural hotel exterior facade captured cleanly from street/entrance angle with deep sharp focus across the entire building structure. Keep all authentic building signage, structure, trees, pavement, and entrance geometry in their exact original places. Render clear crisp natural daylight sky, realistic stone/glass/metal facade textures, and Frame the 16:9 widescreen shot with perfectly plumb vertical edges.`,
   },
   bedroom: {
     category: 'bedroom',
     labelVi: SCENE_CATEGORY_MAP.bedroom.labelVi,
     defaultSlot: 'banana_pro',
-    defaultPrompt: `${CORE_CAMERA_PREFIX} Editorial luxury hotel bedroom photograph. Smooth out every single wrinkle and crease on the bedsheet, duvet, bed runner, and pillowcases so the bedding looks freshly pressed and crisp without changing bed size, bedding pattern, or headboard design. Balance soft natural daylight from any window using Smart HDR (no blown-out highlights) with warm bedside lamp accents, and Frame the 16:9 widescreen shot cleanly.`,
+    defaultPrompt: `${INDOOR_MINIMALIST_BASE} Minimalist luxury hotel bedroom photograph. Smooth out every single wrinkle and crease so the bedsheet, duvet, and plain pillowcases are 100% flat, taut, and wrinkle-free without changing bed size, headboard structure, or bed color. Leave walls completely bare without paintings or framed pictures, and leave nightstands/tables completely empty with zero flowers, vases, or cards. Balance soft natural window daylight using Smart HDR with gentle bedside lamp light, and Frame the 16:9 widescreen shot cleanly.`,
   },
   living_room: {
     category: 'living_room',
     labelVi: SCENE_CATEGORY_MAP.living_room.labelVi,
     defaultSlot: 'banana_pro',
-    defaultPrompt: `${CORE_CAMERA_PREFIX} Balanced wide-angle hotel living room & suite lounge photograph free of edge distortion. Smooth sofa upholstery cushions and throw pillows neatly while keeping exact couch shape, coffee table decor, carpet texture, TV wall, and flooring untouched. Maintain clean window daylight balanced against warm indoor ambient lights, and Frame the 16:9 widescreen shot naturally.`,
+    defaultPrompt: `${INDOOR_MINIMALIST_BASE} Balanced wide-angle minimalist hotel living room & suite lounge photograph free of edge distortion. Smooth sofa upholstery cushions neatly while keeping the exact sofa, TV, and essential seating untouched. Clear the coffee table, side tables, and shelves so surfaces are completely empty, and leave walls bare without paintings, posters, flowers, or plants. Maintain clean window daylight balanced against warm indoor ambient lights, and Frame the 16:9 widescreen shot naturally.`,
   },
   bathroom: {
     category: 'bathroom',
     labelVi: SCENE_CATEGORY_MAP.bathroom.labelVi,
     defaultSlot: 'banana_pro',
-    defaultPrompt: `${CORE_CAMERA_PREFIX} Clean boutique spa bathroom interior illuminated by soft 3200K warm ceiling and vanity mirror lighting from existing fixtures only. Keep white ceramic porcelain sinks/toilets, marble/stone surfaces, and vertical tile grout lines razor-straight and bright without yellow-orange color cast. Keep folded towels crisp and smooth, maintain physically accurate mirror reflections with zero camera or person reflection, and Frame the 16:9 widescreen shot.`,
+    defaultPrompt: `${INDOOR_MINIMALIST_BASE} Clean minimalist boutique spa bathroom interior illuminated by soft 3200K warm ceiling and vanity mirror lighting from existing fixtures only. Keep white ceramic porcelain toilets/sinks, plain mirror, glass shower partition, bathtub, marble/stone surfaces, and neatly folded plain towels crisp and spotless, while clearing away shampoo bottles, toothbrush cups, soap dispensers, flowers, candles, and signage from vanity counters. Keep vertical tile grout lines razor-straight without orange cast, physically accurate mirror reflections with zero camera or person reflection, and Frame the 16:9 widescreen shot.`,
   },
   kitchen: {
     category: 'kitchen',
     labelVi: SCENE_CATEGORY_MAP.kitchen.labelVi,
     defaultSlot: 'banana_2_1',
-    defaultPrompt: `${CORE_CAMERA_PREFIX} Clean modern suite kitchen & kitchenette photograph highlighting spotless stone/laminate countertops, induction cooktop glass, sink faucet, cabinets, microwave, and refrigerator. Deliver natural metallic and stone specular reflections without artificial glare, crisp neutral-warm balanced lighting, and Frame the 16:9 widescreen shot squarely.`,
+    defaultPrompt: `${INDOOR_MINIMALIST_BASE} Clean minimalist suite kitchen & kitchenette photograph highlighting spotless empty stone/laminate countertops, built-in cabinets, induction cooktop, sink faucet, microwave, and refrigerator. Remove all loose cookware, dishes, cups, utensils, condiment bottles, flowers, and countertop clutter so surfaces look crisp and uncluttered. Deliver natural metallic and stone specular reflections without artificial glare, balanced lighting, and Frame the 16:9 widescreen shot squarely.`,
   },
   dining_area: {
     category: 'dining_area',
     labelVi: SCENE_CATEGORY_MAP.dining_area.labelVi,
     defaultSlot: 'banana_2_1',
-    defaultPrompt: `${CORE_CAMERA_PREFIX} Inviting symmetrical in-room dining area photograph showcasing warm ambient light across the dining table, chairs, tableware, and surrounding floor texture without altering any existing item. Balance soft indoor warmth and clean window light cleanly, and Frame the 16:9 widescreen shot with crisp focus.`,
+    defaultPrompt: `${INDOOR_MINIMALIST_BASE} Inviting symmetrical minimalist in-room dining area photograph showcasing the essential dining table, chairs, and surrounding floor/wall architecture with completely clear, empty tabletops and bare unadorned walls (zero floral centerpieces, zero tableware clutter, zero wall pictures). Balance soft indoor warmth and clean window light cleanly, and Frame the 16:9 widescreen shot with crisp focus.`,
   },
   dining_food: {
     category: 'dining_food',
     labelVi: SCENE_CATEGORY_MAP.dining_food.labelVi,
     defaultSlot: 'banana_2_1',
-    defaultPrompt: `${CORE_CAMERA_PREFIX} Authentic hotel restaurant, cafe lounge, bar counter, or plated dining photograph with appetizing true-to-life food colors, warm inviting hospitality lighting, subtle depth across glassware and timber/stone tables, zero oversaturation, and Frame the 16:9 widescreen shot cleanly.`,
+    defaultPrompt: `${INDOOR_MINIMALIST_BASE} Clean architectural hotel restaurant, cafe lounge, or dining hall interior photograph showcasing spacious seating layout, dining tables, chairs, and warm hospitality lighting with uncluttered tables and clean bare walls free of promotional posters, signs, flower vases, or knick-knacks. Keep natural timber/stone textures true-to-life, zero oversaturation, and Frame the 16:9 widescreen shot cleanly.`,
   },
   recreation: {
     category: 'recreation',
     labelVi: SCENE_CATEGORY_MAP.recreation.labelVi,
     defaultSlot: 'banana_2_1',
-    defaultPrompt: `${CORE_CAMERA_PREFIX} Resort recreation facility photograph (swimming pool, gym fitness center, or spa wellness zone) with crystal-clear realistic water reflections, clean exercise equipment metalwork/mats, natural airy highlights, straight architectural lines, and Frame the 16:9 widescreen shot effortlessly.`,
+    defaultPrompt: `${INDOOR_MINIMALIST_BASE} Clean minimalist resort recreation facility photograph (swimming pool, gym fitness center, or spa wellness zone) with crystal-clear realistic water reflections, orderly core exercise equipment or lounge chairs, bare clean walls without promotional banners or decorative clutter, natural airy highlights, straight architectural lines, and Frame the 16:9 widescreen shot effortlessly.`,
   },
   business: {
     category: 'business',
     labelVi: SCENE_CATEGORY_MAP.business.labelVi,
     defaultSlot: 'banana_2_1',
-    defaultPrompt: `${CORE_CAMERA_PREFIX} Crisp hotel business center, meeting boardroom, or workspace photograph featuring clean neutral white-balanced ceiling lighting, neat conference chairs and desk surfaces, zero harsh shadows, razor-straight walls, and Frame the 16:9 widescreen shot professionally.`,
+    defaultPrompt: `${INDOOR_MINIMALIST_BASE} Crisp minimalist hotel business center, meeting boardroom, or workspace photograph featuring clean neutral white-balanced ceiling lighting, neat conference chairs and completely cleared desk surfaces (zero loose papers, pens, flowers, or tabletop clutter), unadorned walls, razor-straight architecture, and Frame the 16:9 widescreen shot professionally.`,
   },
   family: {
     category: 'family',
     labelVi: SCENE_CATEGORY_MAP.family.labelVi,
     defaultSlot: 'banana_2_1',
-    defaultPrompt: `${CORE_CAMERA_PREFIX} Clean cheerful family room or kids play zone photograph with true natural colors, tidy cushioned play surfaces and furnishings, bright gentle non-glare indoor lighting, realistic wood and fabric textures, and Frame the 16:9 widescreen shot warmly.`,
+    defaultPrompt: `${INDOOR_MINIMALIST_BASE} Clean tidy minimalist family room interior photograph with true natural colors, neatly arranged core furniture and beds (sheets 100% wrinkle-free), bare uncluttered walls and surfaces free of plush toys, loose knick-knacks, wall posters, or decorative flowers, bright gentle non-glare indoor lighting, and Frame the 16:9 widescreen shot warmly.`,
   },
   public_areas: {
     category: 'public_areas',
     labelVi: SCENE_CATEGORY_MAP.public_areas.labelVi,
     defaultSlot: 'banana_2_1',
-    defaultPrompt: `${CORE_CAMERA_PREFIX} Polished hotel lobby, reception desk, elevator foyer, or corridor interior photograph showcasing clean polished stone/wood flooring reflections, balanced architectural downlights, tidy waiting seating, straight vertical door frames, and Frame the 16:9 widescreen shot cleanly.`,
+    defaultPrompt: `${INDOOR_MINIMALIST_BASE} Polished minimalist hotel lobby, reception desk, elevator foyer, or corridor interior photograph showcasing clean polished stone/wood flooring reflections, balanced architectural downlights, tidy core seating, completely clear reception counters and bare walls free of flower arrangements, signage stands, posters, or decorative clutter, straight vertical door frames, and Frame the 16:9 widescreen shot cleanly.`,
   },
   surrounding_views: {
     category: 'surrounding_views',
     labelVi: SCENE_CATEGORY_MAP.surrounding_views.labelVi,
     defaultSlot: 'banana_2_1',
-    defaultPrompt: `${CORE_CAMERA_PREFIX} Crisp panoramic outdoor ocean, beach, harbor, bridge, or city skyline view captured with deep edge-to-edge sharpness all the way to the natural horizon. Maintain clear realistic atmosphere and faithful sea/sky colors. STRICTLY keep the pure outdoor scenery — do NOT invent, draw, or overlay any window frame, balcony railing, glass reflection, or curtains over the exterior scene. Frame the 16:9 widescreen shot with a level horizon.`,
+    defaultPrompt: `${EXTERIOR_CAMERA_PREFIX} Crisp panoramic outdoor ocean, beach, harbor, bridge, or city skyline view captured with deep edge-to-edge sharpness all the way to the natural horizon. Maintain clear realistic atmosphere and faithful sea/sky colors. STRICTLY keep the pure outdoor scenery — do NOT invent, draw, or overlay any window frame, balcony railing, glass reflection, or curtains over the exterior scene. Frame the 16:9 widescreen shot with a level horizon.`,
   },
   other: {
     category: 'other',
     labelVi: SCENE_CATEGORY_MAP.other.labelVi,
     defaultSlot: 'banana_2_1',
-    defaultPrompt: `${CORE_CAMERA_PREFIX} Clean editorial hotel detail or miscellaneous interior photograph preserving exact original objects, clean natural lighting, sharp tactile surface texture, zero hallucinated items, and Frame the 16:9 widescreen shot cleanly.`,
+    defaultPrompt: `${INDOOR_MINIMALIST_BASE} Clean minimalist editorial hotel interior photograph preserving exact original architectural structure and essential functional furnishings while removing all flowers, wall artworks, and decorative clutter, with clean natural lighting, zero hallucinated items, and Frame the 16:9 widescreen shot cleanly.`,
   },
 };
+
+export const SINGLE_FLOW_DEFAULT_MINIMALIST_PROMPT = `${INDOOR_MINIMALIST_BASE} Clean minimalist editorial hotel room photograph. Smooth any bedding, pillows, or sofa cushions so fabrics look 100% flat, taut, and wrinkle-free, keep walls bare and all tables/counters empty and spotless, balance natural window daylight with warm indoor lighting, and Frame the 16:9 widescreen shot cleanly.`;
+
+export interface SingleFlowQuickPreset {
+  id: string;
+  labelVi: string;
+  category: SceneCategoryKey;
+  prompt: string;
+}
+
+export const SINGLE_FLOW_QUICK_PRESETS: SingleFlowQuickPreset[] = [
+  {
+    id: 'general_indoor',
+    labelVi: '🏠 Phòng tổng quát (Tối giản)',
+    category: 'other',
+    prompt: SINGLE_FLOW_DEFAULT_MINIMALIST_PROMPT,
+  },
+  {
+    id: 'bedroom',
+    labelVi: '🛏️ Phòng ngủ',
+    category: 'bedroom',
+    prompt: ROOM_PROMPT_PRESETS.bedroom.defaultPrompt,
+  },
+  {
+    id: 'living_room',
+    labelVi: '🛋️ Phòng khách',
+    category: 'living_room',
+    prompt: ROOM_PROMPT_PRESETS.living_room.defaultPrompt,
+  },
+  {
+    id: 'bathroom',
+    labelVi: '🛁 Phòng tắm (3200K)',
+    category: 'bathroom',
+    prompt: ROOM_PROMPT_PRESETS.bathroom.defaultPrompt,
+  },
+  {
+    id: 'kitchen',
+    labelVi: '🍳 Nhà bếp',
+    category: 'kitchen',
+    prompt: ROOM_PROMPT_PRESETS.kitchen.defaultPrompt,
+  },
+  {
+    id: 'dining_area',
+    labelVi: '🍽️ Nhà ăn',
+    category: 'dining_area',
+    prompt: ROOM_PROMPT_PRESETS.dining_area.defaultPrompt,
+  },
+  {
+    id: 'public_areas',
+    labelVi: '🏛️ Sảnh / Chung',
+    category: 'public_areas',
+    prompt: ROOM_PROMPT_PRESETS.public_areas.defaultPrompt,
+  },
+  {
+    id: 'exterior',
+    labelVi: '🏢 Ngoại thất',
+    category: 'exterior',
+    prompt: ROOM_PROMPT_PRESETS.exterior.defaultPrompt,
+  },
+  {
+    id: 'surrounding_views',
+    labelVi: '🌊 View ngoài trời',
+    category: 'surrounding_views',
+    prompt: ROOM_PROMPT_PRESETS.surrounding_views.defaultPrompt,
+  },
+];
 
 /**
  * Infers one of the 13 standard OTA space categories from a relative folder path.

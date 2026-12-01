@@ -44,6 +44,10 @@ import {
   StudioSaveMode,
   ToastMessage,
 } from '../types';
+import {
+  applyMinimalistDeclutterToPrompt,
+  syncPromptAspectRatio,
+} from '../utils/minimalistPrompts';
 
 interface NanoBananaApiStudioProps {
   defaultFolderPath?: string;
@@ -53,12 +57,13 @@ interface NanoBananaApiStudioProps {
   onDiskUpdated?: () => void;
 }
 
-const CONFIG_STORAGE_KEY = 'nano_banana_studio_config_v1';
-const PROMPTS_STORAGE_KEY = 'nano_banana_custom_prompts_v1';
+const CONFIG_STORAGE_KEY = 'nano_banana_studio_config_v3_minimalist';
+const PROMPTS_STORAGE_KEY = 'nano_banana_custom_prompts_v3_minimalist';
 
 const DEFAULT_CONFIG: StudioGenerationConfig = {
   aspectRatio: '16:9',
   syncAspectRatioToPrompt: true,
+  minimalistDeclutter: true,
   outputResolution: '2K',
   globalLightingPreset: 'default',
   keepBathroomWarm3200k: true,
@@ -99,65 +104,6 @@ const LIGHTING_OPTIONS: Array<{ id: StudioLightingPreset; label: string }> = [
   { id: 'blue_hour', label: '🌆 Buổi tối Giờ xanh' },
   { id: 'spa_warm_3200k', label: '🛁 Đèn vàng nhẹ 3200K' },
 ];
-
-const ASPECT_PHRASES: Record<
-  StudioAspectRatio,
-  { photoDesc: string; frameDesc: string }
-> = {
-  '16:9': { photoDesc: 'horizontal 16:9 photograph', frameDesc: '16:9 widescreen shot' },
-  '4:3': { photoDesc: 'horizontal 4:3 photograph', frameDesc: 'balanced 4:3 horizontal shot' },
-  '3:2': { photoDesc: 'horizontal 3:2 photograph', frameDesc: 'classic 3:2 horizontal shot' },
-  '1:1': { photoDesc: 'square 1:1 photograph', frameDesc: 'balanced 1:1 square shot' },
-  '9:16': { photoDesc: 'vertical 9:16 portrait photograph', frameDesc: '9:16 vertical portrait shot' },
-  '3:4': { photoDesc: 'vertical 3:4 portrait photograph', frameDesc: 'balanced 3:4 vertical shot' },
-  original: {
-    photoDesc: 'authentic photograph preserving the exact original aspect ratio',
-    frameDesc: 'well-balanced shot faithful to the original frame proportions',
-  },
-};
-
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-const PHOTO_PHRASE_RE = new RegExp(
-  Object.values(ASPECT_PHRASES)
-    .map((p) => escapeRegExp(p.photoDesc))
-    .sort((a, b) => b.length - a.length)
-    .join('|'),
-  'gi',
-);
-
-const FRAME_PHRASE_RE = new RegExp(
-  Object.values(ASPECT_PHRASES)
-    .map((p) => escapeRegExp(p.frameDesc))
-    .sort((a, b) => b.length - a.length)
-    .join('|'),
-  'gi',
-);
-
-function syncPromptAspectRatio(prompt: string, ratio: StudioAspectRatio): string {
-  const target = ASPECT_PHRASES[ratio] ?? ASPECT_PHRASES['16:9'];
-  let updated = (prompt || '').trim();
-  let replaced = false;
-
-  if (PHOTO_PHRASE_RE.test(updated)) {
-    updated = updated.replace(PHOTO_PHRASE_RE, target.photoDesc);
-    replaced = true;
-  }
-  PHOTO_PHRASE_RE.lastIndex = 0;
-
-  if (FRAME_PHRASE_RE.test(updated)) {
-    updated = updated.replace(FRAME_PHRASE_RE, target.frameDesc);
-    replaced = true;
-  }
-  FRAME_PHRASE_RE.lastIndex = 0;
-
-  if (!replaced && updated) {
-    updated = `${updated} Frame the ${target.frameDesc} cleanly as an ${target.photoDesc}.`;
-  }
-  return updated;
-}
 
 interface FolderUiRow extends ScannedStudioFolder {
   enabled: boolean;
@@ -305,6 +251,20 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
     );
   }, [config.aspectRatio, config.syncAspectRatioToPrompt]);
 
+  // Tự đồng bộ Chế độ Tối Giản vào Prompt các thư mục trong nhà
+  useEffect(() => {
+    setFolderRows((prev) =>
+      prev.map((row) => ({
+        ...row,
+        promptText: applyMinimalistDeclutterToPrompt(
+          row.promptText,
+          row.category,
+          config.minimalistDeclutter,
+        ),
+      })),
+    );
+  }, [config.minimalistDeclutter]);
+
   const isRunning = jobState?.status === 'running';
 
   const handleScanFolders = async (targetPath?: string) => {
@@ -326,7 +286,11 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
       setFolderRows(
         res.folders.map((f) => {
           const savedCustom = customPromptsMap[f.category];
-          const basePrompt = savedCustom || f.defaultPrompt;
+          const basePrompt = applyMinimalistDeclutterToPrompt(
+            savedCustom || f.defaultPrompt,
+            f.category,
+            config.minimalistDeclutter,
+          );
           const synced = config.syncAspectRatioToPrompt
             ? syncPromptAspectRatio(basePrompt, config.aspectRatio)
             : basePrompt;
@@ -486,6 +450,17 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
             <span className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 font-semibold text-indigo-800">
               📐 {activeRatioMeta.shortLabel}
             </span>
+            <span
+              className={`rounded-lg border px-2.5 py-1 font-semibold ${
+                config.minimalistDeclutter
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                  : 'border-slate-200 bg-slate-50 text-slate-600'
+              }`}
+            >
+              {config.minimalistDeclutter
+                ? '🧹 Tối Giản: Xóa hoa/tranh/decor'
+                : 'Giữ nguyên đồ vật gốc'}
+            </span>
             <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-800">
               ✨ Chất lượng {config.outputResolution}
               {config.aspectRatio === '16:9' && config.outputResolution === '2K'
@@ -528,6 +503,36 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
 
         {configExpanded && (
           <div className="mt-4 space-y-4 border-t border-slate-100 pt-4 text-xs">
+            {/* Công tắc Chế độ Tối Giản */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/50 px-3.5 py-2.5">
+              <label className="inline-flex cursor-pointer items-center gap-2 font-semibold text-emerald-950 select-none">
+                <input
+                  type="checkbox"
+                  disabled={isRunning}
+                  checked={config.minimalistDeclutter}
+                  onChange={(e) =>
+                    setConfig((prev) => ({
+                      ...prev,
+                      minimalistDeclutter: e.target.checked,
+                    }))
+                  }
+                  className="h-4 w-4 rounded border-emerald-400 text-emerald-600"
+                />
+                <span>
+                  🧹 Chế độ Tối Giản: Tự động xóa hoa, tranh treo tường &amp; đồ trang trí thừa
+                </span>
+              </label>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                  config.minimalistDeclutter
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-slate-200 text-slate-700'
+                }`}
+              >
+                {config.minimalistDeclutter ? 'ĐANG BẬT' : 'ĐANG TẮT'}
+              </span>
+            </div>
+
             {/* Tỷ lệ khung hình */}
             <div>
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">

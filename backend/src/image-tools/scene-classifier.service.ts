@@ -16,11 +16,14 @@ import {
   SCENE_ANCHOR_PROMPTS,
   SCENE_CATEGORIES,
   SCENE_CATEGORY_MAP,
+  SCENE_REJECT_ANCHOR_PROMPTS,
   SceneCategoryKey,
   SceneClassifyApplyRequest,
   SceneClassifyApplyResponse,
   SceneClassifyScanRequest,
   SceneClassifyScanResponse,
+  SceneRejectCounts,
+  SceneRejectReason,
 } from './scene-classifier.types';
 
 const SUPPORTED_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
@@ -84,12 +87,62 @@ for (const cat of SCENE_CATEGORIES) {
   }
 }
 
+type LocalRejectKey = Exclude<SceneRejectReason, 'junk_other'>;
+
+const REJECT_KEYS: LocalRejectKey[] = [
+  'detail_object',
+  'decoration',
+  'has_text',
+];
+
+interface RejectPromptSlot {
+  reason: LocalRejectKey;
+  text: string;
+}
+
+const REJECT_FLATTENED_PROMPTS: RejectPromptSlot[] = [];
+for (const rk of REJECT_KEYS) {
+  for (const text of SCENE_REJECT_ANCHOR_PROMPTS[rk]) {
+    REJECT_FLATTENED_PROMPTS.push({ reason: rk, text });
+  }
+}
+
+const WIDE_SHOT_PROMPTS = [
+  'wide-angle architectural photograph of a building exterior facade or entire room interior showing full space',
+  'wide interior photograph of a cafe, restaurant, bar, or hotel lounge showing multiple tables, seating, and architecture',
+  'panoramic wide outdoor landmark, street, or scenic view',
+];
+
+const CLOSEUP_VENUE_PROMPTS = [
+  'close-up photograph of plated food, grilled meat, noodles, dessert, coffee cup, cocktail glass, or bottle',
+  'close-up menu card, price board, Korean text poster, promotional flyer, or person selfie portrait',
+];
+
+const COMBINED_LOCAL_PROMPTS: Array<{
+  kind: 'cat' | 'reject';
+  key: SceneCategoryKey | LocalRejectKey;
+  text: string;
+}> = [
+  ...FLATTENED_PROMPTS.map((p) => ({
+    kind: 'cat' as const,
+    key: p.category,
+    text: p.text,
+  })),
+  ...REJECT_FLATTENED_PROMPTS.map((p) => ({
+    kind: 'reject' as const,
+    key: p.reason,
+    text: p.text,
+  })),
+];
+
 export interface SceneDecisionResult {
   category: SceneCategoryKey;
   confidence: number;
   runnerUpCategory: SceneCategoryKey;
   runnerUpConfidence: number;
   needsReview: boolean;
+  isRejected?: boolean;
+  rejectReason?: SceneRejectReason;
 }
 
 function clamp01(val: number): number {
@@ -273,13 +326,18 @@ export function resolveSceneDecision(params: {
 
 export function buildUltraCompactPrompt(imageCount: number): string {
   return (
-    `Classify images 0..${Math.max(0, imageCount - 1)}. Map c: ` +
+    `Classify hotel images 0..${Math.max(0, imageCount - 1)}. Map c: ` +
     `0:exterior,1:bedroom(bed),2:living_room(sofa/TV,no bed),3:bathroom,4:kitchen(stove/sink/fridge),` +
     `5:dining_area(in-room table),6:dining_food(restaurant/bar/food),7:recreation(pool/gym/spa),` +
     `8:business(meeting/desk),9:family(kids),10:public_areas(lobby/hallway/laundry),` +
     `11:surrounding_views(sea/city/street outside),12:other.\n` +
-    `Set j=1 if promo flyer/poster/Korean price table/map/QR/blurry/corrupt (with c=12), else j=0.\n` +
-    `Output ONLY JSON array: [{"i":0,"c":1,"k":95,"j":0}] (i=index,c=0..12,k=conf 0..100,j=0|1).`
+    `REJECT CODE r (STRICT!):\n` +
+    `r=0: Clean wide room/building/exterior view, NO overlaid text, NOT a close-up object, NOT focused on decor.\n` +
+    `r=1: Close-up/detail of small object, single amenity, or food/drink (kettle, hairdryer, slippers, toiletries, cup, faucet, remote, plated food, drink glass).\n` +
+    `r=2: Photo focused on decorative items (flowers, floral vase, plant pot, framed wall painting/artwork, candle, figurine, plush toy).\n` +
+    `r=3: Image containing text inside frame (Korean/English/Vietnamese overlaid text, OTA promo banner, notice/rules board, menu/price list, floor map with labels, collage with title, text watermark).\n` +
+    `Always keep best-guess c (0..12) AND set r (0|1|2|3).\n` +
+    `Output ONLY JSON array: [{"i":0,"c":1,"k":95,"r":0}] (i=index,c=0..12,k=conf 0..100,r=0|1|2|3).`
   );
 }
 
@@ -287,6 +345,8 @@ export interface CompactDecodedRow {
   cat: SceneCategoryKey;
   conf: number;
   isJunk: boolean;
+  isRejected: boolean;
+  rejectReason?: SceneRejectReason;
 }
 
 export function decodeCompactGeminiRows(
@@ -315,17 +375,93 @@ export function decodeCompactGeminiRows(
 
     const rawK = Number(r?.k ?? r?.conf ?? r?.confidence ?? 85);
     const conf = clamp01(rawK > 1 ? rawK / 100 : rawK);
-    const isJunk =
-      r?.j === 1 || r?.j === true || r?.isJunk === true || r?.isJunk === 1;
+
+    let rejectReason: SceneRejectReason | undefined;
+    const rawR = r?.r;
+    if (rawR !== undefined && rawR !== null && rawR !== '') {
+      const rNum = Number(rawR);
+      if (rNum === 1) rejectReason = 'detail_object';
+      else if (rNum === 2) rejectReason = 'decoration';
+      else if (rNum === 3) rejectReason = 'has_text';
+      else if (rNum === 4) rejectReason = 'junk_other';
+    }
+
+    if (!rejectReason) {
+      const legacyJunk =
+        r?.j === 1 || r?.j === true || r?.isJunk === true || r?.isJunk === 1;
+      if (legacyJunk) {
+        rejectReason = 'junk_other';
+      }
+    }
+
+    const isRejected = Boolean(rejectReason);
 
     result.set(iVal, {
-      cat: isJunk ? 'other' : cat,
+      cat: rejectReason === 'junk_other' ? 'other' : cat,
       conf,
-      isJunk,
+      isJunk: isRejected,
+      isRejected,
+      rejectReason,
     });
   }
 
   return result;
+}
+
+export function resolveLocalRejectDecision(params: {
+  fullCategoryScores: Record<SceneCategoryKey, number>;
+  fullRejectScores: Record<LocalRejectKey, number>;
+  centerRejectScores?: Record<LocalRejectKey, number> | null;
+  textHeuristicScore: number;
+  predictedCategory: SceneCategoryKey;
+}): { isRejected: boolean; rejectReason?: SceneRejectReason } {
+  const bestCatScore = Math.max(
+    ...Object.values(params.fullCategoryScores).filter((v) =>
+      Number.isFinite(v),
+    ),
+    0,
+  );
+
+  const combined: Record<LocalRejectKey, number> = {
+    detail_object: params.centerRejectScores
+      ? 0.55 * params.fullRejectScores.detail_object +
+        0.45 * params.centerRejectScores.detail_object
+      : params.fullRejectScores.detail_object,
+    decoration: params.centerRejectScores
+      ? 0.55 * params.fullRejectScores.decoration +
+        0.45 * params.centerRejectScores.decoration
+      : params.fullRejectScores.decoration,
+    has_text: clamp01(
+      params.fullRejectScores.has_text + params.textHeuristicScore * 0.28,
+    ),
+  };
+
+  // Kiểm tra ảnh chứa chữ (banner Yanolja / bảng chữ / menu / poster)
+  if (
+    combined.has_text >= 0.42 ||
+    (params.textHeuristicScore >= 0.62 && combined.has_text >= 0.25)
+  ) {
+    return { isRejected: true, rejectReason: 'has_text' };
+  }
+
+  // Kiểm tra ảnh đồ trang trí (hoa, tranh treo tường, decor)
+  if (
+    combined.decoration >= 0.45 &&
+    combined.decoration >= bestCatScore - 0.04
+  ) {
+    return { isRejected: true, rejectReason: 'decoration' };
+  }
+
+  // Kiểm tra ảnh cận cảnh đồ vật chi tiết / tiện ích lẻ
+  if (
+    (combined.detail_object >= 0.46 &&
+      combined.detail_object >= bestCatScore - 0.03) ||
+    (params.predictedCategory === 'other' && combined.detail_object >= 0.36)
+  ) {
+    return { isRejected: true, rejectReason: 'detail_object' };
+  }
+
+  return { isRejected: false };
 }
 
 @Injectable()
@@ -344,6 +480,9 @@ export class SceneClassifierService {
     modelId: string;
     modelType: string;
     embeds: Float32Array[];
+    rejectEmbeds: Float32Array[];
+    wideShotEmbeds: Float32Array[];
+    closeupVenueEmbeds: Float32Array[];
     dim: number;
     logitScale: number;
     logitBias: number;
@@ -495,9 +634,59 @@ export class SceneClassifierService {
   }
 
   /**
-   * Tiền xử lý và cache vector Text Embeddings cho toàn bộ ~50 câu neo một lần duy nhất
-   * khi khởi tạo model để tăng tốc quét hàng trăm ảnh.
+   * Tiền xử lý và cache vector Text Embeddings cho toàn bộ câu neo phân loại + lọc rác
+   * một lần duy nhất khi khởi tạo model để tăng tốc quét hàng trăm ảnh.
    */
+  private async encodeTextBatch(
+    model: any,
+    tokenizer: any,
+    modelType: string,
+    rawPrompts: string[],
+  ): Promise<{ embeds: Float32Array[]; dim: number } | null> {
+    const texts = rawPrompts.map((p) => `This is a photo of ${p}`);
+    const textInputs = tokenizer(texts, {
+      padding: modelType === 'siglip' ? 'max_length' : true,
+      truncation: true,
+    });
+
+    let textOut: any = null;
+    if (typeof model.get_text_features === 'function') {
+      textOut = await model.get_text_features(textInputs);
+    } else if (model.text_model && typeof model.text_model === 'function') {
+      textOut = await model.text_model(textInputs);
+    }
+
+    const rawTensor =
+      textOut?.text_embeds || textOut?.pooler_output || textOut;
+    if (!rawTensor?.data || !Array.isArray(rawTensor?.dims)) {
+      return null;
+    }
+
+    const count = rawTensor.dims[0];
+    const dim = rawTensor.dims[1];
+    if (!count || !dim || count !== texts.length) return null;
+
+    const data = rawTensor.data as Float32Array;
+    const embeds: Float32Array[] = [];
+    for (let i = 0; i < count; i++) {
+      const vec = new Float32Array(dim);
+      let normSq = 0;
+      const offset = i * dim;
+      for (let d = 0; d < dim; d++) {
+        const v = data[offset + d];
+        vec[d] = v;
+        normSq += v * v;
+      }
+      const invNorm = normSq > 0 ? 1 / Math.sqrt(normSq) : 1;
+      for (let d = 0; d < dim; d++) {
+        vec[d] *= invNorm;
+      }
+      embeds.push(vec);
+    }
+
+    return { embeds, dim };
+  }
+
   private async precomputePromptEmbeddings(pipe: any, modelId: string) {
     try {
       const model = pipe?.model;
@@ -505,46 +694,32 @@ export class SceneClassifierService {
       if (!model || !tokenizer) return;
 
       const modelType = String(model?.config?.model_type || 'clip').toLowerCase();
-      const texts = FLATTENED_PROMPTS.map((p) => `This is a photo of ${p.text}`);
-      const textInputs = tokenizer(texts, {
-        padding: modelType === 'siglip' ? 'max_length' : true,
-        truncation: true,
-      });
+      const catBatch = await this.encodeTextBatch(
+        model,
+        tokenizer,
+        modelType,
+        FLATTENED_PROMPTS.map((p) => p.text),
+      );
+      if (!catBatch) return;
 
-      let textOut: any = null;
-      if (typeof model.get_text_features === 'function') {
-        textOut = await model.get_text_features(textInputs);
-      } else if (model.text_model && typeof model.text_model === 'function') {
-        textOut = await model.text_model(textInputs);
-      }
-
-      const rawTensor =
-        textOut?.text_embeds || textOut?.pooler_output || textOut;
-      if (!rawTensor?.data || !Array.isArray(rawTensor?.dims)) {
-        return;
-      }
-
-      const count = rawTensor.dims[0];
-      const dim = rawTensor.dims[1];
-      if (!count || !dim || count !== texts.length) return;
-
-      const data = rawTensor.data as Float32Array;
-      const embeds: Float32Array[] = [];
-      for (let i = 0; i < count; i++) {
-        const vec = new Float32Array(dim);
-        let normSq = 0;
-        const offset = i * dim;
-        for (let d = 0; d < dim; d++) {
-          const v = data[offset + d];
-          vec[d] = v;
-          normSq += v * v;
-        }
-        const invNorm = normSq > 0 ? 1 / Math.sqrt(normSq) : 1;
-        for (let d = 0; d < dim; d++) {
-          vec[d] *= invNorm;
-        }
-        embeds.push(vec);
-      }
+      const rejectBatch = await this.encodeTextBatch(
+        model,
+        tokenizer,
+        modelType,
+        REJECT_FLATTENED_PROMPTS.map((p) => p.text),
+      );
+      const wideBatch = await this.encodeTextBatch(
+        model,
+        tokenizer,
+        modelType,
+        WIDE_SHOT_PROMPTS,
+      );
+      const closeupBatch = await this.encodeTextBatch(
+        model,
+        tokenizer,
+        modelType,
+        CLOSEUP_VENUE_PROMPTS,
+      );
 
       // Đọc logit_scale nếu model có
       let logitScale = modelType === 'siglip' ? 12.0 : 20.0;
@@ -563,13 +738,16 @@ export class SceneClassifierService {
       this.cachedTextFeatures = {
         modelId,
         modelType,
-        embeds,
-        dim,
+        embeds: catBatch.embeds,
+        rejectEmbeds: rejectBatch?.embeds ?? [],
+        wideShotEmbeds: wideBatch?.embeds ?? [],
+        closeupVenueEmbeds: closeupBatch?.embeds ?? [],
+        dim: catBatch.dim,
         logitScale: Number.isFinite(logitScale) && logitScale > 0 ? logitScale : 15,
         logitBias: Number.isFinite(logitBias) ? logitBias : 0,
       };
       this.logger.log(
-        `Đã cache ${embeds.length} Text Embeddings (${dim}d) cho model ${modelId}`,
+        `Đã cache ${catBatch.embeds.length} Category + ${rejectBatch?.embeds.length ?? 0} Reject Text Embeddings (${catBatch.dim}d) cho model ${modelId}`,
       );
     } catch (err) {
       this.cachedTextFeatures = null;
@@ -584,7 +762,10 @@ export class SceneClassifierService {
   private async scoreRawImage(
     pipe: any,
     rawImage: any,
-  ): Promise<Record<SceneCategoryKey, number>> {
+  ): Promise<{
+    categoryScores: Record<SceneCategoryKey, number>;
+    rejectScores: Record<LocalRejectKey, number>;
+  }> {
     const sums: Record<SceneCategoryKey, number> = {} as Record<
       SceneCategoryKey,
       number
@@ -597,6 +778,31 @@ export class SceneClassifierService {
       sums[c.key] = 0;
       counts[c.key] = 0;
     }
+
+    const rSums: Record<LocalRejectKey, number> = {
+      detail_object: 0,
+      decoration: 0,
+      has_text: 0,
+    };
+    const rCounts: Record<LocalRejectKey, number> = {
+      detail_object: 0,
+      decoration: 0,
+      has_text: 0,
+    };
+
+    const calcProb = (imgData: Float32Array, invNorm: number, textVec: Float32Array, dim: number) => {
+      let dot = 0;
+      for (let d = 0; d < dim; d++) {
+        dot += imgData[d] * invNorm * textVec[d];
+      }
+      if (!this.cachedTextFeatures) return dot;
+      const logit =
+        dot * this.cachedTextFeatures.logitScale +
+        this.cachedTextFeatures.logitBias;
+      return this.cachedTextFeatures.modelType === 'siglip'
+        ? 1 / (1 + Math.exp(-logit))
+        : dot;
+    };
 
     // Nhánh tối ưu tốc độ: chỉ chạy Vision Encoder rồi nhân với cached text_embeds
     if (
@@ -618,39 +824,56 @@ export class SceneClassifierService {
           const invNorm = normSq > 0 ? 1 / Math.sqrt(normSq) : 1;
 
           for (let i = 0; i < FLATTENED_PROMPTS.length; i++) {
-            const textVec = this.cachedTextFeatures.embeds[i];
-            let dot = 0;
-            for (let d = 0; d < dim; d++) {
-              dot += (imgData[d] * invNorm) * textVec[d];
-            }
-            const logit =
-              dot * this.cachedTextFeatures.logitScale +
-              this.cachedTextFeatures.logitBias;
-            const prob =
-              this.cachedTextFeatures.modelType === 'siglip'
-                ? 1 / (1 + Math.exp(-logit))
-                : dot;
-
+            const prob = calcProb(imgData, invNorm, this.cachedTextFeatures.embeds[i], dim);
             const cat = FLATTENED_PROMPTS[i].category;
             sums[cat] += prob;
             counts[cat] += 1;
           }
 
-          const avg: Record<SceneCategoryKey, number> = {} as Record<
+          if (
+            this.cachedTextFeatures.rejectEmbeds.length ===
+            REJECT_FLATTENED_PROMPTS.length
+          ) {
+            for (let i = 0; i < REJECT_FLATTENED_PROMPTS.length; i++) {
+              const prob = calcProb(
+                imgData,
+                invNorm,
+                this.cachedTextFeatures.rejectEmbeds[i],
+                dim,
+              );
+              const reason = REJECT_FLATTENED_PROMPTS[i].reason;
+              rSums[reason] += prob;
+              rCounts[reason] += 1;
+            }
+          }
+
+          const avgCat: Record<SceneCategoryKey, number> = {} as Record<
             SceneCategoryKey,
             number
           >;
           for (const c of SCENE_CATEGORIES) {
-            avg[c.key] = counts[c.key] > 0 ? sums[c.key] / counts[c.key] : 0;
+            avgCat[c.key] = counts[c.key] > 0 ? sums[c.key] / counts[c.key] : 0;
           }
-          return avg;
+          const avgReject: Record<LocalRejectKey, number> = {
+            detail_object:
+              rCounts.detail_object > 0
+                ? rSums.detail_object / rCounts.detail_object
+                : 0,
+            decoration:
+              rCounts.decoration > 0
+                ? rSums.decoration / rCounts.decoration
+                : 0,
+            has_text:
+              rCounts.has_text > 0 ? rSums.has_text / rCounts.has_text : 0,
+          };
+          return { categoryScores: avgCat, rejectScores: avgReject };
         }
       } catch {
         // Fallback sang gọi pipeline chuẩn
       }
     }
 
-    const promptTexts = FLATTENED_PROMPTS.map((p) => p.text);
+    const promptTexts = COMBINED_LOCAL_PROMPTS.map((p) => p.text);
     const results: Array<{ label: string; score: number }> = await pipe(
       rawImage,
       promptTexts,
@@ -659,19 +882,239 @@ export class SceneClassifierService {
     for (const r of results) {
       scoreByPrompt.set(r.label, r.score);
     }
-    for (const slot of FLATTENED_PROMPTS) {
+    for (const slot of COMBINED_LOCAL_PROMPTS) {
       const s = scoreByPrompt.get(slot.text) ?? 0;
-      sums[slot.category] += s;
-      counts[slot.category] += 1;
+      if (slot.kind === 'cat') {
+        const ck = slot.key as SceneCategoryKey;
+        sums[ck] += s;
+        counts[ck] += 1;
+      } else {
+        const rk = slot.key as LocalRejectKey;
+        rSums[rk] += s;
+        rCounts[rk] += 1;
+      }
     }
-    const avg: Record<SceneCategoryKey, number> = {} as Record<
+    const avgCat: Record<SceneCategoryKey, number> = {} as Record<
       SceneCategoryKey,
       number
     >;
     for (const c of SCENE_CATEGORIES) {
-      avg[c.key] = counts[c.key] > 0 ? sums[c.key] / counts[c.key] : 0;
+      avgCat[c.key] = counts[c.key] > 0 ? sums[c.key] / counts[c.key] : 0;
     }
-    return avg;
+    const avgReject: Record<LocalRejectKey, number> = {
+      detail_object:
+        rCounts.detail_object > 0
+          ? rSums.detail_object / rCounts.detail_object
+          : 0,
+      decoration:
+        rCounts.decoration > 0 ? rSums.decoration / rCounts.decoration : 0,
+      has_text: rCounts.has_text > 0 ? rSums.has_text / rCounts.has_text : 0,
+    };
+    return { categoryScores: avgCat, rejectScores: avgReject };
+  }
+
+  /**
+   * Kiểm tra nhanh bằng sharp phát hiện dải banner viền cứng / mật độ cạnh nét chữ
+   * tương phản cao đặc trưng của ảnh quảng cáo/bảng thông báo có chữ (Yanolja/OTA).
+   */
+  private async detectTextBannerHeuristic(filePath: string): Promise<number> {
+    try {
+      const { data, info } = await sharp(filePath)
+        .rotate()
+        .greyscale()
+        .resize(320, 320, { fit: 'inside', withoutEnlargement: true })
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+
+      const w = info.width;
+      const h = info.height;
+      if (w < 64 || h < 64) return 0;
+
+      const bandRows = Math.max(8, Math.floor(h * 0.16));
+      const computeBandStats = (yStart: number, yEnd: number) => {
+        let sum = 0;
+        let sumSq = 0;
+        let pxCount = 0;
+        let sharpTransitions = 0;
+        for (let y = yStart; y < yEnd; y++) {
+          const rowOff = y * w;
+          for (let x = 1; x < w; x++) {
+            const cur = data[rowOff + x];
+            const prev = data[rowOff + x - 1];
+            sum += cur;
+            sumSq += cur * cur;
+            pxCount += 1;
+            if (Math.abs(cur - prev) >= 42) {
+              sharpTransitions += 1;
+            }
+          }
+        }
+        const mean = pxCount > 0 ? sum / pxCount : 0;
+        const variance = pxCount > 0 ? sumSq / pxCount - mean * mean : 0;
+        const edgeDensity = pxCount > 0 ? sharpTransitions / pxCount : 0;
+        return { variance, edgeDensity };
+      };
+
+      const topBand = computeBandStats(0, bandRows);
+      const bottomBand = computeBandStats(h - bandRows, h);
+
+      // Phát hiện đường kẻ ngang phân tách dải banner ở top/bottom
+      let strongHorizontalSeam = false;
+      for (const yRow of [bandRows, h - bandRows]) {
+        if (yRow <= 1 || yRow >= h - 1) continue;
+        let seamDiff = 0;
+        for (let x = 0; x < w; x++) {
+          seamDiff += Math.abs(data[yRow * w + x] - data[(yRow - 1) * w + x]);
+        }
+        if (seamDiff / w >= 24) {
+          strongHorizontalSeam = true;
+          break;
+        }
+      }
+
+      // Đếm khối 8x8 có mật độ nét cao đặc trưng chữ viết
+      let textLikeBlocks = 0;
+      let totalBlocks = 0;
+      for (let by = 0; by + 8 <= h; by += 8) {
+        for (let bx = 0; bx + 8 <= w; bx += 8) {
+          totalBlocks += 1;
+          let highEdges = 0;
+          for (let dy = 0; dy < 8; dy++) {
+            const off = (by + dy) * w + bx;
+            for (let dx = 1; dx < 8; dx++) {
+              if (Math.abs(data[off + dx] - data[off + dx - 1]) >= 45) {
+                highEdges += 1;
+              }
+            }
+          }
+          if (highEdges >= 10 && highEdges <= 38) {
+            textLikeBlocks += 1;
+          }
+        }
+      }
+      const blockRatio = totalBlocks > 0 ? textLikeBlocks / totalBlocks : 0;
+
+      let score = 0;
+      const topBannerHit =
+        topBand.edgeDensity >= 0.06 &&
+        topBand.edgeDensity <= 0.24 &&
+        topBand.variance < 2200;
+      const bottomBannerHit =
+        bottomBand.edgeDensity >= 0.06 &&
+        bottomBand.edgeDensity <= 0.24 &&
+        bottomBand.variance < 2200;
+
+      if (strongHorizontalSeam && (topBannerHit || bottomBannerHit)) {
+        score += 0.52;
+      } else if (topBannerHit || bottomBannerHit) {
+        score += 0.3;
+      }
+      if (blockRatio >= 0.22) {
+        score += 0.35;
+      } else if (blockRatio >= 0.14) {
+        score += 0.18;
+      }
+
+      return clamp01(score);
+    } catch {
+      return 0;
+    }
+  }
+
+  /**
+   * Offline SigLIP/CLIP helper cho WideShotVenueFilter (Naver Map / Pinterest) khi
+   * không có Gemini API Key.
+   */
+  async scoreImageBufferForWideShot(
+    buffer: Buffer,
+  ): Promise<{ keep: boolean; score: number; reason: string } | null> {
+    try {
+      const { pipe, RawImage } = await this.ensureModelLoaded('wideshot_probe');
+      const rawRes = await sharp(buffer)
+        .rotate()
+        .toColorspace('srgb')
+        .flatten({ background: '#ffffff' })
+        .removeAlpha()
+        .resize(384, 384, { fit: 'inside', withoutEnlargement: true })
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+
+      const rawImg = new RawImage(
+        new Uint8ClampedArray(rawRes.data),
+        rawRes.info.width,
+        rawRes.info.height,
+        rawRes.info.channels,
+      );
+
+      if (
+        this.cachedTextFeatures &&
+        this.cachedTextFeatures.wideShotEmbeds.length > 0 &&
+        this.cachedTextFeatures.closeupVenueEmbeds.length > 0 &&
+        pipe?.processor &&
+        typeof pipe?.model?.get_image_features === 'function'
+      ) {
+        const { pixel_values } = await pipe.processor([rawImg]);
+        const imgOut = await pipe.model.get_image_features({ pixel_values });
+        const imgTensor = imgOut?.image_embeds || imgOut?.pooler_output || imgOut;
+        const imgData = imgTensor?.data as Float32Array | undefined;
+        const dim = this.cachedTextFeatures.dim;
+
+        if (imgData && imgData.length >= dim) {
+          let normSq = 0;
+          for (let d = 0; d < dim; d++) normSq += imgData[d] * imgData[d];
+          const invNorm = normSq > 0 ? 1 / Math.sqrt(normSq) : 1;
+
+          const avgEmbedList = (vecs: Float32Array[]) => {
+            let sum = 0;
+            for (const v of vecs) {
+              let dot = 0;
+              for (let d = 0; d < dim; d++) dot += imgData[d] * invNorm * v[d];
+              const logit =
+                dot * this.cachedTextFeatures!.logitScale +
+                this.cachedTextFeatures!.logitBias;
+              sum +=
+                this.cachedTextFeatures!.modelType === 'siglip'
+                  ? 1 / (1 + Math.exp(-logit))
+                  : dot;
+            }
+            return vecs.length > 0 ? sum / vecs.length : 0;
+          };
+
+          const wideScore = avgEmbedList(this.cachedTextFeatures.wideShotEmbeds);
+          const closeScore = avgEmbedList(
+            this.cachedTextFeatures.closeupVenueEmbeds,
+          );
+          const keep = wideScore >= closeScore - 0.02;
+          return {
+            keep,
+            score: Math.round(clamp01(wideScore) * 100),
+            reason: keep ? 'siglip_wide' : 'siglip_closeup_reject',
+          };
+        }
+      }
+
+      const prompts = [...WIDE_SHOT_PROMPTS, ...CLOSEUP_VENUE_PROMPTS];
+      const out: Array<{ label: string; score: number }> = await pipe(
+        rawImg,
+        prompts,
+      );
+      const wideAvg =
+        out
+          .filter((o) => WIDE_SHOT_PROMPTS.includes(o.label))
+          .reduce((s, o) => s + o.score, 0) / WIDE_SHOT_PROMPTS.length;
+      const closeAvg =
+        out
+          .filter((o) => CLOSEUP_VENUE_PROMPTS.includes(o.label))
+          .reduce((s, o) => s + o.score, 0) / CLOSEUP_VENUE_PROMPTS.length;
+      const keep = wideAvg >= closeAvg;
+      return {
+        keep,
+        score: Math.round(clamp01(wideAvg) * 100),
+        reason: keep ? 'clip_wide' : 'clip_closeup_reject',
+      };
+    } catch {
+      return null;
+    }
   }
 
   private async prepareDualCropRawImages(
@@ -879,16 +1322,31 @@ export class SceneClassifierService {
           width = prepared.width;
           height = prepared.height;
 
-          const fullScores = await this.scoreRawImage(pipe, prepared.fullImage);
-          const centerScores = prepared.centerImage
-            ? await this.scoreRawImage(pipe, prepared.centerImage)
-            : null;
+          const [fullRes, centerRes, textHeuristic] = await Promise.all([
+            this.scoreRawImage(pipe, prepared.fullImage),
+            prepared.centerImage
+              ? this.scoreRawImage(pipe, prepared.centerImage)
+              : Promise.resolve(null),
+            this.detectTextBannerHeuristic(filePath),
+          ]);
 
-          decision = resolveSceneDecision({
-            fullCategoryScores: fullScores,
-            centerCategoryScores: centerScores,
+          const baseDecision = resolveSceneDecision({
+            fullCategoryScores: fullRes.categoryScores,
+            centerCategoryScores: centerRes?.categoryScores ?? null,
             sourceFolder,
           });
+          const rejectRes = resolveLocalRejectDecision({
+            fullCategoryScores: fullRes.categoryScores,
+            fullRejectScores: fullRes.rejectScores,
+            centerRejectScores: centerRes?.rejectScores ?? null,
+            textHeuristicScore: textHeuristic,
+            predictedCategory: baseDecision.category,
+          });
+          decision = {
+            ...baseDecision,
+            isRejected: rejectRes.isRejected,
+            rejectReason: rejectRes.rejectReason,
+          };
         } catch (err) {
           this.logger.warn(
             `Lỗi phân tích ảnh ${fileName}: ${
@@ -910,7 +1368,10 @@ export class SceneClassifierService {
           confidence: decision.confidence,
           runnerUpCategory: decision.runnerUpCategory,
           runnerUpConfidence: decision.runnerUpConfidence,
-          needsReview: decision.needsReview,
+          needsReview: decision.needsReview || Boolean(decision.isRejected),
+          isJunk: Boolean(decision.isRejected),
+          isRejected: Boolean(decision.isRejected),
+          rejectReason: decision.rejectReason,
           engine: 'local',
           previewUrl: `/api/image-tools/preview?path=${encodeURIComponent(filePath)}&w=360`,
         });
@@ -944,8 +1405,9 @@ export class SceneClassifierService {
       }
 
       const countsByCategory = this.computeCounts(items);
+      const rejectCounts = this.computeRejectCounts(items);
       const needsReviewCount = items.filter((it) => it.needsReview).length;
-      const junkCount = items.filter((it) => it.isJunk).length;
+      const junkCount = rejectCounts.total;
       const durationMs = Date.now() - startedAt;
 
       this.gateway.emitProgress({
@@ -958,7 +1420,7 @@ export class SceneClassifierService {
         imagesPerSecond: Number(
           (items.length / Math.max(0.1, durationMs / 1000)).toFixed(2),
         ),
-        message: `Hoàn tất phân loại ${items.length} ảnh (${needsReviewCount} ảnh cần kiểm tra).`,
+        message: `Hoàn tất phân loại ${items.length} ảnh (${rejectCounts.total} ảnh lọc bỏ: đồ vật ${rejectCounts.detail_object} • trang trí ${rejectCounts.decoration} • có chữ ${rejectCounts.has_text}).`,
       });
 
       this.activityLog?.record({
@@ -967,7 +1429,7 @@ export class SceneClassifierService {
         targetName: rootFolderName,
         inputSummary: `${items.length} ảnh • ${usedGeminiFallback ? 'Local AI + Gemini' : 'Local AI'}`,
         outputDir: resolvedRoot,
-        statsText: `${items.length} ảnh (${needsReviewCount} cần kiểm tra) • ${usedGeminiFallback ? 'Local+Gemini' : 'Local AI'}`,
+        statsText: `${items.length} ảnh • Lọc bỏ ${rejectCounts.total} (vật:${rejectCounts.detail_object}, decor:${rejectCounts.decoration}, chữ:${rejectCounts.has_text})`,
         durationSec: durationMs / 1000,
         status: 'success',
       });
@@ -981,6 +1443,8 @@ export class SceneClassifierService {
         usedGeminiFallback,
         usedGeminiTurbo: false,
         junkCount,
+        rejectedCount: rejectCounts.total,
+        rejectCounts,
         totalScanned: items.length,
         needsReviewCount,
         durationMs,
@@ -1251,11 +1715,13 @@ export class SceneClassifierService {
               Math.max(0.05, Math.min(0.4, 1 - geminiHit.conf)).toFixed(4),
             ),
             needsReview:
-              geminiHit.isJunk ||
+              geminiHit.isRejected ||
               geminiHit.cat === 'other' ||
               geminiHit.conf < 0.6,
             refinedByGemini: true,
-            isJunk: geminiHit.isJunk,
+            isJunk: geminiHit.isRejected,
+            isRejected: geminiHit.isRejected,
+            rejectReason: geminiHit.rejectReason,
             engine: 'gemini_turbo',
             previewUrl: `/api/image-tools/preview?path=${encodeURIComponent(entry.filePath)}&w=360`,
           };
@@ -1275,15 +1741,30 @@ export class SceneClassifierService {
               RawImage,
               useCenterCrop,
             );
-            const fullScores = await this.scoreRawImage(pipe, prep.fullImage);
-            const centerScores = prep.centerImage
-              ? await this.scoreRawImage(pipe, prep.centerImage)
-              : null;
-            decision = resolveSceneDecision({
-              fullCategoryScores: fullScores,
-              centerCategoryScores: centerScores,
+            const [fullRes, centerRes, textHeuristic] = await Promise.all([
+              this.scoreRawImage(pipe, prep.fullImage),
+              prep.centerImage
+                ? this.scoreRawImage(pipe, prep.centerImage)
+                : Promise.resolve(null),
+              this.detectTextBannerHeuristic(entry.filePath),
+            ]);
+            const baseDecision = resolveSceneDecision({
+              fullCategoryScores: fullRes.categoryScores,
+              centerCategoryScores: centerRes?.categoryScores ?? null,
               sourceFolder: entry.sourceFolder,
             });
+            const rejectRes = resolveLocalRejectDecision({
+              fullCategoryScores: fullRes.categoryScores,
+              fullRejectScores: fullRes.rejectScores,
+              centerRejectScores: centerRes?.rejectScores ?? null,
+              textHeuristicScore: textHeuristic,
+              predictedCategory: baseDecision.category,
+            });
+            decision = {
+              ...baseDecision,
+              isRejected: rejectRes.isRejected,
+              rejectReason: rejectRes.rejectReason,
+            };
           } catch {
             // giữ fallback mặc định other
           }
@@ -1301,7 +1782,10 @@ export class SceneClassifierService {
             confidence: decision.confidence,
             runnerUpCategory: decision.runnerUpCategory,
             runnerUpConfidence: decision.runnerUpConfidence,
-            needsReview: decision.needsReview,
+            needsReview: decision.needsReview || Boolean(decision.isRejected),
+            isJunk: Boolean(decision.isRejected),
+            isRejected: Boolean(decision.isRejected),
+            rejectReason: decision.rejectReason,
             engine: 'local',
             previewUrl: `/api/image-tools/preview?path=${encodeURIComponent(entry.filePath)}&w=360`,
           };
@@ -1367,8 +1851,9 @@ export class SceneClassifierService {
 
     const items = resultsByIdx.filter(Boolean);
     const countsByCategory = this.computeCounts(items);
+    const rejectCounts = this.computeRejectCounts(items);
     const needsReviewCount = items.filter((it) => it.needsReview).length;
-    const junkCount = items.filter((it) => it.isJunk).length;
+    const junkCount = rejectCounts.total;
     const durationMs = Date.now() - startedAt;
     const finalSpeed = Number(
       (items.length / Math.max(0.1, durationMs / 1000)).toFixed(1),
@@ -1384,7 +1869,7 @@ export class SceneClassifierService {
       total: items.length,
       percent: 100,
       imagesPerSecond: finalSpeed,
-      message: `⚡ Hoàn tất Gemini Turbo: ${items.length} ảnh (~${finalSpeed} ảnh/giây • ${junkCount} ảnh rác/QC • Model: ${rotatingSummary})`,
+      message: `⚡ Hoàn tất Gemini Turbo: ${items.length} ảnh (~${finalSpeed} ảnh/giây • Lọc bỏ ${rejectCounts.total}: đồ vật ${rejectCounts.detail_object}, trang trí ${rejectCounts.decoration}, có chữ ${rejectCounts.has_text})`,
     });
 
     this.activityLog?.record({
@@ -1393,7 +1878,7 @@ export class SceneClassifierService {
       targetName: rootFolderName,
       inputSummary: `${items.length} ảnh • Xoay vòng: ${rotatingSummary}`,
       outputDir: resolvedRoot,
-      statsText: `${items.length} ảnh • ${junkCount} ảnh rác • ${congestionSwitchCount} lần chuyển tải • ${(durationMs / 1000).toFixed(1)}s`,
+      statsText: `${items.length} ảnh • Lọc bỏ ${rejectCounts.total} (vật:${rejectCounts.detail_object}, decor:${rejectCounts.decoration}, chữ:${rejectCounts.has_text}) • ${(durationMs / 1000).toFixed(1)}s`,
       durationSec: durationMs / 1000,
       status: 'success',
     });
@@ -1407,6 +1892,8 @@ export class SceneClassifierService {
       usedGeminiFallback: true,
       usedGeminiTurbo: true,
       junkCount,
+      rejectedCount: rejectCounts.total,
+      rejectCounts,
       totalScanned: items.length,
       needsReviewCount,
       durationMs,
@@ -1476,9 +1963,12 @@ export class SceneClassifierService {
           target.category = hit.cat;
           target.confidence = Number(hit.conf.toFixed(4));
           target.refinedByGemini = true;
-          target.isJunk = hit.isJunk;
+          target.isJunk = hit.isRejected;
+          target.isRejected = hit.isRejected;
+          target.rejectReason = hit.rejectReason;
           target.engine = 'local_plus_gemini';
-          target.needsReview = hit.isJunk || hit.cat === 'other' || hit.conf < 0.6;
+          target.needsReview =
+            hit.isRejected || hit.cat === 'other' || hit.conf < 0.6;
           refinedAny = true;
         }
       } catch (err) {
@@ -1491,6 +1981,24 @@ export class SceneClassifierService {
     }
 
     return refinedAny;
+  }
+
+  private computeRejectCounts(items: ClassifiedImageItem[]): SceneRejectCounts {
+    const counts: SceneRejectCounts = {
+      total: 0,
+      detail_object: 0,
+      decoration: 0,
+      has_text: 0,
+      junk_other: 0,
+    };
+    for (const it of items) {
+      if (it.isRejected || it.isJunk) {
+        counts.total += 1;
+        const reason = it.rejectReason || 'junk_other';
+        counts[reason] = (counts[reason] || 0) + 1;
+      }
+    }
+    return counts;
   }
 
   private computeCounts(
@@ -1677,13 +2185,19 @@ export class SceneClassifierService {
       );
     }
 
+    const rejStats = req.filteredOutStats;
+    const rejText =
+      rejStats && rejStats.total > 0
+        ? ` • Đã lọc bỏ ${rejStats.total} (vật:${rejStats.detail_object}, decor:${rejStats.decoration}, chữ:${rejStats.has_text})`
+        : '';
+
     this.activityLog?.record({
       step: 'step2',
       toolName: 'Xuất phân loại OTA',
       targetName: rootFolderName,
       inputSummary: `${structureMode === 'flat_space' ? 'Thư mục phẳng' : 'Cây OTA'} (${operationMode})`,
       outputDir,
-      statsText: `${totalProcessed} ảnh vào ${Object.keys(folderCounts).length} thư mục`,
+      statsText: `${totalProcessed} ảnh sạch vào ${Object.keys(folderCounts).length} thư mục${rejText}`,
       durationSec: 0,
       status: 'success',
     });

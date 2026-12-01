@@ -35,8 +35,10 @@ import {
 } from './nano-banana-api.types';
 import {
   PRO_CORE_CATEGORIES,
+  PROMPT_PRESET_VERSION,
   ROOM_PROMPT_PRESETS,
   applyLightingPresetToPrompt,
+  applyMinimalistDeclutterToPrompt,
   detectCategoryFromFolderPath,
   syncPromptAspectRatio,
 } from './nano-banana-prompts';
@@ -165,6 +167,9 @@ export class MultiFolderUltraService {
       syncAspectRatioToPrompt:
         c.syncAspectRatioToPrompt ??
         DEFAULT_MULTI_STATION_CONFIG.syncAspectRatioToPrompt,
+      minimalistDeclutter:
+        c.minimalistDeclutter ??
+        DEFAULT_MULTI_STATION_CONFIG.minimalistDeclutter,
       outputResolution:
         c.outputResolution || DEFAULT_MULTI_STATION_CONFIG.outputResolution,
       globalLightingPreset:
@@ -311,6 +316,7 @@ export class MultiFolderUltraService {
         ...existing[k],
         ...v,
         flowUrl: typeof v.flowUrl === 'string' ? v.flowUrl.trim() : existing[k]?.flowUrl,
+        promptVersion: v.promptVersion || PROMPT_PRESET_VERSION,
       };
     }
     await fs.promises.writeFile(
@@ -502,6 +508,10 @@ export class MultiFolderUltraService {
         ? this.matchSidebarEntry(displayName, sidebar.entries)
         : undefined;
 
+      const hasMinimalistCustomPrompt =
+        savedEntry.promptVersion === PROMPT_PRESET_VERSION &&
+        Boolean(savedEntry.customPrompt?.trim());
+
       totalImages += imgs.length;
       folders.push({
         relativePath: folderRel,
@@ -523,7 +533,9 @@ export class MultiFolderUltraService {
         savedModelOverride: savedEntry.modelOverride,
         savedAspectRatioOverride: savedEntry.aspectRatioOverride,
         savedLightingOverride: savedEntry.lightingPresetOverride,
-        savedCustomPrompt: savedEntry.customPrompt,
+        savedCustomPrompt: hasMinimalistCustomPrompt
+          ? savedEntry.customPrompt
+          : undefined,
       });
     }
 
@@ -1119,6 +1131,11 @@ export class MultiFolderUltraService {
             let prompt =
               (folder.customPrompt || '').trim() ||
               ROOM_PROMPT_PRESETS[folder.category].defaultPrompt;
+            prompt = applyMinimalistDeclutterToPrompt(
+              prompt,
+              folder.category,
+              config.minimalistDeclutter,
+            );
             if (config.syncAspectRatioToPrompt) {
               prompt = syncPromptAspectRatio(prompt, effRatio);
             }

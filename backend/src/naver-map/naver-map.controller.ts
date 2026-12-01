@@ -16,14 +16,22 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { NaverMapService } from './naver-map.service';
 import {
+  AddCustomPinterestPlaceDto,
+  AddPinterestPhotosToPlaceDto,
   FinalizeNaverMapDto,
+  PinterestSearchRequest,
   RestoreNaverMapSelectionDto,
+  RestorePlacePhotosDto,
   StartNaverMapDto,
 } from './naver-map.types';
+import { PinterestSearchService } from './pinterest-search.service';
 
 @Controller('api/naver-map')
 export class NaverMapController {
-  constructor(private readonly naverMapService: NaverMapService) {}
+  constructor(
+    private readonly naverMapService: NaverMapService,
+    private readonly pinterestSearchService: PinterestSearchService,
+  ) {}
 
   @Get('cdp-status')
   checkCdpStatus(@Query('cdpUrl') cdpUrl?: string) {
@@ -101,6 +109,37 @@ export class NaverMapController {
   @Post('finalize-images')
   finalizeImages(@Body() body: FinalizeNaverMapDto) {
     return this.naverMapService.finalizeSelectedImages(body);
+  }
+
+  @Post('pinterest-search')
+  pinterestSearch(@Body() body: PinterestSearchRequest) {
+    return this.pinterestSearchService.searchPinterestImages(body || {});
+  }
+
+  @Get('pinterest-proxy')
+  async pinterestProxy(@Query('url') url: string, @Res() res: Response) {
+    const img = await this.pinterestSearchService.fetchSafeProxyImage(url);
+    if (!img) {
+      throw new NotFoundException('Không tải được ảnh xem trước từ Pinterest.');
+    }
+    res.setHeader('Content-Type', img.contentType);
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    return res.send(img.buffer);
+  }
+
+  @Post('place/add-pinterest-photos')
+  addPinterestPhotosToPlace(@Body() body: AddPinterestPhotosToPlaceDto) {
+    return this.naverMapService.addPinterestPhotosToPlace(body);
+  }
+
+  @Post('place/restore-photos')
+  restorePlacePhotos(@Body() body: RestorePlacePhotosDto) {
+    return this.naverMapService.restorePlacePhotos(body);
+  }
+
+  @Post('pinterest-add-custom-place')
+  addCustomPinterestPlace(@Body() body: AddCustomPinterestPlaceDto) {
+    return this.naverMapService.addCustomPinterestPlace(body);
   }
 
   @Post('recalculate-distance')

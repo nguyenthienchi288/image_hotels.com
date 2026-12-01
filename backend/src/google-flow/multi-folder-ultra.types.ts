@@ -15,6 +15,7 @@ export type MultiStationRunMode = 'full_auto' | 'task1_only' | 'task2_only';
 export interface MultiStationConfig {
   aspectRatio: StudioAspectRatio;
   syncAspectRatioToPrompt: boolean;
+  minimalistDeclutter: boolean;
   outputResolution: StudioOutputResolution;
   globalLightingPreset: StudioLightingPreset;
   keepBathroomWarm3200k: boolean;
@@ -29,6 +30,7 @@ export interface MultiStationConfig {
 export const DEFAULT_MULTI_STATION_CONFIG: MultiStationConfig = {
   aspectRatio: '16:9',
   syncAspectRatioToPrompt: true,
+  minimalistDeclutter: true,
   outputResolution: '2K',
   globalLightingPreset: 'default',
   keepBathroomWarm3200k: true,
@@ -46,6 +48,7 @@ export interface SavedFolderLinkEntry {
   aspectRatioOverride?: StudioAspectRatio | 'inherit';
   lightingPresetOverride?: StudioLightingPreset | 'inherit';
   customPrompt?: string;
+  promptVersion?: string;
 }
 
 export interface MultiStationScannedFolder {

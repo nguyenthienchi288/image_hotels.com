@@ -233,6 +233,40 @@ export const SCENE_ANCHOR_PROMPTS: Record<SceneCategoryKey, string[]> = {
   ],
 };
 
+export type SceneRejectReason =
+  | 'detail_object'
+  | 'decoration'
+  | 'has_text'
+  | 'junk_other';
+
+export interface SceneRejectCounts {
+  total: number;
+  detail_object: number;
+  decoration: number;
+  has_text: number;
+  junk_other: number;
+}
+
+export const SCENE_REJECT_ANCHOR_PROMPTS: Record<
+  Exclude<SceneRejectReason, 'junk_other'>,
+  string[]
+> = {
+  detail_object: [
+    'close-up detail photo of a single small hotel object such as electric kettle, hairdryer, remote control, slippers, toiletries bottle, toothbrush, mug, faucet, or door lock',
+    'close-up macro shot of plated food, coffee cup, drink glass, bottle, or small table item without showing the room',
+    'zoomed-in detail of room amenity, keycard, folded towel corner, or appliance button',
+  ],
+  decoration: [
+    'close-up photo focusing on decorative flowers, floral bouquet vase, potted plant, framed wall painting, wall artwork, candle, sculpture, or plush toy',
+    'artistic decorative centerpiece, ornamental vase, decorative tray, or wall art frame',
+  ],
+  has_text: [
+    'promotional flyer, hotel advertisement banner with overlaid Korean or English text, price list, or event poster',
+    'photo with large overlaid text captions, promotional graphic badges, room rules notice board, menu card, or floor plan diagram with text',
+    'image collage with text headers, watermark text overlay, QR code notice, or instructional sign',
+  ],
+};
+
 export interface SceneClassifyScanRequest {
   rootDirPath: string;
   useCenterCrop?: boolean;
@@ -256,6 +290,8 @@ export interface ClassifiedImageItem {
   needsReview: boolean;
   refinedByGemini?: boolean;
   isJunk?: boolean;
+  isRejected?: boolean;
+  rejectReason?: SceneRejectReason;
   engine?: 'local' | 'gemini_turbo' | 'local_plus_gemini';
   previewUrl: string;
 }
@@ -290,6 +326,8 @@ export interface SceneClassifyScanResponse {
   usedGeminiFallback: boolean;
   usedGeminiTurbo: boolean;
   junkCount: number;
+  rejectedCount: number;
+  rejectCounts: SceneRejectCounts;
   totalScanned: number;
   needsReviewCount: number;
   durationMs: number;
@@ -332,6 +370,7 @@ export interface SceneClassifyApplyRequest {
   structureMode: SceneStructureMode;
   operationMode: SceneOperationMode;
   keepRoomFolderPrefix?: boolean;
+  filteredOutStats?: SceneRejectCounts;
   items: SceneClassifyApplyItem[];
 }
 

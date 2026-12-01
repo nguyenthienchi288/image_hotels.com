@@ -14,6 +14,8 @@ import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
 import { NaverMapGateway } from './naver-map.gateway';
 import {
+  AddCustomPinterestPlaceDto,
+  AddPinterestPhotosToPlaceDto,
   FinalizeNaverMapCopiedFile,
   FinalizeNaverMapDto,
   FinalizeNaverMapResult,
@@ -27,8 +29,13 @@ import {
   NaverMapPlace,
   NaverMapPresetCategory,
   RestoreNaverMapSelectionDto,
+  RestorePlacePhotosDto,
   StartNaverMapDto,
 } from './naver-map.types';
+import {
+  PinterestSearchService,
+  WideShotEvaluationCandidate,
+} from './pinterest-search.service';
 import {
   buildNaverPlaceUrl,
   buildNaverWalkDirectionsUrl,
@@ -193,6 +200,9 @@ const EMPTY_JOB = (): NaverMapJobState => ({
   currentPlaceTotal: 0,
   totalPlacesFound: 0,
   totalPhotosSaved: 0,
+  pinterestPhotosCount: 0,
+  naverPhotosCount: 0,
+  filteredOutCloseupCount: 0,
   places: [],
   logs: [],
   startedAt: 0,
@@ -242,6 +252,7 @@ export class NaverMapService {
 
   constructor(
     private readonly gateway: NaverMapGateway,
+    private readonly pinterestSearch: PinterestSearchService,
     @Optional() private readonly activityLog?: ActivityLogService,
   ) {
     fs.mkdirSync(this.naverOutputRoot, { recursive: true });
@@ -1207,6 +1218,8 @@ export class NaverMapService {
       Math.max(1, Number(dto?.maxPhotosPerPlace) || 8),
     );
     const preferOfficialPhotos = dto?.preferOfficialPhotos !== false;
+    const preferPinterestWidePhotos = dto?.preferPinterestWidePhotos !== false;
+    const wideShotOnly = dto?.wideShotOnly !== false;
     const cdpUrl = this.normalizeCdpUrl(dto?.cdpUrl);
 
     if (mode === 'building_around') {
@@ -1250,6 +1263,9 @@ export class NaverMapService {
       currentPlaceTotal: 0,
       totalPlacesFound: 0,
       totalPhotosSaved: 0,
+      pinterestPhotosCount: 0,
+      naverPhotosCount: 0,
+      filteredOutCloseupCount: 0,
       places: [],
       logs: [],
       startedAt: Date.now(),
@@ -1269,6 +1285,8 @@ export class NaverMapService {
       maxPlacesPerCategory,
       maxPhotosPerPlace,
       preferOfficialPhotos,
+      preferPinterestWidePhotos,
+      wideShotOnly,
       cdpUrl,
     });
 
@@ -1961,6 +1979,8 @@ export class NaverMapService {
     maxPlacesPerCategory: number;
     maxPhotosPerPlace: number;
     preferOfficialPhotos: boolean;
+    preferPinterestWidePhotos: boolean;
+    wideShotOnly: boolean;
     cdpUrl: string;
   }) {
     let browser: Browser | null = null;
@@ -1991,6 +2011,8 @@ export class NaverMapService {
           maxPlacesPerCategory: params.maxPlacesPerCategory,
           maxPhotosPerPlace: params.maxPhotosPerPlace,
           preferOfficialPhotos: params.preferOfficialPhotos,
+          preferPinterestWidePhotos: params.preferPinterestWidePhotos,
+          wideShotOnly: params.wideShotOnly,
         });
       } else {
         await this.executeCurrentViewMode(mapPage, detailPage, {
@@ -1999,6 +2021,8 @@ export class NaverMapService {
           maxPlacesPerCategory: params.maxPlacesPerCategory,
           maxPhotosPerPlace: params.maxPhotosPerPlace,
           preferOfficialPhotos: params.preferOfficialPhotos,
+          preferPinterestWidePhotos: params.preferPinterestWidePhotos,
+          wideShotOnly: params.wideShotOnly,
         });
       }
 
@@ -2027,7 +2051,7 @@ export class NaverMapService {
           this.currentJob.buildingQuery ||
           'Naver Map',
         outputDir: this.currentJob.outputPath,
-        statsText: `${this.currentJob.totalPlacesFound} địa điểm • ${this.currentJob.totalPhotosSaved} ảnh`,
+        statsText: `${this.currentJob.totalPlacesFound} địa điểm • ${this.currentJob.totalPhotosSaved} ảnh (Pinterest: ${this.currentJob.pinterestPhotosCount || 0} • Naver: ${this.currentJob.naverPhotosCount || 0} • Lọc bỏ cận cảnh: ${this.currentJob.filteredOutCloseupCount || 0})`,
         durationSec:
           ((this.currentJob.completedAt || Date.now()) -
             (this.currentJob.startedAt || Date.now())) /
@@ -2104,6 +2128,8 @@ export class NaverMapService {
       maxPlacesPerCategory: number;
       maxPhotosPerPlace: number;
       preferOfficialPhotos: boolean;
+      preferPinterestWidePhotos: boolean;
+      wideShotOnly: boolean;
     },
   ) {
     const {
@@ -2113,6 +2139,8 @@ export class NaverMapService {
       maxPlacesPerCategory,
       maxPhotosPerPlace,
       preferOfficialPhotos,
+      preferPinterestWidePhotos,
+      wideShotOnly,
     } = params;
 
     const buildingKeyword = parsedInput.keyword || params.rawBuildingInput;
@@ -2281,6 +2309,8 @@ export class NaverMapService {
         candidates,
         maxPhotosPerPlace,
         preferOfficialPhotos,
+        preferPinterestWidePhotos,
+        wideShotOnly,
       );
     }
   }
@@ -2294,6 +2324,8 @@ export class NaverMapService {
       maxPlacesPerCategory: number;
       maxPhotosPerPlace: number;
       preferOfficialPhotos: boolean;
+      preferPinterestWidePhotos: boolean;
+      wideShotOnly: boolean;
     },
   ) {
     if (params.parsedInput.isUrl && params.parsedInput.normalizedUrl) {
@@ -2376,6 +2408,8 @@ export class NaverMapService {
       candidates,
       params.maxPhotosPerPlace,
       params.preferOfficialPhotos,
+      params.preferPinterestWidePhotos,
+      params.wideShotOnly,
     );
   }
 
@@ -3064,6 +3098,8 @@ export class NaverMapService {
     candidates: Phase1PlaceCandidate[],
     maxPhotosPerPlace: number,
     preferOfficialPhotos: boolean,
+    preferPinterestWidePhotos = true,
+    wideShotOnly = true,
   ) {
     this.currentJob.currentPlaceTotal = candidates.length;
     this.emitJobStatus();
@@ -3073,7 +3109,7 @@ export class NaverMapService {
 
       const cand = candidates[i];
       this.currentJob.currentPlaceIndex = i + 1;
-      this.currentJob.step = `Pha 2 (${task.groupVi}) [${i + 1}/${candidates.length}]: Đang lấy chi tiết, tọa độ & ảnh gốc ID ${cand.placeId}...`;
+      this.currentJob.step = `Pha 2 (${task.groupVi}) [${i + 1}/${candidates.length}]: Đang lấy chi tiết, tọa độ & ảnh góc rộng ID ${cand.placeId}...`;
       this.emitJobStatus();
 
       try {
@@ -3091,83 +3127,36 @@ export class NaverMapService {
           cand.placeId,
         );
 
-        await detailPage.goto(
-          `https://pcmap.place.naver.com/place/${cand.placeId}/photo`,
-          { waitUntil: 'domcontentloaded', timeout: 22000 },
-        );
-        await detailPage.waitForTimeout(1500);
-
-        const photoMeta = await this.extractDetailFromFrame(
-          detailPage.mainFrame(),
-          cand.placeId,
-        );
-
         const netData = this.interceptedPlaces.get(cand.placeId);
-        const allApolloPhotos = Array.from(
-          new Set([...homeMeta.apolloPhotos, ...photoMeta.apolloPhotos]),
-        );
-
-        const photoCandidates = await this.collectPhotoCandidatesFromFrame(
-          detailPage.mainFrame(),
-          detailPage,
-          cand.seedPhotos,
-          netData?.photos || [],
-          allApolloPhotos,
-          maxPhotosPerPlace,
-          preferOfficialPhotos,
-        );
-
         const nameKo =
           homeMeta.nameKo ||
-          photoMeta.nameKo ||
           cand.nameKo ||
           netData?.name ||
           `Place ${cand.placeId}`;
         const categoryKo =
           homeMeta.categoryKo ||
-          photoMeta.categoryKo ||
           cand.categoryKo ||
           netData?.category ||
           task.ko;
-        const roadAddressKo =
-          homeMeta.roadAddressKo ||
-          photoMeta.roadAddressKo ||
-          cand.roadAddressKo ||
-          netData?.roadAddress;
+        const roadAddressKo = homeMeta.roadAddressKo || cand.roadAddressKo || netData?.roadAddress;
         const addressKo =
           homeMeta.addressKo ||
-          photoMeta.addressKo ||
           cand.addressKo ||
           netData?.address ||
           roadAddressKo;
-        const phone =
-          homeMeta.phone || photoMeta.phone || cand.phone || netData?.phone;
+        const phone = homeMeta.phone || cand.phone || netData?.phone;
         const businessHours =
-          homeMeta.businessHours ||
-          photoMeta.businessHours ||
-          cand.businessHours ||
-          netData?.businessHours;
-        const rating =
-          homeMeta.rating || photoMeta.rating || cand.rating || netData?.rating;
+          homeMeta.businessHours || cand.businessHours || netData?.businessHours;
+        const rating = homeMeta.rating || cand.rating || netData?.rating;
         const reviewCount =
-          homeMeta.reviewCount ||
-          photoMeta.reviewCount ||
-          cand.reviewCount ||
-          netData?.reviewCount;
+          homeMeta.reviewCount || cand.reviewCount || netData?.reviewCount;
         const descriptionKo =
-          homeMeta.descriptionKo ||
-          photoMeta.descriptionKo ||
-          cand.descriptionKo ||
-          netData?.description;
+          homeMeta.descriptionKo || cand.descriptionKo || netData?.description;
 
         // Đảm bảo tọa độ WGS84 hợp lệ (từ Frame / Phase 1 / Network -> Fallback allSearch)
         const homeCoords = normalizeKoreaCoords(homeMeta.rawX, homeMeta.rawY);
-        const photoCoords = normalizeKoreaCoords(
-          photoMeta.rawX,
-          photoMeta.rawY,
-        );
-        let lat = homeCoords?.lat ?? photoCoords?.lat ?? cand.lat ?? netData?.lat;
-        let lng = homeCoords?.lng ?? photoCoords?.lng ?? cand.lng ?? netData?.lng;
+        let lat = homeCoords?.lat ?? cand.lat ?? netData?.lat;
+        let lng = homeCoords?.lng ?? cand.lng ?? netData?.lng;
 
         if (lat === undefined || lng === undefined) {
           const fallbackCoords = await this.lookupPlaceCoordsViaAllSearch(
@@ -3207,68 +3196,275 @@ export class NaverMapService {
 
         const savedPhotos: NaverMapPhoto[] = [];
         const savedDHashes: bigint[] = [];
+        let pinterestSavedForPlace = 0;
+        let naverSavedForPlace = 0;
+        let filteredOutForPlace = 0;
 
-        for (const candidate of photoCandidates) {
-          if (this.stopRequested) break;
-          if (savedPhotos.length >= maxPhotosPerPlace) break;
-
-          const downloaded = await this.downloadImageBufferWithFallback(
-            candidate.originalUrl,
-            candidate.rawUrl,
-          );
-          if (!downloaded) continue;
-
+        // 1. ƯU TIÊN NGUỒN ẢNH PINTEREST GÓC RỘNG TRƯỚC
+        if (preferPinterestWidePhotos && !this.stopRequested) {
           try {
-            const meta = await sharp(downloaded.buffer).metadata();
-            const width = meta.width || 0;
-            const height = meta.height || 0;
-            if (width < 250 || height < 180) continue;
+            const pinSearch = await this.pinterestSearch.searchPinterestImages({
+              nameEn,
+              nameKo,
+              addressEn: addressEnRaw || undefined,
+              addressKo: roadAddressKo || addressKo,
+              buildingQuery: this.currentJob.buildingQuery,
+              categoryKey: task.key,
+              limit: Math.max(maxPhotosPerPlace * 2, 10),
+              wideShotOnly,
+              aiVerifyWideShot: false,
+            });
 
-            const hash = await this.computeDHash(downloaded.buffer);
-            if (
-              preferOfficialPhotos &&
-              this.isVisualDuplicate(hash, savedDHashes)
-            ) {
-              continue;
+            const downloadedPins: Array<{
+              buffer: Buffer;
+              resolvedUrl: string;
+              originalUrl: string;
+              pinUrl?: string;
+            }> = [];
+
+            for (const pin of pinSearch.results) {
+              if (this.stopRequested) break;
+              if (downloadedPins.length >= Math.min(10, maxPhotosPerPlace * 2)) {
+                break;
+              }
+              const dl = await this.pinterestSearch.resolveAndDownloadBestPinterestImage(
+                pin.imageUrl,
+              );
+              if (dl) {
+                downloadedPins.push({
+                  buffer: dl.buffer,
+                  resolvedUrl: dl.resolvedUrl,
+                  originalUrl: pin.highResUrl || pin.imageUrl,
+                  pinUrl: pin.pinUrl,
+                });
+              }
             }
 
-            const photoIndex = savedPhotos.length + 1;
-            const fileName = `${safeNameEn}_${String(photoIndex).padStart(2, '0')}.jpg`;
-            const filePath = path.join(placeFolderPath, fileName);
+            if (downloadedPins.length > 0) {
+              const evalResults = wideShotOnly
+                ? await this.pinterestSearch.evaluateWideShotVenueCandidates(
+                    downloadedPins.map<WideShotEvaluationCandidate>((d) => ({
+                      buffer: d.buffer,
+                      source: 'pinterest',
+                    })),
+                  )
+                : downloadedPins.map(() => ({
+                    keep: true,
+                    score: 70,
+                    reason: 'unfiltered',
+                  }));
 
-            const outputBuffer = await sharp(downloaded.buffer)
-              .rotate()
-              .flatten({ background: '#ffffff' })
-              .jpeg({ quality: 92, mozjpeg: true })
-              .toBuffer();
+              for (let idx = 0; idx < downloadedPins.length; idx++) {
+                if (this.stopRequested || savedPhotos.length >= maxPhotosPerPlace) {
+                  break;
+                }
+                const ev = evalResults[idx];
+                if (wideShotOnly && !ev.keep) {
+                  filteredOutForPlace += 1;
+                  continue;
+                }
 
-            fs.writeFileSync(filePath, outputBuffer);
-            savedDHashes.push(hash);
+                const dl = downloadedPins[idx];
+                try {
+                  const meta = await sharp(dl.buffer).metadata();
+                  const width = meta.width || 0;
+                  const height = meta.height || 0;
+                  if (width < 300 || height < 200) continue;
 
-            const relFromNaverRoot = path
-              .relative(this.naverOutputRoot, filePath)
-              .replace(/\\/g, '/');
+                  const hash = await this.computeDHash(dl.buffer);
+                  if (this.isVisualDuplicate(hash, savedDHashes)) continue;
 
-            savedPhotos.push({
-              photoId: `${cand.placeId}_${photoIndex}_${Date.now()}`,
-              index: photoIndex,
-              fileName,
-              relativePath: relFromNaverRoot,
-              filePath,
-              localUrl: this.buildStaticLocalUrl(relFromNaverRoot),
-              previewUrl: this.buildPreviewUrl(relFromNaverRoot),
-              originalUrl: candidate.originalUrl,
-              resolvedUrl: downloaded.resolvedUrl,
-              width,
-              height,
-              sizeBytes: outputBuffer.length,
-              sizeKB: Math.max(1, Math.round(outputBuffer.length / 1024)),
-              isOfficial: candidate.isOfficial,
-            });
-          } catch {
-            // skip invalid
+                  const photoIndex = savedPhotos.length + 1;
+                  const fileName = `${safeNameEn}_${String(photoIndex).padStart(2, '0')}.jpg`;
+                  const filePath = path.join(placeFolderPath, fileName);
+
+                  const outputBuffer = await sharp(dl.buffer)
+                    .rotate()
+                    .flatten({ background: '#ffffff' })
+                    .jpeg({ quality: 92, mozjpeg: true })
+                    .toBuffer();
+
+                  fs.writeFileSync(filePath, outputBuffer);
+                  savedDHashes.push(hash);
+                  pinterestSavedForPlace += 1;
+
+                  const relFromNaverRoot = path
+                    .relative(this.naverOutputRoot, filePath)
+                    .replace(/\\/g, '/');
+
+                  savedPhotos.push({
+                    photoId: `${cand.placeId}_pin_${photoIndex}_${Date.now()}`,
+                    index: photoIndex,
+                    fileName,
+                    relativePath: relFromNaverRoot,
+                    filePath,
+                    localUrl: this.buildStaticLocalUrl(relFromNaverRoot),
+                    previewUrl: this.buildPreviewUrl(relFromNaverRoot),
+                    originalUrl: dl.originalUrl,
+                    resolvedUrl: dl.resolvedUrl,
+                    width,
+                    height,
+                    sizeBytes: outputBuffer.length,
+                    sizeKB: Math.max(1, Math.round(outputBuffer.length / 1024)),
+                    isOfficial: false,
+                    source: 'pinterest',
+                    wideShotTag: ev.reason,
+                    sourcePinUrl: dl.pinUrl,
+                  });
+                } catch {
+                  // skip invalid
+                }
+              }
+            }
+          } catch (pinErr) {
+            this.logger.debug(
+              `Pinterest wide search skipped for "${nameEn}": ${
+                pinErr instanceof Error ? pinErr.message : String(pinErr)
+              }`,
+            );
           }
         }
+
+        // 2. BÙ TỪ NAVER MAP KHÔNG GIAN TỔNG THỂ (외부 / 내부 / 전경 / 업체) NẾU CHƯA ĐỦ SỐ ẢNH
+        if (savedPhotos.length < maxPhotosPerPlace && !this.stopRequested) {
+          await detailPage.goto(
+            `https://pcmap.place.naver.com/place/${cand.placeId}/photo`,
+            { waitUntil: 'domcontentloaded', timeout: 22000 },
+          );
+          await detailPage.waitForTimeout(1500);
+
+          const photoMeta = await this.extractDetailFromFrame(
+            detailPage.mainFrame(),
+            cand.placeId,
+          );
+          const allApolloPhotos = Array.from(
+            new Set([...homeMeta.apolloPhotos, ...photoMeta.apolloPhotos]),
+          );
+
+          const photoCandidates = await this.collectPhotoCandidatesFromFrame(
+            detailPage.mainFrame(),
+            detailPage,
+            cand.seedPhotos,
+            netData?.photos || [],
+            allApolloPhotos,
+            maxPhotosPerPlace,
+            preferOfficialPhotos,
+            wideShotOnly,
+          );
+
+          const needed = maxPhotosPerPlace - savedPhotos.length;
+          const naverDownloaded: Array<{
+            buffer: Buffer;
+            resolvedUrl: string;
+            candidate: CandidateImage;
+          }> = [];
+
+          for (const candidate of photoCandidates) {
+            if (this.stopRequested) break;
+            if (naverDownloaded.length >= Math.min(12, Math.max(needed * 2, 6))) {
+              break;
+            }
+            const downloaded = await this.downloadImageBufferWithFallback(
+              candidate.originalUrl,
+              candidate.rawUrl,
+            );
+            if (downloaded) {
+              naverDownloaded.push({
+                buffer: downloaded.buffer,
+                resolvedUrl: downloaded.resolvedUrl,
+                candidate,
+              });
+            }
+          }
+
+          if (naverDownloaded.length > 0) {
+            const evalResults = wideShotOnly
+              ? await this.pinterestSearch.evaluateWideShotVenueCandidates(
+                  naverDownloaded.map<WideShotEvaluationCandidate>((d) => ({
+                    buffer: d.buffer,
+                    source: 'naver',
+                  })),
+                )
+              : naverDownloaded.map(() => ({
+                  keep: true,
+                  score: 70,
+                  reason: 'unfiltered',
+                }));
+
+            for (let idx = 0; idx < naverDownloaded.length; idx++) {
+              if (this.stopRequested || savedPhotos.length >= maxPhotosPerPlace) {
+                break;
+              }
+              const ev = evalResults[idx];
+              if (wideShotOnly && !ev.keep) {
+                filteredOutForPlace += 1;
+                continue;
+              }
+
+              const dl = naverDownloaded[idx];
+              try {
+                const meta = await sharp(dl.buffer).metadata();
+                const width = meta.width || 0;
+                const height = meta.height || 0;
+                if (width < 250 || height < 180) continue;
+
+                const hash = await this.computeDHash(dl.buffer);
+                if (
+                  preferOfficialPhotos &&
+                  this.isVisualDuplicate(hash, savedDHashes)
+                ) {
+                  continue;
+                }
+
+                const photoIndex = savedPhotos.length + 1;
+                const fileName = `${safeNameEn}_${String(photoIndex).padStart(2, '0')}.jpg`;
+                const filePath = path.join(placeFolderPath, fileName);
+
+                const outputBuffer = await sharp(dl.buffer)
+                  .rotate()
+                  .flatten({ background: '#ffffff' })
+                  .jpeg({ quality: 92, mozjpeg: true })
+                  .toBuffer();
+
+                fs.writeFileSync(filePath, outputBuffer);
+                savedDHashes.push(hash);
+                naverSavedForPlace += 1;
+
+                const relFromNaverRoot = path
+                  .relative(this.naverOutputRoot, filePath)
+                  .replace(/\\/g, '/');
+
+                savedPhotos.push({
+                  photoId: `${cand.placeId}_${photoIndex}_${Date.now()}`,
+                  index: photoIndex,
+                  fileName,
+                  relativePath: relFromNaverRoot,
+                  filePath,
+                  localUrl: this.buildStaticLocalUrl(relFromNaverRoot),
+                  previewUrl: this.buildPreviewUrl(relFromNaverRoot),
+                  originalUrl: dl.candidate.originalUrl,
+                  resolvedUrl: dl.resolvedUrl,
+                  width,
+                  height,
+                  sizeBytes: outputBuffer.length,
+                  sizeKB: Math.max(1, Math.round(outputBuffer.length / 1024)),
+                  isOfficial: dl.candidate.isOfficial,
+                  source: 'naver',
+                  wideShotTag: ev.reason,
+                });
+              } catch {
+                // skip invalid
+              }
+            }
+          }
+        }
+
+        this.currentJob.pinterestPhotosCount =
+          (this.currentJob.pinterestPhotosCount || 0) + pinterestSavedForPlace;
+        this.currentJob.naverPhotosCount =
+          (this.currentJob.naverPhotosCount || 0) + naverSavedForPlace;
+        this.currentJob.filteredOutCloseupCount =
+          (this.currentJob.filteredOutCloseupCount || 0) + filteredOutForPlace;
 
         const placeResult: NaverMapPlace = {
           placeId: cand.placeId,
@@ -3305,9 +3501,11 @@ export class NaverMapService {
           savedPhotos.length > 0 ? 'success' : 'warn',
           `[${i + 1}] "${nameEn}" (${cand.placeId})${
             placeResult.distanceKm !== undefined
-              ? ` • Cách tòa nhà ${placeResult.distanceKm} km (~${placeResult.walkingMinutes} phút đi bộ)`
+              ? ` • Cách ${placeResult.distanceKm} km (~${placeResult.walkingMinutes}p đi bộ)`
               : ''
-          } • ${savedPhotos.length} ảnh .jpg`,
+          } • ${savedPhotos.length} ảnh (Pinterest: ${pinterestSavedForPlace}, Naver: ${naverSavedForPlace}${
+            filteredOutForPlace > 0 ? `, lọc bỏ ${filteredOutForPlace} cận cảnh` : ''
+          })`,
         );
 
         this.pushScrapedPlace(placeResult);
@@ -3607,6 +3805,7 @@ export class NaverMapService {
     apolloPhotos: string[],
     maxPhotosPerPlace: number,
     preferOfficialPhotos: boolean,
+    wideShotOnly = true,
   ): Promise<CandidateImage[]> {
     const collected: CandidateImage[] = [];
     const seenOriginal = new Set<string>();
@@ -3691,7 +3890,28 @@ export class NaverMapService {
       }
     };
 
-    if (preferOfficialPhotos) {
+    if (wideShotOnly) {
+      // Ưu tiên tuyệt đối các tab không gian tổng thể; bỏ qua hoàn toàn 음식 / 메뉴 / 영수증
+      const spaceTabs: Array<{ pattern: RegExp; official: boolean }> = [
+        { pattern: /^(외부|외관)$/, official: true },
+        { pattern: /^내부$/, official: true },
+        { pattern: /^전경$/, official: true },
+        { pattern: /^업체$/, official: true },
+      ];
+      for (const tab of spaceTabs) {
+        if (this.stopRequested) break;
+        const clicked = await this.clickChipIfPresent(frame, page, tab.pattern);
+        if (clicked) {
+          await appendFromFrameDom(tab.official, 3);
+        }
+        if (collected.length >= maxPhotosPerPlace * 2) break;
+      }
+
+      if (collected.length < maxPhotosPerPlace * 2) {
+        await this.clickChipIfPresent(frame, page, /^전체$/);
+        await appendFromFrameDom(false, 3);
+      }
+    } else if (preferOfficialPhotos) {
       const clickedOfficial = await this.clickChipIfPresent(
         frame,
         page,
@@ -3742,6 +3962,7 @@ export class NaverMapService {
     pattern: RegExp,
   ): Promise<boolean> {
     try {
+      const excludedTabRe = /^(음식|메뉴|메뉴판|영수증|가격)$/i;
       const chip = frame
         .locator('a, button, [role="tab"]')
         .filter({ hasText: pattern })
@@ -3750,6 +3971,8 @@ export class NaverMapService {
         (await chip.count().catch(() => 0)) > 0 &&
         (await chip.isVisible().catch(() => false))
       ) {
+        const chipTxt = ((await chip.innerText().catch(() => '')) || '').trim();
+        if (excludedTabRe.test(chipTxt)) return false;
         await chip.click({ timeout: 3000 }).catch(() => undefined);
         await page.waitForTimeout(850);
         return true;
@@ -3850,6 +4073,328 @@ export class NaverMapService {
     return false;
   }
 
+  // ==================== PINTEREST INTERACTIVE ACTIONS ====================
+
+  async addPinterestPhotosToPlace(dto: AddPinterestPhotosToPlaceDto): Promise<{
+    job: NaverMapJobState;
+    previousPhotos: NaverMapPhoto[];
+    addedPhotos: NaverMapPhoto[];
+  }> {
+    const job = this.getJobById(dto.jobId);
+    if (!job || !job.jobId) {
+      throw new NotFoundException('Không tìm thấy phiên quét Naver Map hiện tại.');
+    }
+    const place = job.places.find((p) => p.placeId === dto.placeId);
+    if (!place) {
+      throw new NotFoundException('Không tìm thấy địa điểm cần thêm ảnh Pinterest.');
+    }
+    if (!Array.isArray(dto.items) || dto.items.length === 0) {
+      throw new BadRequestException('Chưa chọn ảnh Pinterest nào.');
+    }
+
+    const folderPath =
+      place.folderPath ||
+      path.join(
+        job.outputPath || this.prepareJobOutputFolder('Pinterest_Places'),
+        place.categoryGroupEn || 'Custom',
+        `${String(place.indexInCategory || 1).padStart(2, '0')}_${place.safeNameEn}`,
+      );
+    fs.mkdirSync(folderPath, { recursive: true });
+    place.folderPath = folderPath;
+
+    const previousPhotos = place.photos.map((ph) => ({ ...ph }));
+    const addedPhotos: NaverMapPhoto[] = [];
+    let seq = place.photos.length + 1;
+
+    for (const item of dto.items) {
+      const targetUrl = item.highResUrl || item.imageUrl;
+      const dl =
+        await this.pinterestSearch.resolveAndDownloadBestPinterestImage(
+          targetUrl,
+        );
+      if (!dl) continue;
+
+      let fileName = `${place.safeNameEn}_pin_${String(seq).padStart(2, '0')}.jpg`;
+      let filePath = path.join(folderPath, fileName);
+      while (fs.existsSync(filePath)) {
+        seq += 1;
+        fileName = `${place.safeNameEn}_pin_${String(seq).padStart(2, '0')}.jpg`;
+        filePath = path.join(folderPath, fileName);
+      }
+      seq += 1;
+
+      const outBuf = await sharp(dl.buffer)
+        .rotate()
+        .flatten({ background: '#ffffff' })
+        .jpeg({ quality: 92, mozjpeg: true })
+        .toBuffer();
+
+      fs.writeFileSync(filePath, outBuf);
+      const relFromRoot = path
+        .relative(this.naverOutputRoot, filePath)
+        .replace(/\\/g, '/');
+
+      addedPhotos.push({
+        photoId: `${place.placeId}_pin_${Date.now()}_${addedPhotos.length}`,
+        index:
+          dto.mode === 'replace'
+            ? addedPhotos.length + 1
+            : place.photos.length + addedPhotos.length + 1,
+        fileName,
+        relativePath: relFromRoot,
+        filePath,
+        localUrl: this.buildStaticLocalUrl(relFromRoot),
+        previewUrl: this.buildPreviewUrl(relFromRoot),
+        originalUrl: dl.resolvedUrl,
+        resolvedUrl: dl.resolvedUrl,
+        width: dl.width,
+        height: dl.height,
+        sizeBytes: outBuf.length,
+        sizeKB: Math.max(1, Math.round(outBuf.length / 1024)),
+        isOfficial: false,
+        source: 'pinterest',
+        wideShotTag: item.wideShotReason || 'pinterest_manual',
+        sourcePinUrl: item.pinUrl,
+      });
+    }
+
+    if (addedPhotos.length === 0) {
+      throw new BadRequestException(
+        'Không tải được ảnh Pinterest hợp lệ (link bị chặn hoặc kích thước quá nhỏ).',
+      );
+    }
+
+    if (dto.mode === 'replace') {
+      place.photos = addedPhotos;
+    } else {
+      place.photos = [...place.photos, ...addedPhotos];
+    }
+
+    job.totalPhotosSaved = job.places.reduce(
+      (sum, p) => sum + p.photos.length,
+      0,
+    );
+    job.pinterestPhotosCount = job.places.reduce(
+      (sum, p) =>
+        sum + p.photos.filter((ph) => ph.source === 'pinterest').length,
+      0,
+    );
+    job.naverPhotosCount = job.places.reduce(
+      (sum, p) =>
+        sum + p.photos.filter((ph) => ph.source !== 'pinterest').length,
+      0,
+    );
+
+    if (job.outputPath) this.writeSummaryJson(job);
+    this.persistLatestSession();
+    this.addLog(
+      'success',
+      `📌 Pinterest (${dto.mode === 'replace' ? 'Thay thế' : 'Thêm'}): đã lưu ${addedPhotos.length} ảnh góc rộng cho "${place.nameEn}".`,
+    );
+    this.emitJobStatus();
+
+    this.activityLog?.record({
+      step: 'naver-map',
+      toolName: 'Tìm ảnh Pinterest cho địa điểm',
+      targetName: place.nameEn,
+      outputDir: folderPath,
+      statsText: `${dto.mode === 'replace' ? 'Thay thế' : 'Thêm'} ${addedPhotos.length} ảnh Pinterest góc rộng`,
+      durationSec: 0,
+      status: 'success',
+    });
+
+    return { job, previousPhotos, addedPhotos };
+  }
+
+  restorePlacePhotos(dto: RestorePlacePhotosDto): NaverMapJobState {
+    const job = this.getJobById(dto.jobId);
+    if (!job || !job.jobId) {
+      throw new NotFoundException('Không tìm thấy phiên quét.');
+    }
+    const place = job.places.find((p) => p.placeId === dto.placeId);
+    if (!place) {
+      throw new NotFoundException('Không tìm thấy địa điểm.');
+    }
+
+    place.photos = Array.isArray(dto.photos)
+      ? dto.photos.map((ph) => ({ ...ph }))
+      : [];
+
+    if (Array.isArray(dto.removeAddedFilePaths)) {
+      for (const fp of dto.removeAddedFilePaths) {
+        if (!fp) continue;
+        const resolved = path.resolve(fp);
+        if (
+          resolved.startsWith(this.naverOutputRoot + path.sep) &&
+          fs.existsSync(resolved)
+        ) {
+          fs.unlinkSync(resolved);
+        }
+      }
+    }
+
+    job.totalPhotosSaved = job.places.reduce(
+      (sum, p) => sum + p.photos.length,
+      0,
+    );
+    if (job.outputPath) this.writeSummaryJson(job);
+    this.persistLatestSession();
+    this.emitJobStatus();
+    return job;
+  }
+
+  async addCustomPinterestPlace(dto: AddCustomPinterestPlaceDto): Promise<{
+    job: NaverMapJobState;
+    place: NaverMapPlace;
+  }> {
+    const cleanNameEn = (dto.placeNameEn || '').trim();
+    if (!cleanNameEn) {
+      throw new BadRequestException(
+        'Vui lòng nhập tên Tiếng Anh cho địa điểm Pinterest.',
+      );
+    }
+    if (!Array.isArray(dto.items) || dto.items.length === 0) {
+      throw new BadRequestException('Chưa chọn ảnh Pinterest nào.');
+    }
+
+    if (!this.currentJob.jobId) {
+      const outDir = this.prepareJobOutputFolder('Pinterest_Search');
+      this.currentJob = {
+        ...EMPTY_JOB(),
+        jobId: `pinterest_${Date.now()}`,
+        status: 'completed',
+        buildingQuery: dto.searchQuery || cleanNameEn,
+        buildingNameEn: cleanNameEn,
+        outputPath: outDir,
+        step: 'Tìm kiếm ảnh góc rộng từ Pinterest Web',
+        startedAt: Date.now(),
+        completedAt: Date.now(),
+      };
+      this.jobs.set(this.currentJob.jobId, this.currentJob);
+    }
+
+    const job = this.getJobById(dto.jobId) || this.currentJob;
+    if (!job.outputPath) {
+      job.outputPath = this.prepareJobOutputFolder(
+        job.buildingNameEn || 'Pinterest_Search',
+      );
+    }
+
+    const placeId = `pin_custom_${Date.now()}`;
+    const safeNameEn = toSafeAsciiName(cleanNameEn, `Pinterest_${Date.now()}`);
+    const existingPinPlaces = job.places.filter(
+      (p) => p.categoryKey === 'pinterest_custom',
+    ).length;
+    const indexInCategory = existingPinPlaces + 1;
+    const placeFolderPath = path.join(
+      job.outputPath,
+      'Pinterest_Custom',
+      `${String(indexInCategory).padStart(2, '0')}_${safeNameEn}`,
+    );
+    fs.mkdirSync(placeFolderPath, { recursive: true });
+
+    const savedPhotos: NaverMapPhoto[] = [];
+    for (const item of dto.items) {
+      const dl =
+        await this.pinterestSearch.resolveAndDownloadBestPinterestImage(
+          item.highResUrl || item.imageUrl,
+        );
+      if (!dl) continue;
+
+      const idx = savedPhotos.length + 1;
+      const fileName = `${safeNameEn}_${String(idx).padStart(2, '0')}.jpg`;
+      const filePath = path.join(placeFolderPath, fileName);
+      const outBuf = await sharp(dl.buffer)
+        .rotate()
+        .flatten({ background: '#ffffff' })
+        .jpeg({ quality: 92, mozjpeg: true })
+        .toBuffer();
+      fs.writeFileSync(filePath, outBuf);
+
+      const relFromRoot = path
+        .relative(this.naverOutputRoot, filePath)
+        .replace(/\\/g, '/');
+
+      savedPhotos.push({
+        photoId: `${placeId}_${idx}_${Date.now()}`,
+        index: idx,
+        fileName,
+        relativePath: relFromRoot,
+        filePath,
+        localUrl: this.buildStaticLocalUrl(relFromRoot),
+        previewUrl: this.buildPreviewUrl(relFromRoot),
+        originalUrl: dl.resolvedUrl,
+        resolvedUrl: dl.resolvedUrl,
+        width: dl.width,
+        height: dl.height,
+        sizeBytes: outBuf.length,
+        sizeKB: Math.max(1, Math.round(outBuf.length / 1024)),
+        isOfficial: false,
+        source: 'pinterest',
+        wideShotTag: item.wideShotReason || 'pinterest_web',
+        sourcePinUrl: item.pinUrl,
+      });
+    }
+
+    if (savedPhotos.length === 0) {
+      throw new BadRequestException(
+        'Không tải được ảnh Pinterest hợp lệ nào cho địa điểm này.',
+      );
+    }
+
+    const newPlace: NaverMapPlace = {
+      placeId,
+      indexInCategory,
+      selected: true,
+      categoryKey: 'pinterest_custom',
+      categoryGroupEn: 'Pinterest_Custom',
+      categoryGroupVi: '📌 Pinterest Tự do',
+      nameKo: dto.searchQuery || cleanNameEn,
+      nameEn: cleanNameEn,
+      safeNameEn,
+      categoryKo: 'Pinterest',
+      categoryEn: 'Pinterest Wide View',
+      categoryVi: 'Ảnh Pinterest góc rộng',
+      summaryVi: dto.searchQuery
+        ? `Tìm tự do trên Pinterest Web (${dto.searchQuery})`
+        : 'Tìm tự do trên Pinterest Web',
+      naverUrl:
+        savedPhotos[0]?.sourcePinUrl ||
+        `https://www.pinterest.com/search/pins/?q=${encodeURIComponent(dto.searchQuery || cleanNameEn)}`,
+      folderPath: placeFolderPath,
+      photos: savedPhotos,
+    };
+
+    job.places.push(newPlace);
+    job.totalPlacesFound = job.places.length;
+    job.totalPhotosSaved = job.places.reduce((s, p) => s + p.photos.length, 0);
+    job.pinterestPhotosCount = job.places.reduce(
+      (s, p) => s + p.photos.filter((ph) => ph.source === 'pinterest').length,
+      0,
+    );
+
+    this.writeSummaryJson(job);
+    this.persistLatestSession();
+    this.addLog(
+      'success',
+      `🔎 Đã tạo mục Pinterest "${cleanNameEn}" với ${savedPhotos.length} ảnh .jpg góc rộng.`,
+    );
+    this.emitJobStatus();
+
+    this.activityLog?.record({
+      step: 'naver-map',
+      toolName: 'Tìm tự do Pinterest Web',
+      targetName: cleanNameEn,
+      inputSummary: dto.searchQuery || cleanNameEn,
+      outputDir: placeFolderPath,
+      statsText: `${savedPhotos.length} ảnh Pinterest góc rộng`,
+      durationSec: 0,
+      status: 'success',
+    });
+
+    return { job, place: newPlace };
+  }
+
   private writeSummaryJson(job: NaverMapJobState) {
     if (!job.outputPath) return;
     try {
@@ -3864,6 +4409,9 @@ export class NaverMapService {
         buildingOrigin: job.buildingOrigin,
         totalPlacesFound: job.totalPlacesFound,
         totalPhotosSaved: job.totalPhotosSaved,
+        pinterestPhotosCount: job.pinterestPhotosCount || 0,
+        naverPhotosCount: job.naverPhotosCount || 0,
+        filteredOutCloseupCount: job.filteredOutCloseupCount || 0,
         updatedAt: new Date().toISOString(),
         places: job.places.map((p) => ({
           placeId: p.placeId,
@@ -3908,6 +4456,9 @@ export class NaverMapService {
             sizeBytes: ph.sizeBytes,
             sizeKB: ph.sizeKB,
             isOfficial: ph.isOfficial,
+            source: ph.source,
+            wideShotTag: ph.wideShotTag,
+            sourcePinUrl: ph.sourcePinUrl,
           })),
         })),
       };

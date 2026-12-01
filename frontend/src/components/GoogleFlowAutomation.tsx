@@ -34,6 +34,7 @@ import {
   controlFlowTask,
   createGoogleFlowSocket,
   getGoogleFlowStatus,
+  getNanoBananaPresets,
   launchWorkingChrome,
   openFlowEditUrl,
   replyTask2ResolutionFallback,
@@ -52,9 +53,18 @@ import {
   FlowTask1Config,
   FlowTask2Config,
   FlowTaskState,
+  SceneCategoryKey,
+  StudioAspectRatio,
   Task2DownloadMode,
   ToastMessage,
 } from '../types';
+import {
+  SINGLE_FLOW_DEFAULT_MINIMALIST_PROMPT,
+  SINGLE_FLOW_QUICK_PRESETS,
+  SingleFlowQuickPreset,
+  applyMinimalistDeclutterToPrompt,
+  syncPromptAspectRatio,
+} from '../utils/minimalistPrompts';
 import {
   playCompletionChime,
   requestDesktopNotificationPermission,
@@ -93,7 +103,15 @@ const DEFAULT_CDP: CdpStatusResponse = {
 };
 
 const MULTI_STATION_STORAGE_KEY = 'google_flow_ultra_multi_station_enabled';
-const TASK1_SETTINGS_STORAGE_KEY = 'google_flow_task1_settings_v1';
+const LEGACY_TASK1_SETTINGS_STORAGE_KEY = 'google_flow_task1_settings_v1';
+const TASK1_SETTINGS_STORAGE_KEY = 'google_flow_task1_settings_v3_minimalist';
+
+function toStudioAspectRatio(
+  ratio: FlowTask1Config['aspectRatio'],
+): StudioAspectRatio {
+  if (ratio === 'Gốc') return 'original';
+  return ratio;
+}
 
 interface SavedTask1Settings {
   prompt?: string;
@@ -103,12 +121,35 @@ interface SavedTask1Settings {
   skipAiAndExisting?: boolean;
   task1StartFromFirst?: boolean;
   task1SmartBoundaryStop?: boolean;
+  minimalistDeclutter?: boolean;
+  selectedPresetId?: string;
 }
 
 function readSavedTask1Settings(): SavedTask1Settings {
   try {
     const raw = localStorage.getItem(TASK1_SETTINGS_STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as SavedTask1Settings) : {};
+    if (raw) {
+      return JSON.parse(raw) as SavedTask1Settings;
+    }
+    // Di trú cấu hình không phải prompt từ bản cũ (bỏ hẳn prompt cũ để nạp bộ Tối Giản mới)
+    const legacyRaw = localStorage.getItem(LEGACY_TASK1_SETTINGS_STORAGE_KEY);
+    if (legacyRaw) {
+      const legacy = JSON.parse(legacyRaw) as SavedTask1Settings;
+      return {
+        model: legacy.model,
+        aspectRatio: legacy.aspectRatio,
+        task1DelayMs: legacy.task1DelayMs,
+        skipAiAndExisting: legacy.skipAiAndExisting,
+        task1StartFromFirst: legacy.task1StartFromFirst,
+        task1SmartBoundaryStop: legacy.task1SmartBoundaryStop,
+        minimalistDeclutter: true,
+        prompt: syncPromptAspectRatio(
+          SINGLE_FLOW_DEFAULT_MINIMALIST_PROMPT,
+          toStudioAspectRatio(legacy.aspectRatio || '16:9'),
+        ),
+      };
+    }
+    return {};
   } catch {
     return {};
   }
@@ -146,13 +187,29 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
       : 'unsupported',
   );
 
-  // Cấu hình Công việc 1 (cố định lưu localStorage tránh lệch cấu hình giữa các lần chạy)
+  // Cấu hình Công việc 1 (cố định lưu localStorage v3_minimalist tránh kẹt prompt cũ)
   const [savedTask1] = useState<SavedTask1Settings>(() => readSavedTask1Settings());
-  const [prompt, setPrompt] = useState(() => savedTask1.prompt ?? '');
-  const [model, setModel] = useState(() => savedTask1.model || 'Nano Banana Pro');
+  const [quickPresets, setQuickPresets] = useState<SingleFlowQuickPreset[]>(
+    SINGLE_FLOW_QUICK_PRESETS,
+  );
+  const [selectedPresetId, setSelectedPresetId] = useState<string>(
+    () => savedTask1.selectedPresetId || 'general_indoor',
+  );
+  const [minimalistDeclutter, setMinimalistDeclutter] = useState<boolean>(
+    () => savedTask1.minimalistDeclutter ?? true,
+  );
   const [aspectRatio, setAspectRatio] = useState<FlowTask1Config['aspectRatio']>(
     () => savedTask1.aspectRatio || '16:9',
   );
+  const [prompt, setPrompt] = useState(
+    () =>
+      savedTask1.prompt ||
+      syncPromptAspectRatio(
+        SINGLE_FLOW_DEFAULT_MINIMALIST_PROMPT,
+        toStudioAspectRatio(savedTask1.aspectRatio || '16:9'),
+      ),
+  );
+  const [model, setModel] = useState(() => savedTask1.model || 'Nano Banana Pro');
   const [task1DelayMs, setTask1DelayMs] = useState(
     () => savedTask1.task1DelayMs ?? 2000,
   );
@@ -167,6 +224,16 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
   );
 
   useEffect(() => {
+    getNanoBananaPresets()
+      .then((res) => {
+        if (Array.isArray(res?.singleFlowPresets) && res.singleFlowPresets.length > 0) {
+          setQuickPresets(res.singleFlowPresets);
+        }
+      })
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
     try {
       const payload: SavedTask1Settings = {
         prompt,
@@ -176,6 +243,8 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
         skipAiAndExisting,
         task1StartFromFirst,
         task1SmartBoundaryStop,
+        minimalistDeclutter,
+        selectedPresetId,
       };
       localStorage.setItem(TASK1_SETTINGS_STORAGE_KEY, JSON.stringify(payload));
     } catch {
@@ -189,6 +258,8 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
     skipAiAndExisting,
     task1StartFromFirst,
     task1SmartBoundaryStop,
+    minimalistDeclutter,
+    selectedPresetId,
   ]);
 
   // Cấu hình Công việc 2
@@ -401,6 +472,43 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
     task2.status === 'running' ||
     task2.status === 'paused';
 
+  const activePresetCategory: SceneCategoryKey =
+    quickPresets.find((p) => p.id === selectedPresetId)?.category || 'other';
+
+  const handleToggleMinimalistDeclutter = (nextEnabled: boolean) => {
+    setMinimalistDeclutter(nextEnabled);
+    setPrompt((prev) =>
+      syncPromptAspectRatio(
+        applyMinimalistDeclutterToPrompt(prev, activePresetCategory, nextEnabled),
+        toStudioAspectRatio(aspectRatio || '16:9'),
+      ),
+    );
+  };
+
+  const handleSelectQuickPreset = (preset: SingleFlowQuickPreset) => {
+    setSelectedPresetId(preset.id);
+    const withMinimalist = applyMinimalistDeclutterToPrompt(
+      preset.prompt,
+      preset.category,
+      minimalistDeclutter,
+    );
+    setPrompt(
+      syncPromptAspectRatio(
+        withMinimalist,
+        toStudioAspectRatio(aspectRatio || '16:9'),
+      ),
+    );
+  };
+
+  const handleAspectRatioChange = (nextRatio: FlowTask1Config['aspectRatio']) => {
+    setAspectRatio(nextRatio);
+    setPrompt((prev) =>
+      prev.trim()
+        ? syncPromptAspectRatio(prev, toStudioAspectRatio(nextRatio))
+        : prev,
+    );
+  };
+
   const handleTask1Action = async (
     action: 'start' | 'pause' | 'resume' | 'stop',
   ) => {
@@ -409,10 +517,18 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
         if (notifPerm === 'default') {
           void requestDesktopNotificationPermission().then(setNotifPerm);
         }
+        const effectivePrompt = syncPromptAspectRatio(
+          applyMinimalistDeclutterToPrompt(
+            prompt.trim() || SINGLE_FLOW_DEFAULT_MINIMALIST_PROMPT,
+            activePresetCategory,
+            minimalistDeclutter,
+          ),
+          toStudioAspectRatio(aspectRatio || '16:9'),
+        );
         await controlFlowTask('task1', 'start', {
           cdpUrl,
           targetTabId: selectedTabId || undefined,
-          prompt,
+          prompt: effectivePrompt,
           model: model || 'Nano Banana Pro',
           aspectRatio: aspectRatio || '16:9',
           delayMs: task1DelayMs,
@@ -915,16 +1031,73 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
       {activeTaskTab === 'task1' && (
         <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
           <div>
-            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <label className="text-xs font-semibold text-slate-800">
                 Câu lệnh Prompt chỉnh sửa từng ảnh (Chỉ điền vào ô &quot;Bạn muốn thay đổi điều gì?&quot; bên trong /edit/...)
               </label>
-              <span className="rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700">
-                {model} • {aspectRatio} • Filmstrip liên hoàn
-              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                  {minimalistDeclutter ? '🧹 Tối giản: Bỏ hoa/tranh/decor' : 'Chuẩn giữ nguyên gốc'}
+                </span>
+                <span className="rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700">
+                  {model} • {aspectRatio} • Filmstrip liên hoàn
+                </span>
+              </div>
             </div>
+
+            {/* Công tắc Chế độ Tối Giản & Thanh Preset chọn nhanh */}
+            <div className="mb-2.5 space-y-2 rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-emerald-950 select-none">
+                  <input
+                    type="checkbox"
+                    disabled={task1.status === 'running' || task1.status === 'paused'}
+                    checked={minimalistDeclutter}
+                    onChange={(e) => handleToggleMinimalistDeclutter(e.target.checked)}
+                    className="h-4 w-4 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <span>
+                    🧹 Chế độ Tối Giản: Tự động xóa hoa, tranh treo tường &amp; đồ trang trí thừa
+                  </span>
+                </label>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                    minimalistDeclutter
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-slate-200 text-slate-700'
+                  }`}
+                >
+                  {minimalistDeclutter ? 'ĐANG BẬT' : 'ĐANG TẮT'}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-semibold text-slate-600">
+                  Preset tối giản nhanh:
+                </span>
+                {quickPresets.map((preset) => {
+                  const active = selectedPresetId === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      disabled={task1.status === 'running' || task1.status === 'paused'}
+                      onClick={() => handleSelectQuickPreset(preset)}
+                      className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer disabled:opacity-50 ${
+                        active
+                          ? 'border-emerald-600 bg-emerald-600 text-white shadow-xs'
+                          : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50'
+                      }`}
+                    >
+                      {preset.labelVi}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <textarea
-              rows={4}
+              rows={5}
               disabled={task1.status === 'running' || task1.status === 'paused'}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
@@ -979,7 +1152,7 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
                       }
                       value={aspectRatio}
                       onChange={(e) =>
-                        setAspectRatio(
+                        handleAspectRatioChange(
                           e.target.value as FlowTask1Config['aspectRatio'],
                         )
                       }

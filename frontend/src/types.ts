@@ -43,6 +43,20 @@ export interface SceneCategoryMeta {
   fileSlug: string;
 }
 
+export type SceneRejectReason =
+  | 'detail_object'
+  | 'decoration'
+  | 'has_text'
+  | 'junk_other';
+
+export interface SceneRejectCounts {
+  total: number;
+  detail_object: number;
+  decoration: number;
+  has_text: number;
+  junk_other: number;
+}
+
 export interface ClassifiedImageItem {
   id: string;
   filePath: string;
@@ -59,6 +73,8 @@ export interface ClassifiedImageItem {
   needsReview: boolean;
   refinedByGemini?: boolean;
   isJunk?: boolean;
+  isRejected?: boolean;
+  rejectReason?: SceneRejectReason;
   engine?: 'local' | 'gemini_turbo' | 'local_plus_gemini';
   previewUrl: string;
 }
@@ -93,6 +109,8 @@ export interface SceneClassifyScanResponse {
   usedGeminiFallback: boolean;
   usedGeminiTurbo: boolean;
   junkCount: number;
+  rejectedCount?: number;
+  rejectCounts?: SceneRejectCounts;
   totalScanned: number;
   needsReviewCount: number;
   durationMs: number;
@@ -155,6 +173,7 @@ export interface SceneClassifyApplyRequest {
   structureMode: SceneStructureMode;
   operationMode: SceneOperationMode;
   keepRoomFolderPrefix?: boolean;
+  filteredOutStats?: SceneRejectCounts;
   items: Array<{
     id: string;
     filePath: string;
@@ -662,7 +681,8 @@ export type NaverMapPresetCategory =
 export type NaverMapCategoryKey =
   | NaverMapPresetCategory
   | 'custom'
-  | 'current_view';
+  | 'current_view'
+  | 'pinterest_custom';
 
 export type NaverMapScanMode = 'building_around' | 'current_view';
 
@@ -691,6 +711,8 @@ export interface StartNaverMapPayload {
   maxPlacesPerCategory?: number;
   maxPhotosPerPlace?: number;
   preferOfficialPhotos?: boolean;
+  preferPinterestWidePhotos?: boolean;
+  wideShotOnly?: boolean;
   cdpUrl?: string;
 }
 
@@ -723,6 +745,9 @@ export interface NaverMapPhoto {
   sizeBytes: number;
   sizeKB: number;
   isOfficial: boolean;
+  source?: 'pinterest' | 'naver';
+  wideShotTag?: string;
+  sourcePinUrl?: string;
 }
 
 export interface NaverMapPlace {
@@ -783,6 +808,9 @@ export interface NaverMapJobState {
   currentPlaceTotal: number;
   totalPlacesFound: number;
   totalPhotosSaved: number;
+  pinterestPhotosCount?: number;
+  naverPhotosCount?: number;
+  filteredOutCloseupCount?: number;
   places: NaverMapPlace[];
   logs: NaverMapLogEntry[];
   startedAt: number;
@@ -823,6 +851,39 @@ export interface FinalizeNaverMapResponse {
   finalizedAt: string;
 }
 
+export interface PinterestSearchRequest {
+  query?: string;
+  nameEn?: string;
+  nameKo?: string;
+  addressEn?: string;
+  addressKo?: string;
+  buildingQuery?: string;
+  categoryKey?: NaverMapCategoryKey;
+  limit?: number;
+  wideShotOnly?: boolean;
+  aiVerifyWideShot?: boolean;
+}
+
+export interface PinterestSearchResultItem {
+  id: string;
+  imageUrl: string;
+  highResUrl: string;
+  pinUrl?: string;
+  title?: string;
+  width: number;
+  height: number;
+  isWideAspect: boolean;
+  sourceProvider: 'pinterest_web' | 'bing_pinterest';
+  wideShotReason?: string;
+  score?: number;
+}
+
+export interface PinterestSearchResponse {
+  query: string;
+  usedFallbackSearch: boolean;
+  results: PinterestSearchResultItem[];
+}
+
 // ==================== NANO BANANA 2K API STUDIO TYPES ====================
 
 export type BananaSlot = 'banana_pro' | 'banana_2_1';
@@ -852,6 +913,7 @@ export type StudioSaveMode = 'in_place_backup' | 'parallel_2k_flow';
 export interface StudioGenerationConfig {
   aspectRatio: StudioAspectRatio;
   syncAspectRatioToPrompt: boolean;
+  minimalistDeclutter: boolean;
   outputResolution: StudioOutputResolution;
   globalLightingPreset: StudioLightingPreset;
   keepBathroomWarm3200k: boolean;
@@ -981,6 +1043,7 @@ export type MultiStationRunMode = 'full_auto' | 'task1_only' | 'task2_only';
 export interface MultiStationConfig {
   aspectRatio: StudioAspectRatio;
   syncAspectRatioToPrompt: boolean;
+  minimalistDeclutter: boolean;
   outputResolution: StudioOutputResolution;
   globalLightingPreset: StudioLightingPreset;
   keepBathroomWarm3200k: boolean;
@@ -998,6 +1061,7 @@ export interface SavedFolderLinkEntry {
   aspectRatioOverride?: StudioAspectRatio | 'inherit';
   lightingPresetOverride?: StudioLightingPreset | 'inherit';
   customPrompt?: string;
+  promptVersion?: string;
 }
 
 export interface MultiStationScannedFolder {

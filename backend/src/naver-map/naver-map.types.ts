@@ -8,7 +8,8 @@ export type NaverMapPresetCategory =
 export type NaverMapCategoryKey =
   | NaverMapPresetCategory
   | 'custom'
-  | 'current_view';
+  | 'current_view'
+  | 'pinterest_custom';
 
 export type NaverMapScanMode = 'building_around' | 'current_view';
 
@@ -37,6 +38,8 @@ export interface StartNaverMapDto {
   maxPlacesPerCategory?: number;
   maxPhotosPerPlace?: number;
   preferOfficialPhotos?: boolean;
+  preferPinterestWidePhotos?: boolean;
+  wideShotOnly?: boolean;
   cdpUrl?: string;
 }
 
@@ -69,6 +72,9 @@ export interface NaverMapPhoto {
   sizeBytes: number;
   sizeKB: number;
   isOfficial: boolean;
+  source?: 'pinterest' | 'naver';
+  wideShotTag?: string;
+  sourcePinUrl?: string;
 }
 
 export interface NaverMapPlace {
@@ -129,6 +135,9 @@ export interface NaverMapJobState {
   currentPlaceTotal: number;
   totalPlacesFound: number;
   totalPhotosSaved: number;
+  pinterestPhotosCount?: number;
+  naverPhotosCount?: number;
+  filteredOutCloseupCount?: number;
   places: NaverMapPlace[];
   logs: NaverMapLogEntry[];
   startedAt: number;
@@ -177,4 +186,68 @@ export interface FinalizeNaverMapResult {
 export interface RestoreNaverMapSelectionDto {
   jobId?: string;
   selections: Record<string, boolean>;
+}
+
+export interface PinterestSearchRequest {
+  query?: string;
+  nameEn?: string;
+  nameKo?: string;
+  addressEn?: string;
+  addressKo?: string;
+  buildingQuery?: string;
+  categoryKey?: NaverMapCategoryKey;
+  limit?: number;
+  wideShotOnly?: boolean;
+  aiVerifyWideShot?: boolean;
+}
+
+export interface PinterestSearchResultItem {
+  id: string;
+  imageUrl: string;
+  highResUrl: string;
+  pinUrl?: string;
+  title?: string;
+  width: number;
+  height: number;
+  isWideAspect: boolean;
+  sourceProvider: 'pinterest_web' | 'bing_pinterest';
+  wideShotReason?: string;
+  score?: number;
+}
+
+export interface PinterestSearchResponse {
+  query: string;
+  usedFallbackSearch: boolean;
+  results: PinterestSearchResultItem[];
+}
+
+export interface AddPinterestPhotosToPlaceDto {
+  jobId?: string;
+  placeId: string;
+  mode: 'append' | 'replace';
+  items: Array<{
+    imageUrl: string;
+    highResUrl?: string;
+    pinUrl?: string;
+    wideShotReason?: string;
+  }>;
+}
+
+export interface RestorePlacePhotosDto {
+  jobId?: string;
+  placeId: string;
+  photos: NaverMapPhoto[];
+  removeAddedFilePaths?: string[];
+}
+
+export interface AddCustomPinterestPlaceDto {
+  jobId?: string;
+  placeNameEn: string;
+  searchQuery?: string;
+  items: Array<{
+    imageUrl: string;
+    highResUrl?: string;
+    pinUrl?: string;
+    wideShotReason?: string;
+  }>;
 }

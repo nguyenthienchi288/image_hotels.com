@@ -29,6 +29,7 @@ export type StudioSaveMode = 'in_place_backup' | 'parallel_2k_flow';
 export interface StudioGenerationConfig {
   aspectRatio: StudioAspectRatio;
   syncAspectRatioToPrompt: boolean;
+  minimalistDeclutter: boolean;
   outputResolution: StudioOutputResolution;
   globalLightingPreset: StudioLightingPreset;
   keepBathroomWarm3200k: boolean;
@@ -41,6 +42,7 @@ export interface StudioGenerationConfig {
 export const DEFAULT_STUDIO_GENERATION_CONFIG: StudioGenerationConfig = {
   aspectRatio: '16:9',
   syncAspectRatioToPrompt: true,
+  minimalistDeclutter: true,
   outputResolution: '2K',
   globalLightingPreset: 'default',
   keepBathroomWarm3200k: true,

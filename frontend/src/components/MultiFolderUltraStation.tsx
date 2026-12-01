@@ -44,6 +44,11 @@ import {
   StudioSaveMode,
   ToastMessage,
 } from '../types';
+import {
+  PROMPT_PRESET_VERSION,
+  applyMinimalistDeclutterToPrompt,
+  syncPromptAspectRatio,
+} from '../utils/minimalistPrompts';
 
 interface MultiFolderUltraStationProps {
   cdpUrl: string;
@@ -55,12 +60,14 @@ interface MultiFolderUltraStationProps {
   onDiskUpdated?: () => void;
 }
 
-const CONFIG_STORAGE_KEY = 'flow_ultra_multi_station_config_v1';
-const LINKS_STORAGE_PREFIX = 'flow_ultra_links_';
+const CONFIG_STORAGE_KEY = 'flow_ultra_multi_station_config_v3_minimalist';
+const LINKS_STORAGE_PREFIX = 'flow_ultra_links_v3_minimalist_';
+const LEGACY_LINKS_STORAGE_PREFIX = 'flow_ultra_links_';
 
 const DEFAULT_CONFIG: MultiStationConfig = {
   aspectRatio: '16:9',
   syncAspectRatioToPrompt: true,
+  minimalistDeclutter: true,
   outputResolution: '2K',
   globalLightingPreset: 'default',
   keepBathroomWarm3200k: true,
@@ -99,65 +106,6 @@ const LIGHTING_OPTIONS: Array<{ id: StudioLightingPreset; label: string }> = [
   { id: 'blue_hour', label: '🌆 Buổi tối Giờ xanh' },
   { id: 'spa_warm_3200k', label: '🛁 Đèn vàng nhẹ 3200K' },
 ];
-
-const ASPECT_PHRASES: Record<
-  StudioAspectRatio,
-  { photoDesc: string; frameDesc: string }
-> = {
-  '16:9': { photoDesc: 'horizontal 16:9 photograph', frameDesc: '16:9 widescreen shot' },
-  '4:3': { photoDesc: 'horizontal 4:3 photograph', frameDesc: 'balanced 4:3 horizontal shot' },
-  '3:2': { photoDesc: 'horizontal 3:2 photograph', frameDesc: 'classic 3:2 horizontal shot' },
-  '1:1': { photoDesc: 'square 1:1 photograph', frameDesc: 'balanced 1:1 square shot' },
-  '9:16': { photoDesc: 'vertical 9:16 portrait photograph', frameDesc: '9:16 vertical portrait shot' },
-  '3:4': { photoDesc: 'vertical 3:4 portrait photograph', frameDesc: 'balanced 3:4 vertical shot' },
-  original: {
-    photoDesc: 'authentic photograph preserving the exact original aspect ratio',
-    frameDesc: 'well-balanced shot faithful to the original frame proportions',
-  },
-};
-
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-const PHOTO_PHRASE_RE = new RegExp(
-  Object.values(ASPECT_PHRASES)
-    .map((p) => escapeRegExp(p.photoDesc))
-    .sort((a, b) => b.length - a.length)
-    .join('|'),
-  'gi',
-);
-
-const FRAME_PHRASE_RE = new RegExp(
-  Object.values(ASPECT_PHRASES)
-    .map((p) => escapeRegExp(p.frameDesc))
-    .sort((a, b) => b.length - a.length)
-    .join('|'),
-  'gi',
-);
-
-function syncPromptAspectRatio(prompt: string, ratio: StudioAspectRatio): string {
-  const target = ASPECT_PHRASES[ratio] ?? ASPECT_PHRASES['16:9'];
-  let updated = (prompt || '').trim();
-  let replaced = false;
-
-  if (PHOTO_PHRASE_RE.test(updated)) {
-    updated = updated.replace(PHOTO_PHRASE_RE, target.photoDesc);
-    replaced = true;
-  }
-  PHOTO_PHRASE_RE.lastIndex = 0;
-
-  if (FRAME_PHRASE_RE.test(updated)) {
-    updated = updated.replace(FRAME_PHRASE_RE, target.frameDesc);
-    replaced = true;
-  }
-  FRAME_PHRASE_RE.lastIndex = 0;
-
-  if (!replaced && updated) {
-    updated = `${updated} Frame the ${target.frameDesc} cleanly as an ${target.photoDesc}.`;
-  }
-  return updated;
-}
 
 interface FolderUiRow extends MultiStationScannedFolder {
   enabled: boolean;
@@ -263,6 +211,20 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
     );
   }, [config.aspectRatio, config.syncAspectRatioToPrompt]);
 
+  // Tự đồng bộ Chế độ Tối Giản vào Prompt các phòng trong nhà
+  useEffect(() => {
+    setFolderRows((prev) =>
+      prev.map((row) => ({
+        ...row,
+        promptText: applyMinimalistDeclutterToPrompt(
+          row.promptText,
+          row.category,
+          config.minimalistDeclutter,
+        ),
+      })),
+    );
+  }, [config.minimalistDeclutter]);
+
   const isRunning = stationState?.status === 'running';
 
   const persistLinks = async (dir: string, rows: FolderUiRow[]) => {
@@ -275,6 +237,7 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
         aspectRatioOverride: r.aspectRatioOverride,
         lightingPresetOverride: r.lightingPresetOverride,
         customPrompt: r.promptText,
+        promptVersion: PROMPT_PRESET_VERSION,
       };
     }
     try {
@@ -305,9 +268,14 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
       setRootDirPath(res.rootDirPath);
 
       let localSaved: Record<string, SavedFolderLinkEntry> = {};
+      let legacyLinks: Record<string, SavedFolderLinkEntry> = {};
       try {
         const raw = localStorage.getItem(LINKS_STORAGE_PREFIX + res.rootDirPath);
         if (raw) localSaved = JSON.parse(raw);
+        const legacyRaw = localStorage.getItem(
+          LEGACY_LINKS_STORAGE_PREFIX + res.rootDirPath,
+        );
+        if (legacyRaw) legacyLinks = JSON.parse(legacyRaw);
       } catch {
         // ignore
       }
@@ -315,27 +283,46 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
       setFolderRows(
         res.folders.map((f) => {
           const cached = localSaved[f.relativePath] || {};
-          const flowUrl = f.savedFlowUrl || cached.flowUrl || '';
+          const legacy = legacyLinks[f.relativePath] || {};
+          const flowUrl = f.savedFlowUrl || cached.flowUrl || legacy.flowUrl || '';
           const ratioOvr =
-            f.savedAspectRatioOverride || cached.aspectRatioOverride || 'inherit';
+            f.savedAspectRatioOverride ||
+            cached.aspectRatioOverride ||
+            legacy.aspectRatioOverride ||
+            'inherit';
           const resolvedRatio =
             ratioOvr === 'inherit' ? config.aspectRatio : ratioOvr;
+          // Chỉ dùng customPrompt nếu đúng phiên bản v3_minimalist; bản cũ sẽ nạp f.defaultPrompt Tối Giản mới
+          const cachedMinimalistPrompt =
+            cached.promptVersion === PROMPT_PRESET_VERSION
+              ? cached.customPrompt
+              : undefined;
           const basePrompt =
-            f.savedCustomPrompt || cached.customPrompt || f.defaultPrompt;
+            f.savedCustomPrompt || cachedMinimalistPrompt || f.defaultPrompt;
+          const withMinimalist = applyMinimalistDeclutterToPrompt(
+            basePrompt,
+            f.category,
+            config.minimalistDeclutter,
+          );
 
           return {
             ...f,
             enabled: true,
             flowUrl,
-            modelOverride: f.savedModelOverride || cached.modelOverride || 'auto',
+            modelOverride:
+              f.savedModelOverride ||
+              cached.modelOverride ||
+              legacy.modelOverride ||
+              'auto',
             aspectRatioOverride: ratioOvr,
             lightingPresetOverride:
               f.savedLightingOverride ||
               cached.lightingPresetOverride ||
+              legacy.lightingPresetOverride ||
               'inherit',
             promptText: config.syncAspectRatioToPrompt
-              ? syncPromptAspectRatio(basePrompt, resolvedRatio)
-              : basePrompt,
+              ? syncPromptAspectRatio(withMinimalist, resolvedRatio)
+              : withMinimalist,
             expanded: false,
           };
         }),
@@ -496,6 +483,17 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
             <span className="rounded-lg bg-indigo-100 px-2.5 py-1 font-bold text-indigo-900">
               📐 {activeRatioMeta.shortLabel} • Chất lượng {config.outputResolution}
             </span>
+            <span
+              className={`rounded-lg border px-2.5 py-1 font-semibold ${
+                config.minimalistDeclutter
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                  : 'border-slate-200 bg-slate-50 text-slate-600'
+              }`}
+            >
+              {config.minimalistDeclutter
+                ? '🧹 Tối Giản: Xóa hoa/tranh/decor'
+                : 'Giữ nguyên đồ vật gốc'}
+            </span>
             <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-800">
               {config.routingMode === 'smart_hybrid'
                 ? '⚖️ Smart Hybrid (Pro phòng chính + 2.1 phòng phụ)'
@@ -526,6 +524,36 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
 
         {configExpanded && (
           <div className="mt-4 space-y-4 border-t border-slate-100 pt-4 text-xs">
+            {/* Công tắc Chế độ Tối Giản */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/50 px-3.5 py-2.5">
+              <label className="inline-flex cursor-pointer items-center gap-2 font-semibold text-emerald-950 select-none">
+                <input
+                  type="checkbox"
+                  disabled={isRunning}
+                  checked={config.minimalistDeclutter}
+                  onChange={(e) =>
+                    setConfig((p) => ({
+                      ...p,
+                      minimalistDeclutter: e.target.checked,
+                    }))
+                  }
+                  className="h-4 w-4 rounded border-emerald-400 text-emerald-600"
+                />
+                <span>
+                  🧹 Chế độ Tối Giản: Tự động xóa hoa, tranh treo tường &amp; đồ trang trí thừa
+                </span>
+              </label>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                  config.minimalistDeclutter
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-slate-200 text-slate-700'
+                }`}
+              >
+                {config.minimalistDeclutter ? 'ĐANG BẬT' : 'ĐANG TẮT'}
+              </span>
+            </div>
+
             <div>
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <span className="font-bold text-slate-800">

@@ -19,7 +19,9 @@ import {
   Loader2,
   Play,
   PlugZap,
+  RotateCcw,
   Settings2,
+  ShieldCheck,
   Sparkles,
   Square,
   Trash2,
@@ -49,6 +51,8 @@ import {
   SceneClassifyProgressEvent,
   SceneClassifyScanResponse,
   SceneOperationMode,
+  SceneRejectCounts,
+  SceneRejectReason,
   SceneStructureMode,
   ToastMessage,
 } from '../types';
@@ -198,9 +202,48 @@ type ClassifierUndoEntry =
       type: 'remove_items';
       removedIds: string[];
       summary: string;
+    }
+  | {
+      type: 'toggle_exclude';
+      id: string;
+      prevOverride: 'keep' | 'exclude' | undefined;
+      summary: string;
     };
 
-type FilterTab = 'ALL' | 'NEEDS_REVIEW' | 'JUNK' | SceneCategoryKey;
+type FilterTab =
+  | 'ALL'
+  | 'NEEDS_REVIEW'
+  | 'REJECTED_ALL'
+  | 'REJECTED_DETAIL'
+  | 'REJECTED_DECOR'
+  | 'REJECTED_TEXT'
+  | SceneCategoryKey;
+
+const REJECT_REASON_LABELS: Record<
+  SceneRejectReason,
+  { badge: string; short: string; colorClass: string }
+> = {
+  detail_object: {
+    badge: '🔍 Đồ vật chi tiết',
+    short: 'Đồ vật chi tiết',
+    colorClass: 'bg-orange-600/95 text-white',
+  },
+  decoration: {
+    badge: '🌸 Đồ trang trí',
+    short: 'Đồ trang trí',
+    colorClass: 'bg-rose-600/95 text-white',
+  },
+  has_text: {
+    badge: '🔤 Có chữ trong hình',
+    short: 'Có chữ trong hình',
+    colorClass: 'bg-red-700/95 text-white',
+  },
+  junk_other: {
+    badge: '🚫 Rác/QC',
+    short: 'Rác/QC',
+    colorClass: 'bg-rose-700/95 text-white',
+  },
+};
 
 const GEMINI_TURBO_STORAGE_KEY = 'scene_classifier_gemini_turbo';
 
@@ -253,10 +296,18 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
     useState<SceneClassifyScanResponse | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
 
+  // Bộ lọc tự động loại bỏ ảnh rác (Đồ vật chi tiết • Đồ trang trí • Có chữ) — BẬT mặc định
+  const [autoFilterEnabled, setAutoFilterEnabled] = useState(true);
+  const [filterDetailObject, setFilterDetailObject] = useState(true);
+  const [filterDecoration, setFilterDecoration] = useState(true);
+  const [filterHasText, setFilterHasText] = useState(true);
+
   // Curating & Review State
   const [items, setItems] = useState<ClassifiedImageItem[]>([]);
   const [removedIds, setRemovedIds] = useState<string[]>([]);
-  const [junkExcludedIds, setJunkExcludedIds] = useState<string[]>([]);
+  const [manualExcludeOverrides, setManualExcludeOverrides] = useState<
+    Record<string, 'keep' | 'exclude'>
+  >({});
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [activeFilter, setActiveFilter] = useState<FilterTab>('ALL');
   const [bulkTargetCategory, setBulkTargetCategory] =
@@ -391,10 +442,31 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
   }, []);
 
   const removedIdSet = useMemo(() => new Set(removedIds), [removedIds]);
-  const junkExcludedIdSet = useMemo(
-    () => new Set(junkExcludedIds),
-    [junkExcludedIds],
+
+  const isAutoRejectedByRule = useCallback(
+    (item: ClassifiedImageItem): boolean => {
+      if (!autoFilterEnabled) return false;
+      const flagged = Boolean(item.isRejected || item.isJunk);
+      if (!flagged) return false;
+      const reason = item.rejectReason || 'junk_other';
+      if (reason === 'detail_object') return filterDetailObject;
+      if (reason === 'decoration') return filterDecoration;
+      if (reason === 'has_text') return filterHasText;
+      return true;
+    },
+    [autoFilterEnabled, filterDetailObject, filterDecoration, filterHasText],
   );
+
+  const isItemExcluded = useCallback(
+    (item: ClassifiedImageItem): boolean => {
+      const ovr = manualExcludeOverrides[item.id];
+      if (ovr === 'keep') return false;
+      if (ovr === 'exclude') return true;
+      return isAutoRejectedByRule(item);
+    },
+    [manualExcludeOverrides, isAutoRejectedByRule],
+  );
+
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
   const activeItems = useMemo(
@@ -403,9 +475,27 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
   );
 
   const exportableItems = useMemo(
-    () => activeItems.filter((it) => !junkExcludedIdSet.has(it.id)),
-    [activeItems, junkExcludedIdSet],
+    () => activeItems.filter((it) => !isItemExcluded(it)),
+    [activeItems, isItemExcluded],
   );
+
+  const rejectReasonStats = useMemo<SceneRejectCounts>(() => {
+    const stats: SceneRejectCounts = {
+      total: 0,
+      detail_object: 0,
+      decoration: 0,
+      has_text: 0,
+      junk_other: 0,
+    };
+    for (const it of activeItems) {
+      if (isItemExcluded(it)) {
+        stats.total += 1;
+        const r: SceneRejectReason = it.rejectReason || 'junk_other';
+        stats[r] = (stats[r] || 0) + 1;
+      }
+    }
+    return stats;
+  }, [activeItems, isItemExcluded]);
 
   const categoryCounts = useMemo(() => {
     const map: Record<SceneCategoryKey, number> = {} as Record<
@@ -415,32 +505,42 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
     for (const c of SCENE_CATEGORIES) {
       map[c.key] = 0;
     }
-    for (const it of activeItems) {
+    for (const it of exportableItems) {
       map[it.category] = (map[it.category] || 0) + 1;
     }
     return map;
-  }, [activeItems]);
+  }, [exportableItems]);
 
   const needsReviewCount = useMemo(
-    () => activeItems.filter((it) => it.needsReview).length,
-    [activeItems],
-  );
-
-  const junkCount = useMemo(
-    () => activeItems.filter((it) => it.isJunk || junkExcludedIdSet.has(it.id)).length,
-    [activeItems, junkExcludedIdSet],
+    () => activeItems.filter((it) => it.needsReview && !isItemExcluded(it)).length,
+    [activeItems, isItemExcluded],
   );
 
   const filteredItems = useMemo(() => {
     if (activeFilter === 'ALL') return activeItems;
     if (activeFilter === 'NEEDS_REVIEW') {
-      return activeItems.filter((it) => it.needsReview);
+      return activeItems.filter((it) => it.needsReview && !isItemExcluded(it));
     }
-    if (activeFilter === 'JUNK') {
-      return activeItems.filter((it) => it.isJunk || junkExcludedIdSet.has(it.id));
+    if (activeFilter === 'REJECTED_ALL') {
+      return activeItems.filter((it) => isItemExcluded(it));
     }
-    return activeItems.filter((it) => it.category === activeFilter);
-  }, [activeItems, activeFilter, junkExcludedIdSet]);
+    if (activeFilter === 'REJECTED_DETAIL') {
+      return activeItems.filter(
+        (it) => isItemExcluded(it) && it.rejectReason === 'detail_object',
+      );
+    }
+    if (activeFilter === 'REJECTED_DECOR') {
+      return activeItems.filter(
+        (it) => isItemExcluded(it) && it.rejectReason === 'decoration',
+      );
+    }
+    if (activeFilter === 'REJECTED_TEXT') {
+      return activeItems.filter(
+        (it) => isItemExcluded(it) && it.rejectReason === 'has_text',
+      );
+    }
+    return exportableItems.filter((it) => it.category === activeFilter);
+  }, [activeItems, exportableItems, activeFilter, isItemExcluded]);
 
   const handleStartScan = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -481,17 +581,18 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
       setScanResult(res);
       setItems(res.items);
       setRemovedIds([]);
-      setJunkExcludedIds(res.items.filter((i) => i.isJunk).map((i) => i.id));
+      setManualExcludeOverrides({});
       setSelectedIds([]);
       setUndoStack([]);
       setUndoToast(null);
       setActiveFilter('ALL');
       setLightboxIdx(null);
+      const totalRej = res.rejectedCount ?? res.junkCount ?? 0;
       onNotify(
         'success',
         res.usedGeminiTurbo
-          ? `⚡ Gemini Turbo hoàn tất ${res.totalScanned} ảnh trong ${(res.durationMs / 1000).toFixed(1)}s (${res.junkCount} ảnh rác/QC tự loại)!`
-          : `Đã phân loại ${res.totalScanned} ảnh (${res.needsReviewCount} ảnh cần kiểm tra) bằng ${res.modelUsed}!`,
+          ? `⚡ Gemini Turbo hoàn tất ${res.totalScanned} ảnh trong ${(res.durationMs / 1000).toFixed(1)}s (${totalRej} ảnh đồ vật/decor/có chữ tự lọc)!`
+          : `Đã phân loại ${res.totalScanned} ảnh (${totalRej} ảnh tự lọc bỏ) bằng ${res.modelUsed}!`,
       );
     } catch (err) {
       const msg =
@@ -574,6 +675,33 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
     );
   };
 
+  const handleToggleItemExclude = useCallback(
+    (item: ClassifiedImageItem) => {
+      const currentlyExcluded = isItemExcluded(item);
+      const nextMode: 'keep' | 'exclude' = currentlyExcluded ? 'keep' : 'exclude';
+      const prevOverride = manualExcludeOverrides[item.id];
+      setManualExcludeOverrides((prev) => ({
+        ...prev,
+        [item.id]: nextMode,
+      }));
+      pushUndo({
+        type: 'toggle_exclude',
+        id: item.id,
+        prevOverride,
+        summary:
+          nextMode === 'keep'
+            ? `Khôi phục "${item.fileName}"`
+            : `Loại bỏ "${item.fileName}"`,
+      });
+      showUndoToast(
+        nextMode === 'keep'
+          ? `Đã khôi phục "${item.fileName}" vào danh sách xuất`
+          : `Đã loại bỏ "${item.fileName}" khỏi danh sách xuất`,
+      );
+    },
+    [isItemExcluded, manualExcludeOverrides, pushUndo, showUndoToast],
+  );
+
   const handleSoftRemoveItems = useCallback(
     (idsToRemove: string[], label: string) => {
       if (idsToRemove.length === 0) return;
@@ -607,6 +735,20 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
     if (last.type === 'remove_items') {
       const restoreSet = new Set(last.removedIds);
       setRemovedIds((prev) => prev.filter((id) => !restoreSet.has(id)));
+      onNotify('info', `Đã hoàn tác: ${last.summary}`);
+      return;
+    }
+
+    if (last.type === 'toggle_exclude') {
+      setManualExcludeOverrides((prev) => {
+        const next = { ...prev };
+        if (last.prevOverride === undefined) {
+          delete next[last.id];
+        } else {
+          next[last.id] = last.prevOverride;
+        }
+        return next;
+      });
       onNotify('info', `Đã hoàn tác: ${last.summary}`);
       return;
     }
@@ -713,6 +855,7 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
         structureMode,
         operationMode,
         keepRoomFolderPrefix,
+        filteredOutStats: rejectReasonStats,
         items: exportableItems.map((it) => ({
           id: it.id,
           filePath: it.filePath,
@@ -967,6 +1110,86 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
             </div>
           )}
 
+          {/* Thanh công cụ Tự động Lọc bỏ ảnh rác (Đồ vật chi tiết • Đồ trang trí • Có chữ) */}
+          <div className="rounded-xl border border-rose-200/90 bg-gradient-to-r from-rose-50/70 via-white to-orange-50/60 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoFilterEnabled}
+                  disabled={scanning}
+                  onClick={() => setAutoFilterEnabled((p) => !p)}
+                  className={`relative mt-0.5 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none disabled:opacity-50 ${
+                    autoFilterEnabled ? 'bg-rose-600' : 'bg-slate-300'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                      autoFilterEnabled ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-900">
+                    <ShieldCheck
+                      className={`h-4 w-4 ${
+                        autoFilterEnabled ? 'text-rose-600' : 'text-slate-400'
+                      }`}
+                    />
+                    <span>
+                      🛡️ Tự động lọc bỏ ảnh rác (Đồ vật chi tiết • Đồ trang trí • Có chữ)
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        autoFilterEnabled
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {autoFilterEnabled ? 'ĐANG BẬT' : 'ĐANG TẮT'}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-slate-600">
+                    Chỉ giữ ảnh không gian phòng/ngoại cảnh tổng thể sạch — tự động loại bỏ khi xuất thư mục sang Bước 3.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {autoFilterEnabled && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-4 border-t border-rose-200/70 pt-2.5 text-xs text-slate-800">
+                <label className="inline-flex cursor-pointer items-center gap-2 select-none">
+                  <input
+                    type="checkbox"
+                    checked={filterDetailObject}
+                    onChange={(e) => setFilterDetailObject(e.target.checked)}
+                    className="h-4 w-4 rounded border-rose-300 text-rose-600"
+                  />
+                  <span>🔍 Bỏ ảnh cận cảnh đồ vật chi tiết</span>
+                </label>
+                <label className="inline-flex cursor-pointer items-center gap-2 select-none">
+                  <input
+                    type="checkbox"
+                    checked={filterDecoration}
+                    onChange={(e) => setFilterDecoration(e.target.checked)}
+                    className="h-4 w-4 rounded border-rose-300 text-rose-600"
+                  />
+                  <span>🌸 Bỏ ảnh đồ trang trí (hoa, tranh, decor)</span>
+                </label>
+                <label className="inline-flex cursor-pointer items-center gap-2 select-none">
+                  <input
+                    type="checkbox"
+                    checked={filterHasText}
+                    onChange={(e) => setFilterHasText(e.target.checked)}
+                    className="h-4 w-4 rounded border-rose-300 text-rose-600"
+                  />
+                  <span>🔤 Bỏ ảnh có chữ trong hình (banner, bảng hiệu, chữ chèn)</span>
+                </label>
+              </div>
+            )}
+          </div>
+
           {/* Tùy chọn nâng cao (Dual-Crop & Gemini Vision fallback) */}
           <div className="border-t border-slate-100 pt-3">
             <button
@@ -1096,11 +1319,21 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                 <span className="text-indigo-600">{scanResult.rootFolderName}</span>
               </h3>
               <p className="text-xs text-slate-500">
-                Tổng <strong>{activeItems.length}</strong> ảnh đang giữ
+                <strong>{exportableItems.length}</strong> ảnh sạch sẽ xuất /{' '}
+                {activeItems.length} ảnh
+                {rejectReasonStats.total > 0 && (
+                  <span className="text-rose-600">
+                    {' '}
+                    (đã tự lọc bỏ {rejectReasonStats.total}: đồ vật{' '}
+                    {rejectReasonStats.detail_object} • trang trí{' '}
+                    {rejectReasonStats.decoration} • có chữ{' '}
+                    {rejectReasonStats.has_text})
+                  </span>
+                )}
                 {removedIds.length > 0 && (
                   <span className="text-rose-600">
                     {' '}
-                    (đã bỏ {removedIds.length})
+                    • đã xóa tay {removedIds.length}
                   </span>
                 )}{' '}
                 • Model: <code>{scanResult.modelUsed}</code> •{' '}
@@ -1219,19 +1452,60 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
               Cần kiểm tra ({needsReviewCount})
             </button>
 
-            {junkCount > 0 && (
-              <button
-                type="button"
-                onClick={() => setActiveFilter('JUNK')}
-                className={`inline-flex items-center gap-1 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition ${
-                  activeFilter === 'JUNK'
-                    ? 'border-rose-600 bg-rose-600 text-white shadow-xs'
-                    : 'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
-                }`}
-              >
-                <Ban className="h-3.5 w-3.5" />
-                Ảnh rác / QC ({junkCount})
-              </button>
+            {rejectReasonStats.total > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setActiveFilter('REJECTED_ALL')}
+                  className={`inline-flex items-center gap-1 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition ${
+                    activeFilter === 'REJECTED_ALL'
+                      ? 'border-rose-600 bg-rose-600 text-white shadow-xs'
+                      : 'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                  }`}
+                >
+                  <Ban className="h-3.5 w-3.5" />
+                  🚫 Đã lọc bỏ ({rejectReasonStats.total})
+                </button>
+                {rejectReasonStats.detail_object > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveFilter('REJECTED_DETAIL')}
+                    className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+                      activeFilter === 'REJECTED_DETAIL'
+                        ? 'border-orange-600 bg-orange-600 text-white shadow-xs'
+                        : 'border-orange-300 bg-orange-50 text-orange-800 hover:bg-orange-100'
+                    }`}
+                  >
+                    🔍 Đồ vật chi tiết ({rejectReasonStats.detail_object})
+                  </button>
+                )}
+                {rejectReasonStats.decoration > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveFilter('REJECTED_DECOR')}
+                    className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+                      activeFilter === 'REJECTED_DECOR'
+                        ? 'border-rose-600 bg-rose-600 text-white shadow-xs'
+                        : 'border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100'
+                    }`}
+                  >
+                    🌸 Đồ trang trí ({rejectReasonStats.decoration})
+                  </button>
+                )}
+                {rejectReasonStats.has_text > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveFilter('REJECTED_TEXT')}
+                    className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+                      activeFilter === 'REJECTED_TEXT'
+                        ? 'border-red-700 bg-red-700 text-white shadow-xs'
+                        : 'border-red-300 bg-red-50 text-red-800 hover:bg-red-100'
+                    }`}
+                  >
+                    🔤 Có chữ trong hình ({rejectReasonStats.has_text})
+                  </button>
+                )}
+              </>
             )}
 
             {SCENE_CATEGORIES.map((cat) => {
@@ -1261,7 +1535,11 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
               {filteredItems.map((item, idx) => {
                 const isSelected = selectedIdSet.has(item.id);
-                const isExcludedJunk = junkExcludedIdSet.has(item.id);
+                const isExcluded = isItemExcluded(item);
+                const rejectMeta =
+                  item.rejectReason && REJECT_REASON_LABELS[item.rejectReason]
+                    ? REJECT_REASON_LABELS[item.rejectReason]
+                    : REJECT_REASON_LABELS.junk_other;
                 const confPct = Math.round(item.confidence * 100);
                 const runnerPct = Math.round(item.runnerUpConfidence * 100);
                 const runnerMeta = SCENE_CAT_MAP[item.runnerUpCategory];
@@ -1270,8 +1548,8 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                   <div
                     key={item.id}
                     className={`group flex flex-col overflow-hidden rounded-xl border bg-white transition ${
-                      isExcludedJunk
-                        ? 'border-rose-300 bg-rose-50/30 opacity-75'
+                      isExcluded
+                        ? 'border-rose-300 bg-rose-50/40 opacity-80'
                         : isSelected
                           ? 'border-indigo-500 ring-2 ring-indigo-500/20'
                           : item.needsReview
@@ -1332,9 +1610,11 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                             Gemini
                           </span>
                         )}
-                        {isExcludedJunk && (
-                          <span className="inline-flex items-center gap-0.5 rounded-md bg-rose-600/95 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                            Rác/QC
+                        {isExcluded && (
+                          <span
+                            className={`inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10px] font-bold shadow-xs ${rejectMeta.colorClass}`}
+                          >
+                            {rejectMeta.badge}
                           </span>
                         )}
                       </div>
@@ -1368,11 +1648,6 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                           onChange={(e) => {
                             const nextCat = e.target.value as SceneCategoryKey;
                             changeItemCategory(item.id, nextCat);
-                            if (nextCat !== 'other' && isExcludedJunk) {
-                              setJunkExcludedIds((prev) =>
-                                prev.filter((id) => id !== item.id),
-                              );
-                            }
                           }}
                           className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-[11px] font-semibold text-slate-800 focus:border-indigo-500 focus:bg-white focus:outline-none"
                         >
@@ -1383,27 +1658,27 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                           ))}
                         </select>
 
-                        {(item.isJunk || isExcludedJunk) && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setJunkExcludedIds((prev) =>
-                                prev.includes(item.id)
-                                  ? prev.filter((id) => id !== item.id)
-                                  : [...prev, item.id],
-                              )
-                            }
-                            className={`w-full rounded-lg border px-2 py-1 text-[10px] font-semibold transition ${
-                              isExcludedJunk
-                                ? 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                                : 'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
-                            }`}
-                          >
-                            {isExcludedJunk
-                              ? '↩️ Giữ lại ảnh này khi xuất'
-                              : '🚫 Loại ảnh rác khi xuất'}
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleToggleItemExclude(item)}
+                          className={`inline-flex w-full items-center justify-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold transition ${
+                            isExcluded
+                              ? 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                              : 'border-slate-200 bg-white text-slate-600 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700'
+                          }`}
+                        >
+                          {isExcluded ? (
+                            <>
+                              <RotateCcw className="h-3 w-3" />
+                              Khôi phục (Giữ lại khi xuất)
+                            </>
+                          ) : (
+                            <>
+                              <Ban className="h-3 w-3" />
+                              Loại bỏ khi xuất
+                            </>
+                          )}
+                        </button>
 
                         {item.runnerUpCategory !== item.category &&
                           runnerMeta && (
@@ -1539,9 +1814,9 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                 )}
                 {applying
                   ? 'Đang xuất thư mục...'
-                  : `✅ Áp dụng & Xuất thư mục đã phân loại (${exportableItems.length} ảnh${
-                      junkExcludedIds.length > 0
-                        ? `, bỏ ${junkExcludedIds.length} rác`
+                  : `✅ Áp dụng & Xuất thư mục đã phân loại (${exportableItems.length} ảnh sạch${
+                      rejectReasonStats.total > 0
+                        ? `, đã lọc bỏ ${rejectReasonStats.total} ảnh rác`
                         : ''
                     })`}
               </button>
@@ -1625,6 +1900,19 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
               </div>
 
               <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleToggleItemExclude(activeLightboxItem)}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                    isItemExcluded(activeLightboxItem)
+                      ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                      : 'bg-rose-600 text-white hover:bg-rose-700'
+                  }`}
+                >
+                  {isItemExcluded(activeLightboxItem)
+                    ? '↩️ Khôi phục ảnh'
+                    : '🚫 Loại bỏ ảnh'}
+                </button>
                 <select
                   value={activeLightboxItem.category}
                   onChange={(e) =>
