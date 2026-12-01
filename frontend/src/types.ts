@@ -344,6 +344,19 @@ export interface ApplyRenameDiskResult {
 
 export type DeduplicateScope = 'all' | 'per_folder';
 export type ClusterSortOrder = 'asc' | 'desc';
+export type KeeperPriorityMode =
+  | 'balanced_sharp_size'
+  | 'resolution_first'
+  | 'sharpness_first'
+  | 'filesize_first';
+
+export interface SimilarityEdge {
+  a: string;
+  b: string;
+  similarity: number;
+  pHashSim?: number;
+  znccSim?: number;
+}
 
 export interface ImageFingerprint {
   id: string;
@@ -358,8 +371,11 @@ export interface ImageFingerprint {
   pHashHex: string;
   zncc24B64: string;
   hsv60: number[];
+  hsvGrid?: number[];
   edge32: number[];
   sharpnessScore: number;
+  rawSharpness?: number;
+  bpp?: number;
   localUrl?: string;
 }
 
@@ -371,6 +387,9 @@ export interface DuplicateClusterItem {
   similarity: number;
   pHashSim?: number;
   znccSim?: number;
+  qualityScore?: number;
+  keeperBadge?: string;
+  diffTags?: string[];
 }
 
 export interface DuplicateCluster {
@@ -389,6 +408,7 @@ export interface ScanDuplicatesResponse {
   hotelFolder?: string;
   scope: DeduplicateScope;
   similarityThreshold: number;
+  keeperMode?: KeeperPriorityMode;
   totalScanned: number;
   uniqueCount: number;
   duplicateCount: number;
@@ -396,6 +416,7 @@ export interface ScanDuplicatesResponse {
   durationMs: number;
   fingerprints: ImageFingerprint[];
   clusters: DuplicateCluster[];
+  edges?: SimilarityEdge[];
 }
 
 export interface CleanDuplicatesDiskResponse {

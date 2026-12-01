@@ -19,6 +19,7 @@ import {
   GeminiConfigStatus,
   GeminiTestResult,
   JobState,
+  KeeperPriorityMode,
   MultiStationScanResponse,
   MultiStationState,
   NanoBananaJobState,
@@ -280,6 +281,7 @@ export async function scanDuplicatesOnDisk(params: {
   localFolderPath?: string;
   scope?: DeduplicateScope;
   similarityThreshold?: number;
+  keeperMode?: KeeperPriorityMode;
   forceRescan?: boolean;
 }): Promise<ScanDuplicatesResponse> {
   const res = await fetch('/api/image-tools/scan-duplicates', {
@@ -302,6 +304,9 @@ export async function cleanDuplicatesOnDisk(params: {
   action: 'backup' | 'delete';
   duplicateRelativePaths: string[];
   renumberAiFiles?: boolean;
+  similarityThreshold?: number;
+  totalScanned?: number;
+  keeperMode?: KeeperPriorityMode;
 }): Promise<CleanDuplicatesDiskResponse> {
   const res = await fetch('/api/image-tools/clean-duplicates-disk', {
     method: 'POST',

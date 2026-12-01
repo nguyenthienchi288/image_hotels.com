@@ -26,6 +26,7 @@ import {
 import {
   cleanDuplicatesOnDisk,
   listDownloadedHotels,
+  recordActivityLog,
   scanDuplicatesOnDisk,
 } from '../services/api';
 import {
@@ -34,7 +35,9 @@ import {
   DownloadedHotelSummary,
   DuplicateCluster,
   ImageFingerprint,
+  KeeperPriorityMode,
   RenamerHandoffBatch,
+  SimilarityEdge,
   ToastMessage,
   WorkspaceImageFile,
 } from '../types';
@@ -45,8 +48,10 @@ import {
   scanInputFileList,
 } from '../utils/folderScanner';
 import {
+  buildSparseSimilarityEdges,
   clusterDuplicateFingerprints,
   computeBrowserFingerprints,
+  computeDiffTagsAgainstKeeper,
 } from '../utils/imageHasher';
 
 interface DuplicateImageFinderProps {
@@ -137,6 +142,9 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
     Map<string, WorkspaceImageFile>
   >(new Map());
   const [fingerprints, setFingerprints] = useState<ImageFingerprint[]>([]);
+  const [sparseEdges, setSparseEdges] = useState<SimilarityEdge[] | undefined>(
+    undefined,
+  );
   const [scanDurationMs, setScanDurationMs] = useState<number>(0);
 
   const [downloadedFolders, setDownloadedFolders] = useState<
@@ -151,11 +159,16 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
 
   const [scope, setScope] = useState<DeduplicateScope>('all');
   const [similarityThreshold, setSimilarityThreshold] = useState<number>(82);
+  const [keeperMode, setKeeperMode] = useState<KeeperPriorityMode>(
+    'balanced_sharp_size',
+  );
   const [clusterSortOrder, setClusterSortOrder] =
     useState<ClusterSortOrder>('asc');
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   const [removedIds, setRemovedIds] = useState<Set<string>>(new Set());
+  const manualKeepIdsRef = useRef<Set<string>>(new Set());
+  const manualKeepAllIdsRef = useRef<Set<string>>(new Set());
 
   const [lightboxState, setLightboxState] = useState<{
     cluster: DuplicateCluster;
@@ -198,8 +211,10 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
     return clusterDuplicateFingerprints(fingerprints, {
       scope,
       similarityThreshold,
+      keeperMode,
+      edges: sparseEdges,
     });
-  }, [fingerprints, scope, similarityThreshold]);
+  }, [fingerprints, scope, similarityThreshold, keeperMode, sparseEdges]);
 
   const sortedClusters = useMemo(() => {
     const list = [...clustering.clusters];
@@ -219,7 +234,36 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
   }, [clustering.clusters, clusterSortOrder]);
 
   useEffect(() => {
-    setRemovedIds(new Set(clustering.recommendedRemoveIds));
+    const nextRemoved = new Set<string>();
+    const manualKeepIds = manualKeepIdsRef.current;
+    const manualKeepAllIds = manualKeepAllIdsRef.current;
+
+    for (const cluster of clustering.clusters) {
+      const hasManualKeepAll = cluster.items.some((it) =>
+        manualKeepAllIds.has(it.fingerprintId),
+      );
+      if (hasManualKeepAll) {
+        continue;
+      }
+      const manualKeepItem = cluster.items.find((it) =>
+        manualKeepIds.has(it.fingerprintId),
+      );
+      if (manualKeepItem) {
+        for (const it of cluster.items) {
+          if (it.fingerprintId !== manualKeepItem.fingerprintId) {
+            nextRemoved.add(it.fingerprintId);
+          }
+        }
+      } else {
+        for (const it of cluster.items) {
+          if (!it.isRecommendedKeep) {
+            nextRemoved.add(it.fingerprintId);
+          }
+        }
+      }
+    }
+
+    setRemovedIds(nextRemoved);
   }, [clustering]);
 
   const stats = useMemo(() => {
@@ -266,6 +310,9 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
     setSourceLocalPath(undefined);
     setBrowserFilesById(new Map(validImages.map((f) => [f.id, f])));
     setFingerprints([]);
+    setSparseEdges(undefined);
+    manualKeepIdsRef.current = new Set();
+    manualKeepAllIdsRef.current = new Set();
     setIsScanning(true);
     setScanProgress({ done: 0, total: validImages.length });
 
@@ -278,7 +325,9 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
         controller.signal,
       );
       if (controller.signal.aborted) return;
+      const precomputedEdges = buildSparseSimilarityEdges(fps);
       const elapsed = Math.round(performance.now() - t0);
+      setSparseEdges(precomputedEdges);
       setFingerprints(fps);
       setScanDurationMs(elapsed);
       onNotify(
@@ -312,6 +361,7 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
         localFolderPath: params.localFolderPath,
         scope,
         similarityThreshold,
+        keeperMode,
       });
       setMode('disk');
       setRootFolderName(res.rootFolderName);
@@ -320,6 +370,9 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
       setDiskPathInput(res.localFolderPath);
       setSourceLabel(`Từ ổ cứng: ${res.localFolderPath}`);
       setBrowserFilesById(new Map());
+      manualKeepIdsRef.current = new Set();
+      manualKeepAllIdsRef.current = new Set();
+      setSparseEdges(res.edges ?? []);
       setFingerprints(res.fingerprints);
       setScanDurationMs(res.durationMs);
       onNotify(
@@ -373,6 +426,16 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
   };
 
   const keepOnlyInCluster = (cluster: DuplicateCluster, keepId: string) => {
+    const nextManualKeep = new Set(manualKeepIdsRef.current);
+    const nextManualAll = new Set(manualKeepAllIdsRef.current);
+    for (const item of cluster.items) {
+      nextManualKeep.delete(item.fingerprintId);
+      nextManualAll.delete(item.fingerprintId);
+    }
+    nextManualKeep.add(keepId);
+    manualKeepIdsRef.current = nextManualKeep;
+    manualKeepAllIdsRef.current = nextManualAll;
+
     setRemovedIds((prev) => {
       const next = new Set(prev);
       for (const item of cluster.items) {
@@ -384,6 +447,15 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
   };
 
   const keepAllInCluster = (cluster: DuplicateCluster) => {
+    const nextManualKeep = new Set(manualKeepIdsRef.current);
+    const nextManualAll = new Set(manualKeepAllIdsRef.current);
+    for (const item of cluster.items) {
+      nextManualKeep.delete(item.fingerprintId);
+      nextManualAll.add(item.fingerprintId);
+    }
+    manualKeepIdsRef.current = nextManualKeep;
+    manualKeepAllIdsRef.current = nextManualAll;
+
     setRemovedIds((prev) => {
       const next = new Set(prev);
       for (const item of cluster.items) {
@@ -394,6 +466,15 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
   };
 
   const resetClusterToRecommended = (cluster: DuplicateCluster) => {
+    const nextManualKeep = new Set(manualKeepIdsRef.current);
+    const nextManualAll = new Set(manualKeepAllIdsRef.current);
+    for (const item of cluster.items) {
+      nextManualKeep.delete(item.fingerprintId);
+      nextManualAll.delete(item.fingerprintId);
+    }
+    manualKeepIdsRef.current = nextManualKeep;
+    manualKeepAllIdsRef.current = nextManualAll;
+
     setRemovedIds((prev) => {
       const next = new Set(prev);
       for (const item of cluster.items) {
@@ -449,6 +530,14 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
         'success',
         `Đã xuất ${rootFolderName}_deduped.zip (${kept.length} ảnh sạch, đã loại bỏ ${stats.duplicateCount} ảnh trùng).`,
       );
+      recordActivityLog({
+        step: 'step2',
+        toolName: 'Lọc Ảnh Trùng (Xuất ZIP)',
+        targetName: rootFolderName,
+        inputSummary: `Ngưỡng ${similarityThreshold}% (${scope === 'all' ? 'Toàn thư mục' : 'Theo thư mục'})`,
+        statsText: `Ngưỡng ${similarityThreshold}% • Giữ ${kept.length} ảnh • Loại ${stats.duplicateCount} ảnh trùng`,
+        status: 'success',
+      }).catch(() => {});
     } catch (err) {
       onNotify(
         'error',
@@ -514,6 +603,9 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
         action: diskCleanAction,
         duplicateRelativePaths: dupPaths,
         renumberAiFiles,
+        similarityThreshold,
+        totalScanned: fingerprints.length,
+        keeperMode,
       });
 
       const actionDesc =
@@ -581,8 +673,11 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
                 scanAbortRef.current?.abort();
                 setMode('none');
                 setFingerprints([]);
+                setSparseEdges(undefined);
                 setBrowserFilesById(new Map());
                 setRemovedIds(new Set());
+                manualKeepIdsRef.current = new Set();
+                manualKeepAllIdsRef.current = new Set();
                 setSourceLabel('');
                 setSourceHotelFolder(undefined);
                 setSourceLocalPath(undefined);
@@ -741,87 +836,118 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
         )}
       </section>
 
-      {/* Sensitivity Slider & Presets + Collapsible Scope */}
+      {/* Sensitivity Slider & Presets + Keeper Priority Mode + Collapsible Scope */}
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
-        <div>
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-semibold text-slate-800">
-              Ngưỡng tương đồng Thị Giác Lai (55% – 100%)
-            </span>
-            <div className="flex items-center gap-2">
-              {fingerprints.length > 0 && (
-                <span className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-600">
-                  Tái phân cụm: {clustering.durationMs}ms
-                </span>
-              )}
-              <span className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-0.5 font-bold text-blue-700">
-                {similarityThreshold}%
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-end">
+          <div className="lg:col-span-7">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-slate-800">
+                Ngưỡng tương đồng Thị Giác Lai (55% – 100%)
               </span>
+              <div className="flex items-center gap-2">
+                {fingerprints.length > 0 && (
+                  <span className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-600">
+                    Tái phân cụm: {clustering.durationMs}ms
+                  </span>
+                )}
+                <span className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-0.5 font-bold text-blue-700">
+                  {similarityThreshold}%
+                </span>
+              </div>
             </div>
+            <input
+              type="range"
+              min={55}
+              max={100}
+              step={1}
+              value={similarityThreshold}
+              onChange={(e) => setSimilarityThreshold(Number(e.target.value))}
+              className="w-full accent-blue-600"
+            />
           </div>
-          <input
-            type="range"
-            min={55}
-            max={100}
-            step={1}
-            value={similarityThreshold}
-            onChange={(e) => setSimilarityThreshold(Number(e.target.value))}
-            className="w-full accent-blue-600"
-          />
-          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setSimilarityThreshold(92)}
-                className={`rounded-lg border px-2.5 py-1 font-medium transition ${
-                  similarityThreshold === 92
-                    ? 'border-blue-600 bg-blue-50 text-blue-700'
-                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                }`}
-              >
-                🎯 Trùng khít (92%)
-              </button>
-              <button
-                type="button"
-                onClick={() => setSimilarityThreshold(82)}
-                className={`rounded-lg border px-2.5 py-1 font-medium transition ${
-                  similarityThreshold === 82
-                    ? 'border-blue-600 bg-blue-50 text-blue-700'
-                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                }`}
-              >
-                📐 Trùng góc &amp; Cắt cúp (82% - Mặc định)
-              </button>
-              <button
-                type="button"
-                onClick={() => setSimilarityThreshold(73)}
-                className={`rounded-lg border px-2.5 py-1 font-medium transition ${
-                  similarityThreshold === 73
-                    ? 'border-amber-500 bg-amber-50 text-amber-800'
-                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                }`}
-              >
-                🔥 Lọc mạnh ảnh &quot;Na ná&quot; (73%)
-              </button>
-            </div>
 
+          <div className="lg:col-span-5">
+            <label className="block text-xs">
+              <span className="mb-1.5 block font-semibold text-slate-800">
+                Chế độ ưu tiên bầu chọn ảnh giữ lại (Smart Keeper)
+              </span>
+              <select
+                value={keeperMode}
+                onChange={(e) =>
+                  setKeeperMode(e.target.value as KeeperPriorityMode)
+                }
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none"
+              >
+                <option value="balanced_sharp_size">
+                  🏆 Độ nét + Kích thước lớn nhất (Mặc định khuyên dùng)
+                </option>
+                <option value="resolution_first">
+                  📐 Ưu tiên Độ phân giải (W×H) lớn nhất → Độ nét
+                </option>
+                <option value="sharpness_first">
+                  🔍 Ưu tiên Độ nét thực cao nhất → Kích thước
+                </option>
+                <option value="filesize_first">
+                  💾 Ưu tiên Dung lượng gốc (KB) lớn nhất
+                </option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setShowAdvanced((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+              onClick={() => setSimilarityThreshold(92)}
+              className={`rounded-lg border px-2.5 py-1 font-medium transition ${
+                similarityThreshold === 92
+                  ? 'border-blue-600 bg-blue-50 text-blue-700'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              }`}
             >
-              <Settings2 className="h-3.5 w-3.5 text-slate-500" />
-              <span>⚙️ Tùy chọn nâng cao</span>
-              <span className="text-slate-400">
-                ({scope === 'all' ? 'Toàn bộ' : 'Theo thư mục'})
-              </span>
-              {showAdvanced ? (
-                <ChevronUp className="h-3.5 w-3.5 text-slate-400" />
-              ) : (
-                <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-              )}
+              🎯 Trùng khít (92%)
+            </button>
+            <button
+              type="button"
+              onClick={() => setSimilarityThreshold(82)}
+              className={`rounded-lg border px-2.5 py-1 font-medium transition ${
+                similarityThreshold === 82
+                  ? 'border-blue-600 bg-blue-50 text-blue-700'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              📐 Trùng góc &amp; Cắt cúp (82% - Mặc định)
+            </button>
+            <button
+              type="button"
+              onClick={() => setSimilarityThreshold(73)}
+              className={`rounded-lg border px-2.5 py-1 font-medium transition ${
+                similarityThreshold === 73
+                  ? 'border-amber-500 bg-amber-50 text-amber-800'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              🔥 Lọc mạnh ảnh &quot;Na ná&quot; (73%)
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setShowAdvanced((prev) => !prev)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+          >
+            <Settings2 className="h-3.5 w-3.5 text-slate-500" />
+            <span>⚙️ Tùy chọn nâng cao</span>
+            <span className="text-slate-400">
+              ({scope === 'all' ? 'Toàn bộ' : 'Theo thư mục'})
+            </span>
+            {showAdvanced ? (
+              <ChevronUp className="h-3.5 w-3.5 text-slate-400" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+            )}
+          </button>
         </div>
 
         {showAdvanced && (
@@ -843,7 +969,7 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
               <span>
                 <strong className="block">Toàn bộ thư mục (Mặc định)</strong>
                 <span className="text-[11px] text-slate-500">
-                  Ưu tiên ảnh nét/nặng nhất &amp; thư mục chung (Main Photos, Exterior...)
+                  Ưu tiên ảnh nét/kích thước lớn nhất &amp; thư mục phòng cụ thể (Bedroom, Suite...)
                 </span>
               </span>
             </label>
@@ -1113,7 +1239,7 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
               {/* Bộ lọc sắp xếp danh sách cụm */}
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
                 <div className="text-xs text-slate-600">
-                  Hiển thị <strong>{sortedClusters.length}</strong> cụm trùng / na ná (chống gom dây chuyền Anti-Chaining Medoid)
+                  Hiển thị <strong>{sortedClusters.length}</strong> cụm trùng / na ná (Complete-Linkage Anti-Chaining)
                 </div>
                 <label className="flex items-center gap-2 text-xs text-slate-700">
                   <span>Sắp xếp cụm:</span>
@@ -1134,7 +1260,31 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
                 </label>
               </div>
 
-              {sortedClusters.map((cluster, cIdx) => (
+              {sortedClusters.map((cluster, cIdx) => {
+                const displayItems = [...cluster.items].sort((a, b) => {
+                  const aKept = !removedIds.has(a.fingerprintId);
+                  const bKept = !removedIds.has(b.fingerprintId);
+                  if (aKept !== bKept) return aKept ? -1 : 1;
+                  if (b.similarity !== a.similarity) {
+                    return b.similarity - a.similarity;
+                  }
+                  return (b.qualityScore ?? 0) - (a.qualityScore ?? 0);
+                });
+
+                const activeKeepItem = displayItems.find(
+                  (it) => !removedIds.has(it.fingerprintId),
+                );
+                const activeKeeperFp = activeKeepItem
+                  ? fpById.get(activeKeepItem.fingerprintId)
+                  : undefined;
+                const isManualKeepOverride =
+                  activeKeepItem && !activeKeepItem.isRecommendedKeep;
+                const displayCluster: DuplicateCluster = {
+                  ...cluster,
+                  items: displayItems,
+                };
+
+                return (
                 <div
                   key={cluster.clusterId}
                   className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
@@ -1142,7 +1292,7 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
                     <div className="flex flex-wrap items-center gap-2 text-xs">
                       <span className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-bold text-slate-900">
-                        Cụm #{cIdx + 1} • {cluster.items.length} ảnh
+                        Cụm #{cIdx + 1} • {displayItems.length} ảnh
                       </span>
                       <span
                         className={`rounded-lg px-2.5 py-1 font-semibold border ${
@@ -1180,12 +1330,17 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
                   </div>
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                    {cluster.items.map((item, itemIdx) => {
+                    {displayItems.map((item, itemIdx) => {
                       const fp = fpById.get(item.fingerprintId);
                       if (!fp) return null;
                       const isRemoved = removedIds.has(item.fingerprintId);
                       const isHighDup = item.similarity >= 85;
                       const fileObj = browserFilesById.get(fp.id)?.file;
+                      const resolvedDiffTags = isRemoved
+                        ? isManualKeepOverride && activeKeeperFp
+                          ? computeDiffTagsAgainstKeeper(fp, activeKeeperFp)
+                          : item.diffTags || []
+                        : [];
 
                       return (
                         <div
@@ -1219,7 +1374,10 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
                               title="Phóng to kiểm tra chi tiết"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setLightboxState({ cluster, itemIdx });
+                                setLightboxState({
+                                  cluster: displayCluster,
+                                  itemIdx,
+                                });
                               }}
                               className="rounded-lg border border-slate-200 bg-white p-1 text-slate-600 shadow-sm hover:border-blue-400 hover:text-blue-600"
                             >
@@ -1253,6 +1411,32 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
                                 {formatBytes(fp.sizeBytes)}
                               </span>
                             </div>
+
+                            {!isRemoved && (
+                              <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                {typeof item.qualityScore === 'number' && (
+                                  <span className="inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 border border-amber-200">
+                                    ⭐ Điểm CL: {item.qualityScore}
+                                  </span>
+                                )}
+                                <span className="inline-flex items-center rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800 border border-emerald-200">
+                                  {item.keeperBadge || 'Nét & Khung lớn nhất'}
+                                </span>
+                              </div>
+                            )}
+
+                            {isRemoved && resolvedDiffTags.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                {resolvedDiffTags.map((tag) => (
+                                  <span
+                                    key={tag}
+                                    className="inline-flex items-center rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-700 border border-slate-200"
+                                  >
+                                    {tag}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                           </div>
 
                           {isRemoved && (
@@ -1272,7 +1456,8 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
                     })}
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </section>
           )}
         </>
