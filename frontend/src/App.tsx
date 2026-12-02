@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ArrowUpDown,
   Brain,
   Building2,
   CopyCheck,
@@ -15,6 +16,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { ActivityHistoryDrawer } from './components/ActivityHistoryDrawer';
+import { AgodaPhotoSorter } from './components/AgodaPhotoSorter';
 import { BatchImageRenamer } from './components/BatchImageRenamer';
 import { ControlPanel } from './components/ControlPanel';
 import { DuplicateImageFinder } from './components/DuplicateImageFinder';
@@ -406,6 +408,13 @@ export function App() {
       subtitle: 'Quét quán & ảnh quanh tòa nhà',
       icon: <MapPin className="h-4 w-4" />,
     },
+    {
+      id: 'agoda-sorter',
+      badge: 'Công cụ',
+      label: 'Sắp xếp ảnh Agoda',
+      subtitle: 'Xếp thứ tự 7 tầng Extranet',
+      icon: <ArrowUpDown className="h-4 w-4" />,
+    },
   ];
 
   return (
@@ -461,10 +470,10 @@ export function App() {
             </div>
           </div>
 
-          {/* 3 Main Workspaces */}
+          {/* 3 Main Workspaces + 2 Standalone Tools */}
           <nav
-            aria-label="Không gian làm việc 3 bước"
-            className="mt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4"
+            aria-label="Không gian làm việc chính"
+            className="mt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5"
           >
             {mainWorkspaces.map((step) => {
               const active = activeStep === step.id;
@@ -827,6 +836,11 @@ export function App() {
         {/* CÔNG CỤ: Naver Map Nearby Scraper */}
         <div className={activeStep === 'naver-map' ? 'block' : 'hidden'}>
           <NaverMapScraper onNotify={pushToast} />
+        </div>
+
+        {/* CÔNG CỤ: Sắp xếp ảnh Agoda Extranet */}
+        <div className={activeStep === 'agoda-sorter' ? 'block' : 'hidden'}>
+          <AgodaPhotoSorter onNotify={pushToast} />
         </div>
       </main>
 

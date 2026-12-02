@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ActivityLogModule } from './activity-log/activity-log.module';
+import { AgodaSorterModule } from './agoda-sorter/agoda-sorter.module';
 import { GoogleFlowModule } from './google-flow/google-flow.module';
 import { ImageToolsModule } from './image-tools/image-tools.module';
 import { NaverMapModule } from './naver-map/naver-map.module';
@@ -15,6 +16,7 @@ import { YanoljaModule } from './yanolja/yanolja.module';
     GoogleFlowModule,
     YanoljaModule,
     NaverMapModule,
+    AgodaSorterModule,
     StayBatchModule,
   ],
 })

@@ -1,4 +1,9 @@
-export type ActivityStepKey = 'step1' | 'step2' | 'step3' | 'naver-map';
+export type ActivityStepKey =
+  | 'step1'
+  | 'step2'
+  | 'step3'
+  | 'naver-map'
+  | 'agoda-sorter';
 export type ActivityStatus = 'success' | 'stopped' | 'error';
 
 export interface ActivityLogEntry {

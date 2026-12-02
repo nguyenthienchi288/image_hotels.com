@@ -2,6 +2,10 @@ import { io, Socket } from 'socket.io-client';
 import {
   ActiveFlowUrlResponse,
   ActivityLogEntry,
+  AgodaCdpStatus,
+  AgodaSorterState,
+  AgodaTabInfo,
+  ApplyAgodaOrderPayload,
   ApplyRenameDiskResult,
   AutoRenameConfig,
   CdpStatusResponse,
@@ -38,6 +42,7 @@ import {
   SavedFolderLinkEntry,
   ScanDuplicatesResponse,
   ScanStudioFoldersResponse,
+  ScanAndRankAgodaPayload,
   SceneCategoryKey,
   SceneClassifyApplyRequest,
   SceneClassifyApplyResponse,
@@ -1505,6 +1510,126 @@ export async function addCustomPinterestPlace(params: {
   if (!res.ok) {
     throw new Error(
       await parseHttpErrorDetail(res, 'Không thêm được địa điểm từ Pinterest.'),
+    );
+  }
+  return res.json();
+}
+
+// ==================== AGODA EXTRANET PHOTO SORTER API ====================
+
+export function createAgodaSorterSocket(): Socket {
+  return io('/agoda-sorter', {
+    path: '/socket.io',
+    transports: ['websocket', 'polling'],
+  });
+}
+
+export function getAgodaThumbProxyUrl(url: string): string {
+  return `/api/agoda-sorter/thumb-proxy?url=${encodeURIComponent(url)}`;
+}
+
+export async function getAgodaSorterStatus(): Promise<{
+  state: AgodaSorterState;
+  cdp: AgodaCdpStatus;
+}> {
+  const res = await fetch('/api/agoda-sorter/status');
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không lấy được trạng thái Agoda Sorter.'),
+    );
+  }
+  return res.json();
+}
+
+export async function checkAgodaSorterCdp(
+  cdpUrl?: string,
+  targetTabId?: string,
+): Promise<AgodaCdpStatus> {
+  const params = new URLSearchParams();
+  if (cdpUrl) params.set('cdpUrl', cdpUrl);
+  if (targetTabId) params.set('targetTabId', targetTabId);
+  const res = await fetch(`/api/agoda-sorter/cdp-status?${params.toString()}`);
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không kiểm tra được Chrome Port 9222.'),
+    );
+  }
+  return res.json();
+}
+
+export async function getActiveAgodaTab(cdpUrl?: string): Promise<{
+  found: boolean;
+  tab?: AgodaTabInfo;
+  message: string;
+}> {
+  const params = new URLSearchParams();
+  if (cdpUrl) params.set('cdpUrl', cdpUrl);
+  const res = await fetch(`/api/agoda-sorter/active-tab?${params.toString()}`);
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không đọc được tab Agoda đang mở.'),
+    );
+  }
+  return res.json();
+}
+
+export async function launchAgodaWorkingChrome(
+  cdpUrl?: string,
+  agodaUrl?: string,
+): Promise<AgodaCdpStatus> {
+  const res = await fetch('/api/agoda-sorter/launch-chrome', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cdpUrl, agodaUrl }),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không mở được Chrome Port 9222.'),
+    );
+  }
+  return res.json();
+}
+
+export async function startAgodaScanAndRank(
+  payload: ScanAndRankAgodaPayload,
+): Promise<AgodaSorterState> {
+  const res = await fetch('/api/agoda-sorter/scan-and-rank', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không bắt đầu được quét ảnh Agoda.'),
+    );
+  }
+  return res.json();
+}
+
+export async function startAgodaApplyOrder(
+  payload: ApplyAgodaOrderPayload,
+): Promise<AgodaSorterState> {
+  const res = await fetch('/api/agoda-sorter/apply-order', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(
+        res,
+        'Không bắt đầu được sắp xếp ảnh lên Agoda Extranet.',
+      ),
+    );
+  }
+  return res.json();
+}
+
+export async function stopAgodaSorterJob(): Promise<AgodaSorterState> {
+  const res = await fetch('/api/agoda-sorter/stop', { method: 'POST' });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không dừng được tiến trình Agoda Sorter.'),
     );
   }
   return res.json();

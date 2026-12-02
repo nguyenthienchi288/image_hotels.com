@@ -34,6 +34,7 @@ const STEP_FILTERS: Array<{ id: FilterStep; label: string }> = [
   { id: 'step2', label: 'Chuẩn hóa & Phân loại' },
   { id: 'step3', label: 'Google Flow' },
   { id: 'naver-map', label: 'Naver Map' },
+  { id: 'agoda-sorter', label: 'Agoda Sorter' },
 ];
 
 const STEP_BADGES: Record<
@@ -55,6 +56,10 @@ const STEP_BADGES: Record<
   'naver-map': {
     label: 'Naver Map',
     className: 'bg-amber-50 text-amber-700 border-amber-200',
+  },
+  'agoda-sorter': {
+    label: 'Agoda Sorter',
+    className: 'bg-rose-50 text-rose-700 border-rose-200',
   },
 };
 
@@ -123,6 +128,7 @@ export const ActivityHistoryDrawer: React.FC<ActivityHistoryDrawerProps> = ({
       step2: 0,
       step3: 0,
       'naver-map': 0,
+      'agoda-sorter': 0,
     };
     for (const item of entries) {
       if (map[item.step] !== undefined) {

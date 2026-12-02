@@ -10,7 +10,8 @@ export type WorkspaceStep =
   | 'step1-download'
   | 'step2-process'
   | 'step3-flow'
-  | 'naver-map';
+  | 'naver-map'
+  | 'agoda-sorter';
 export type DownloadSourceTab = 'batch' | 'hotels' | 'yanolja';
 export type ProcessSubTab =
   | 'converter'
@@ -137,7 +138,12 @@ export interface GeminiTestResult {
   poolSummary?: string;
 }
 
-export type ActivityStepKey = 'step1' | 'step2' | 'step3' | 'naver-map';
+export type ActivityStepKey =
+  | 'step1'
+  | 'step2'
+  | 'step3'
+  | 'naver-map'
+  | 'agoda-sorter';
 export type ActivityStatus = 'success' | 'stopped' | 'error';
 
 export interface ActivityLogEntry {
@@ -1243,4 +1249,110 @@ export interface ImportPromptLibraryPayload {
   }>;
   templates?: Array<Partial<PromptTemplateItem>>;
   replaceCustomTemplates?: boolean;
+}
+
+// ==================== AGODA EXTRANET PHOTO SORTER TYPES ====================
+
+export type AgodaPhotoTierKey =
+  | '1_building_full'
+  | '2_facade_entrance'
+  | '3_exterior_scenic'
+  | '4_lobby_public'
+  | '5_onsite_facilities'
+  | '6_dining_services'
+  | '7_rooms_other';
+
+export interface AgodaTierMeta {
+  key: AgodaPhotoTierKey;
+  orderNumber: number;
+  labelVi: string;
+  shortLabelVi: string;
+  descriptionVi: string;
+}
+
+export interface AgodaTabInfo {
+  id: string;
+  title: string;
+  url: string;
+  isPhotosPage: boolean;
+  propertyId?: string;
+}
+
+export interface AgodaCdpStatus {
+  connected: boolean;
+  cdpUrl: string;
+  allTabsCount: number;
+  agodaTabs: AgodaTabInfo[];
+  selectedTab?: AgodaTabInfo;
+  message: string;
+}
+
+export interface AgodaPhotoItem {
+  id: string;
+  photoId: string;
+  currentIndex: number;
+  targetIndex: number;
+  thumbUrl: string;
+  canonicalUrlKey: string;
+  isMainPhoto: boolean;
+  tier: AgodaPhotoTierKey;
+  subScore: number;
+  isNightShot: boolean;
+  aiReason: string;
+  manualPinnedMain?: boolean;
+}
+
+export interface AgodaSorterLogEntry {
+  timestamp: string;
+  level: 'info' | 'success' | 'warn' | 'error';
+  message: string;
+}
+
+export type AgodaSorterStatus =
+  | 'idle'
+  | 'scanning'
+  | 'ranking'
+  | 'ready'
+  | 'applying'
+  | 'completed'
+  | 'stopped'
+  | 'login_required'
+  | 'error';
+
+export type AgodaApplyMethod = 'none' | 'api_replay' | 'drag_drop';
+
+export interface AgodaSorterState {
+  jobId: string;
+  status: AgodaSorterStatus;
+  agodaUrl: string;
+  propertyId: string;
+  hotelTitle: string;
+  step: string;
+  totalPhotos: number;
+  rankedPhotos: number;
+  appliedCount: number;
+  totalApplySteps: number;
+  applyMethod: AgodaApplyMethod;
+  modelsUsed: string[];
+  tierOrder: AgodaPhotoTierKey[];
+  photos: AgodaPhotoItem[];
+  logs: AgodaSorterLogEntry[];
+  startedAt: number;
+  completedAt?: number;
+  error?: string;
+}
+
+export interface ScanAndRankAgodaPayload {
+  agodaUrl?: string;
+  cdpUrl?: string;
+  targetTabId?: string;
+  geminiApiKey?: string;
+  tierOrder?: AgodaPhotoTierKey[];
+}
+
+export interface ApplyAgodaOrderPayload {
+  agodaUrl?: string;
+  cdpUrl?: string;
+  targetTabId?: string;
+  orderedItems: AgodaPhotoItem[];
 }

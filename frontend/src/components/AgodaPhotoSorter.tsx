@@ -1,0 +1,1060 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUpDown,
+  CheckCircle2,
+  Chrome,
+  GripVertical,
+  KeyRound,
+  Loader2,
+  Pin,
+  RefreshCw,
+  Rocket,
+  RotateCcw,
+  Search,
+  Square,
+  Star,
+  Terminal,
+} from 'lucide-react';
+import {
+  checkAgodaSorterCdp,
+  createAgodaSorterSocket,
+  getActiveAgodaTab,
+  getAgodaSorterStatus,
+  getAgodaThumbProxyUrl,
+  launchAgodaWorkingChrome,
+  startAgodaApplyOrder,
+  startAgodaScanAndRank,
+  stopAgodaSorterJob,
+} from '../services/api';
+import {
+  AgodaCdpStatus,
+  AgodaPhotoItem,
+  AgodaPhotoTierKey,
+  AgodaSorterLogEntry,
+  AgodaSorterState,
+  AgodaTierMeta,
+  ToastMessage,
+} from '../types';
+
+interface AgodaPhotoSorterProps {
+  onNotify: (type: ToastMessage['type'], text: string) => void;
+}
+
+const AGODA_URL_STORAGE_KEY = 'agoda_sorter_last_url_v1';
+
+const DEFAULT_TIER_ORDER: AgodaPhotoTierKey[] = [
+  '1_building_full',
+  '2_facade_entrance',
+  '3_exterior_scenic',
+  '4_lobby_public',
+  '5_onsite_facilities',
+  '6_dining_services',
+  '7_rooms_other',
+];
+
+const TIER_META: Record<
+  AgodaPhotoTierKey,
+  AgodaTierMeta & { badgeClass: string; chipBg: string }
+> = {
+  '1_building_full': {
+    key: '1_building_full',
+    orderNumber: 1,
+    labelVi: 'Tầng 1 - Tổng thể tòa nhà',
+    shortLabelVi: '1. Tổng thể tòa nhà',
+    descriptionVi: 'Toàn cảnh tòa nhà từ ngoài (ban ngày sáng đẹp ưu tiên #1)',
+    badgeClass: 'border-amber-300 bg-amber-100 text-amber-900',
+    chipBg: 'border-amber-200 bg-amber-50/80',
+  },
+  '2_facade_entrance': {
+    key: '2_facade_entrance',
+    orderNumber: 2,
+    labelVi: 'Tầng 2 - Mặt tiền & Lối vào',
+    shortLabelVi: '2. Mặt tiền & Lối vào',
+    descriptionVi: 'Cổng vào chính, bảng hiệu tên tòa nhà, tầng trệt',
+    badgeClass: 'border-orange-300 bg-orange-100 text-orange-900',
+    chipBg: 'border-orange-200 bg-orange-50/70',
+  },
+  '3_exterior_scenic': {
+    key: '3_exterior_scenic',
+    orderNumber: 3,
+    labelVi: 'Tầng 3 - Ngoại cảnh & View',
+    shortLabelVi: '3. Ngoại cảnh & View',
+    descriptionVi: 'View thành phố, biển, cầu cảng, đường phố quanh tòa nhà',
+    badgeClass: 'border-sky-300 bg-sky-100 text-sky-900',
+    chipBg: 'border-sky-200 bg-sky-50/70',
+  },
+  '4_lobby_public': {
+    key: '4_lobby_public',
+    orderNumber: 4,
+    labelVi: 'Tầng 4 - Sảnh & Khu chung',
+    shortLabelVi: '4. Sảnh & Khu chung',
+    descriptionVi: 'Quầy lễ tân, sảnh chờ, sảnh thang máy, hành lang',
+    badgeClass: 'border-indigo-300 bg-indigo-100 text-indigo-900',
+    chipBg: 'border-indigo-200 bg-indigo-50/70',
+  },
+  '5_onsite_facilities': {
+    key: '5_onsite_facilities',
+    orderNumber: 5,
+    labelVi: 'Tầng 5 - Tiện ích nội khu',
+    shortLabelVi: '5. Tiện ích nội khu',
+    descriptionVi: 'Gym, hồ bơi, giặt sấy, phòng họp, khu sinh hoạt chung',
+    badgeClass: 'border-emerald-300 bg-emerald-100 text-emerald-900',
+    chipBg: 'border-emerald-200 bg-emerald-50/70',
+  },
+  '6_dining_services': {
+    key: '6_dining_services',
+    orderNumber: 6,
+    labelVi: 'Tầng 6 - Ăn uống / Cafe / Dịch vụ',
+    shortLabelVi: '6. Cafe / Ăn uống / Dịch vụ',
+    descriptionVi: 'Quán cafe, lounge ăn sáng, nhà hàng, cửa hàng tiện lợi',
+    badgeClass: 'border-purple-300 bg-purple-100 text-purple-900',
+    chipBg: 'border-purple-200 bg-purple-50/70',
+  },
+  '7_rooms_other': {
+    key: '7_rooms_other',
+    orderNumber: 7,
+    labelVi: 'Tầng 7 - Phòng & Chi tiết khác',
+    shortLabelVi: '7. Phòng & Khác',
+    descriptionVi: 'Phòng ngủ, phòng khách, bếp, phòng tắm hoặc ảnh chi tiết',
+    badgeClass: 'border-slate-300 bg-slate-100 text-slate-700',
+    chipBg: 'border-slate-200 bg-slate-50',
+  },
+};
+
+function computeClientRankedOrder(
+  photos: AgodaPhotoItem[],
+  tierOrder: AgodaPhotoTierKey[],
+): AgodaPhotoItem[] {
+  const rankMap = new Map<AgodaPhotoTierKey, number>(
+    tierOrder.map((k, idx) => [k, idx]),
+  );
+  const sorted = [...photos].sort((a, b) => {
+    const pinA = a.manualPinnedMain ? 0 : 1;
+    const pinB = b.manualPinnedMain ? 0 : 1;
+    if (pinA !== pinB) return pinA - pinB;
+
+    const rA = rankMap.get(a.tier) ?? 99;
+    const rB = rankMap.get(b.tier) ?? 99;
+    if (rA !== rB) return rA - rB;
+
+    if (a.tier === '1_building_full' && b.tier === '1_building_full') {
+      const nightA = a.isNightShot ? 1 : 0;
+      const nightB = b.isNightShot ? 1 : 0;
+      if (nightA !== nightB) return nightA - nightB;
+    }
+
+    if (a.subScore !== b.subScore) return a.subScore - b.subScore;
+    return a.currentIndex - b.currentIndex;
+  });
+  return sorted.map((p, idx) => ({ ...p, targetIndex: idx }));
+}
+
+const DEFAULT_CDP: AgodaCdpStatus = {
+  connected: false,
+  cdpUrl: 'http://127.0.0.1:9222',
+  allTabsCount: 0,
+  agodaTabs: [],
+  message: 'Chưa kiểm tra cổng kết nối Chrome (9222)',
+};
+
+const DEFAULT_STATE: AgodaSorterState = {
+  jobId: '',
+  status: 'idle',
+  agodaUrl: '',
+  propertyId: '',
+  hotelTitle: '',
+  step: 'Sẵn sàng kết nối Chrome Port 9222 để quét ảnh Agoda Extranet.',
+  totalPhotos: 0,
+  rankedPhotos: 0,
+  appliedCount: 0,
+  totalApplySteps: 0,
+  applyMethod: 'none',
+  modelsUsed: [],
+  tierOrder: DEFAULT_TIER_ORDER,
+  photos: [],
+  logs: [],
+  startedAt: 0,
+};
+
+export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
+  onNotify,
+}) => {
+  const [cdpUrl] = useState('http://127.0.0.1:9222');
+  const [cdp, setCdp] = useState<AgodaCdpStatus>(DEFAULT_CDP);
+  const [selectedTabId, setSelectedTabId] = useState('');
+  const [checkingCdp, setCheckingCdp] = useState(false);
+  const [launchingChrome, setLaunchingChrome] = useState(false);
+
+  const [agodaUrl, setAgodaUrl] = useState(() => {
+    try {
+      return localStorage.getItem(AGODA_URL_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [geminiApiKey, setGeminiApiKey] = useState('');
+  const [showKeyInput, setShowKeyInput] = useState(false);
+
+  const [sorterState, setSorterState] = useState<AgodaSorterState>(DEFAULT_STATE);
+  const [tierOrder, setTierOrder] =
+    useState<AgodaPhotoTierKey[]>(DEFAULT_TIER_ORDER);
+  const [previewPhotos, setPreviewPhotos] = useState<AgodaPhotoItem[]>([]);
+  const [filterTier, setFilterTier] = useState<'all' | AgodaPhotoTierKey>('all');
+
+  const [fallbackThumbIds, setFallbackThumbIds] = useState<Record<string, boolean>>(
+    {},
+  );
+  const [draggedTierIdx, setDraggedTierIdx] = useState<number | null>(null);
+  const [draggedPhotoId, setDraggedPhotoId] = useState<string | null>(null);
+  const [dragOverPhotoId, setDragOverPhotoId] = useState<string | null>(null);
+
+  const hasSyncedInitialRef = useRef(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(AGODA_URL_STORAGE_KEY, agodaUrl);
+    } catch {
+      // ignore
+    }
+  }, [agodaUrl]);
+
+  useEffect(() => {
+    getAgodaSorterStatus()
+      .then((res) => {
+        if (res.cdp) setCdp(res.cdp);
+        if (res.state) {
+          setSorterState(res.state);
+          if (res.state.tierOrder?.length) {
+            setTierOrder(res.state.tierOrder);
+          }
+          if (res.state.photos?.length > 0 && !hasSyncedInitialRef.current) {
+            setPreviewPhotos(res.state.photos);
+            hasSyncedInitialRef.current = true;
+          }
+          if (res.state.agodaUrl && !agodaUrl) {
+            setAgodaUrl(res.state.agodaUrl);
+          }
+        }
+      })
+      .catch(() => undefined);
+
+    checkAgodaSorterCdp(cdpUrl)
+      .then((nextCdp) => {
+        setCdp(nextCdp);
+        if (nextCdp.selectedTab) {
+          setSelectedTabId(nextCdp.selectedTab.id);
+        }
+      })
+      .catch(() => undefined);
+
+    const socket = createAgodaSorterSocket();
+
+    socket.on(
+      'agoda-sorter:sync',
+      (payload: { state: AgodaSorterState; cdp: AgodaCdpStatus }) => {
+        if (payload?.cdp) setCdp(payload.cdp);
+        if (payload?.state) {
+          setSorterState(payload.state);
+          if (payload.state.photos?.length > 0) {
+            setPreviewPhotos(payload.state.photos);
+          }
+        }
+      },
+    );
+
+    socket.on('agoda-sorter:cdp', (nextCdp: AgodaCdpStatus) => {
+      if (nextCdp) setCdp(nextCdp);
+    });
+
+    socket.on('agoda-sorter:state', (nextState: AgodaSorterState) => {
+      if (!nextState) return;
+      setSorterState(nextState);
+      if (nextState.status === 'ready' && nextState.photos.length > 0) {
+        setPreviewPhotos(nextState.photos);
+        setFallbackThumbIds({});
+      } else if (nextState.status === 'completed') {
+        onNotify(
+          'success',
+          `Đã sắp xếp xong ${nextState.photos.length} ảnh lên Agoda Extranet!`,
+        );
+      } else if (nextState.status === 'login_required') {
+        onNotify('warning', nextState.step);
+      } else if (nextState.status === 'error' && nextState.error) {
+        onNotify('error', nextState.error);
+      }
+    });
+
+    socket.on('agoda-sorter:log', (entry: AgodaSorterLogEntry) => {
+      if (!entry) return;
+      setSorterState((prev) => ({
+        ...prev,
+        logs: [entry, ...prev.logs].slice(0, 220),
+      }));
+    });
+
+    return () => {
+      socket.disconnect();
+    };
+  }, []);
+
+  const isBusy =
+    sorterState.status === 'scanning' ||
+    sorterState.status === 'ranking' ||
+    sorterState.status === 'applying';
+
+  const handleCheckCdp = async () => {
+    setCheckingCdp(true);
+    try {
+      const next = await checkAgodaSorterCdp(cdpUrl, selectedTabId);
+      setCdp(next);
+      if (next.selectedTab) setSelectedTabId(next.selectedTab.id);
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error ? err.message : 'Lỗi kiểm tra Chrome Port 9222.',
+      );
+    } finally {
+      setCheckingCdp(false);
+    }
+  };
+
+  const handleLaunchChrome = async () => {
+    setLaunchingChrome(true);
+    try {
+      const next = await launchAgodaWorkingChrome(
+        cdpUrl,
+        agodaUrl.trim() || undefined,
+      );
+      setCdp(next);
+      if (next.selectedTab) setSelectedTabId(next.selectedTab.id);
+      onNotify(
+        next.connected ? 'success' : 'warning',
+        next.connected
+          ? 'Chrome Port 9222 đã sẵn sàng! Đăng nhập Agoda Extranet 1 lần nếu cần.'
+          : 'Đang mở Chrome, vui lòng bấm Kiểm tra lại sau vài giây.',
+      );
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error ? err.message : 'Không mở được Chrome làm việc.',
+      );
+    } finally {
+      setLaunchingChrome(false);
+    }
+  };
+
+  const handleCaptureActiveAgodaTab = async () => {
+    try {
+      const res = await getActiveAgodaTab(cdpUrl);
+      if (res.found && res.tab) {
+        setAgodaUrl(res.tab.url);
+        setSelectedTabId(res.tab.id);
+        onNotify('success', `Đã lấy link tab Agoda: ${res.tab.url}`);
+      } else {
+        onNotify('warning', res.message);
+      }
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error ? err.message : 'Không đọc được tab Agoda đang mở.',
+      );
+    }
+  };
+
+  const handleScanAndRank = async () => {
+    try {
+      const next = await startAgodaScanAndRank({
+        agodaUrl: agodaUrl.trim() || undefined,
+        cdpUrl,
+        targetTabId: selectedTabId || undefined,
+        geminiApiKey: geminiApiKey.trim() || undefined,
+        tierOrder,
+      });
+      setSorterState(next);
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error ? err.message : 'Không bắt đầu được quét Agoda.',
+      );
+    }
+  };
+
+  const handleApplyToAgoda = async () => {
+    if (previewPhotos.length === 0) return;
+    try {
+      const next = await startAgodaApplyOrder({
+        agodaUrl: agodaUrl.trim() || sorterState.agodaUrl || undefined,
+        cdpUrl,
+        targetTabId: selectedTabId || undefined,
+        orderedItems: previewPhotos,
+      });
+      setSorterState(next);
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error ? err.message : 'Không áp dụng được thứ tự lên Agoda.',
+      );
+    }
+  };
+
+  const handleStop = async () => {
+    try {
+      const st = await stopAgodaSorterJob();
+      setSorterState(st);
+      onNotify('info', 'Đã gửi lệnh dừng an toàn.');
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error ? err.message : 'Không dừng được tiến trình.',
+      );
+    }
+  };
+
+  const applyTierOrderUpdate = (nextOrder: AgodaPhotoTierKey[]) => {
+    setTierOrder(nextOrder);
+    if (previewPhotos.length > 0) {
+      setPreviewPhotos((prev) => computeClientRankedOrder(prev, nextOrder));
+    }
+  };
+
+  const moveTier = (idx: number, dir: -1 | 1) => {
+    const targetIdx = idx + dir;
+    if (targetIdx < 0 || targetIdx >= tierOrder.length) return;
+    const copy = [...tierOrder];
+    const [moved] = copy.splice(idx, 1);
+    copy.splice(targetIdx, 0, moved);
+    applyTierOrderUpdate(copy);
+  };
+
+  const handleChangePhotoTier = (
+    photoId: string,
+    nextTier: AgodaPhotoTierKey,
+  ) => {
+    setPreviewPhotos((prev) => {
+      const updated = prev.map((p) =>
+        p.id === photoId
+          ? {
+              ...p,
+              tier: nextTier,
+              manualPinnedMain:
+                nextTier === '1_building_full' ? p.manualPinnedMain : false,
+              aiReason: 'Chỉnh tay trên xem trước',
+            }
+          : p,
+      );
+      return computeClientRankedOrder(updated, tierOrder);
+    });
+  };
+
+  const handlePinAsMainPhoto = (photoId: string) => {
+    setPreviewPhotos((prev) => {
+      const updated = prev.map((p) => ({
+        ...p,
+        manualPinnedMain: p.id === photoId,
+      }));
+      return computeClientRankedOrder(updated, tierOrder);
+    });
+    onNotify('success', 'Đã ghim ảnh làm ⭐ Ảnh chính (#1)!');
+  };
+
+  const handleDropPhotoOnTarget = (targetId: string) => {
+    if (!draggedPhotoId || draggedPhotoId === targetId) {
+      setDraggedPhotoId(null);
+      setDragOverPhotoId(null);
+      return;
+    }
+    setPreviewPhotos((prev) => {
+      const srcIdx = prev.findIndex((p) => p.id === draggedPhotoId);
+      const dstIdx = prev.findIndex((p) => p.id === targetId);
+      if (srcIdx < 0 || dstIdx < 0) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(srcIdx, 1);
+      const nextMoved: AgodaPhotoItem = {
+        ...moved,
+        manualPinnedMain: dstIdx === 0 ? true : false,
+      };
+      copy.splice(dstIdx, 0, nextMoved);
+      return copy.map((item, idx) => ({
+        ...item,
+        manualPinnedMain: idx === 0 ? item.manualPinnedMain : false,
+        targetIndex: idx,
+      }));
+    });
+    setDraggedPhotoId(null);
+    setDragOverPhotoId(null);
+  };
+
+  const tierCounts = useMemo(() => {
+    const map: Record<AgodaPhotoTierKey, number> = {
+      '1_building_full': 0,
+      '2_facade_entrance': 0,
+      '3_exterior_scenic': 0,
+      '4_lobby_public': 0,
+      '5_onsite_facilities': 0,
+      '6_dining_services': 0,
+      '7_rooms_other': 0,
+    };
+    for (const p of previewPhotos) {
+      map[p.tier] = (map[p.tier] || 0) + 1;
+    }
+    return map;
+  }, [previewPhotos]);
+
+  const visiblePhotos = useMemo(
+    () =>
+      filterTier === 'all'
+        ? previewPhotos
+        : previewPhotos.filter((p) => p.tier === filterTier),
+    [previewPhotos, filterTier],
+  );
+
+  const movedCount = useMemo(
+    () => previewPhotos.filter((p) => p.currentIndex !== p.targetIndex).length,
+    [previewPhotos],
+  );
+
+  const progressPct = useMemo(() => {
+    if (sorterState.status === 'applying' && sorterState.totalApplySteps > 0) {
+      return Math.min(
+        100,
+        Math.round(
+          (sorterState.appliedCount / sorterState.totalApplySteps) * 100,
+        ),
+      );
+    }
+    if (sorterState.status === 'ranking' && sorterState.totalPhotos > 0) {
+      return Math.min(
+        100,
+        Math.round((sorterState.rankedPhotos / sorterState.totalPhotos) * 100),
+      );
+    }
+    if (
+      sorterState.status === 'ready' ||
+      sorterState.status === 'completed'
+    ) {
+      return 100;
+    }
+    return 0;
+  }, [sorterState]);
+
+  return (
+    <div className="space-y-5">
+      {/* 1. KẾT NỐI CHROME PORT 9222 & QUÉT TRANG AGODA EXTRANET */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
+              <ArrowUpDown className="h-5 w-5 text-rose-600" />
+              <span>🏨 Sắp xếp ảnh Agoda Extranet tự động (7 Tầng Từ Ngoài Vào Trong)</span>
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Dùng chung Chrome Port 9222 (không đóng tab Google Flow). Tuyệt đối không bấm xóa ảnh để giữ nguyên 100% liên kết thẻ phòng.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${
+                cdp.connected
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                  : 'border-amber-200 bg-amber-50 text-amber-800'
+              }`}
+            >
+              <Chrome className="h-3.5 w-3.5" />
+              {cdp.connected
+                ? `CDP 9222 OK (${cdp.agodaTabs.length} tab Agoda)`
+                : 'Chưa nối Chrome 9222'}
+            </span>
+
+            <button
+              type="button"
+              disabled={launchingChrome || isBusy}
+              onClick={handleLaunchChrome}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+            >
+              {launchingChrome ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Chrome className="h-3.5 w-3.5" />
+              )}
+              Mở Chrome làm việc
+            </button>
+
+            <button
+              type="button"
+              disabled={checkingCdp || isBusy}
+              onClick={handleCheckCdp}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${checkingCdp ? 'animate-spin' : ''}`}
+              />
+              Kiểm tra lại
+            </button>
+          </div>
+        </div>
+
+        {/* Ô nhập Link trang ảnh Agoda + Nút lấy link tab đang mở + Nút Quét AI */}
+        <div className="flex flex-col gap-2.5 lg:flex-row">
+          <div className="flex flex-1 gap-2">
+            <input
+              type="url"
+              value={agodaUrl}
+              disabled={isBusy}
+              onChange={(e) => setAgodaUrl(e.target.value)}
+              placeholder="Dán link trang ảnh Agoda Extranet (VD: https://portal.agoda.com/vi-vn/app/setting/photos/99795917)"
+              className="flex-1 rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 font-mono text-xs text-slate-900 focus:border-rose-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-rose-500/20"
+            />
+            <button
+              type="button"
+              disabled={!cdp.connected || isBusy}
+              onClick={handleCaptureActiveAgodaTab}
+              title="Lấy URL từ tab portal.agoda.com đang mở trên Chrome Port 9222"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100 cursor-pointer disabled:opacity-50"
+            >
+              <Pin className="h-3.5 w-3.5" />
+              📌 Lấy link tab Agoda đang mở
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowKeyInput((p) => !p)}
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              title="Nhập Gemini Key riêng (tùy chọn)"
+            >
+              <KeyRound className="h-3.5 w-3.5 text-slate-500" />
+              API Key
+            </button>
+
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={handleScanAndRank}
+              className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-rose-700 cursor-pointer disabled:opacity-50"
+            >
+              {sorterState.status === 'scanning' ||
+              sorterState.status === 'ranking' ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Search className="h-4 w-4" />
+              )}
+              🔍 1. Quét &amp; Phân tích thứ tự bằng AI
+            </button>
+          </div>
+        </div>
+
+        {showKeyInput && (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+            <span className="font-semibold text-slate-700">
+              Gemini API Key tùy chỉnh:
+            </span>
+            <input
+              type="password"
+              value={geminiApiKey}
+              onChange={(e) => setGeminiApiKey(e.target.value)}
+              placeholder="Để trống nếu dùng GEMINI_API_KEY mặc định trong backend/.env"
+              className="min-w-[260px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+            />
+          </div>
+        )}
+
+        {cdp.agodaTabs.length > 1 && (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-semibold text-slate-600">
+              Tab Agoda đang mở:
+            </span>
+            <select
+              value={selectedTabId}
+              disabled={isBusy}
+              onChange={(e) => setSelectedTabId(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs"
+            >
+              {cdp.agodaTabs.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.title} ({t.propertyId || 'Extranet'})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {sorterState.status === 'login_required' && (
+          <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <div>
+              <p className="font-bold">Cần đăng nhập Agoda Extranet trên Chrome Port 9222</p>
+              <p className="mt-0.5 text-amber-900">
+                Vui lòng đăng nhập tài khoản Agoda 1 lần ngay trong cửa sổ Chrome làm việc, mở trang <b>Quản lý Ảnh → Mọi ảnh</b> rồi bấm lại nút <b>🔍 1. Quét &amp; Phân tích thứ tự bằng AI</b>.
+              </p>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* 2. THANH TÙY CHỈNH THỨ TỰ ƯU TIÊN 7 TẦNG (KÉO THẢ HOẶC MŨI TÊN) */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-xs font-bold text-slate-900">
+              🎯 Thứ tự ưu tiên 7 Tầng (kéo thả hoặc bấm mũi tên để đảo vị trí — cập nhật xem trước tức thì)
+            </h3>
+          </div>
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => applyTierOrderUpdate([...DEFAULT_TIER_ORDER])}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+          >
+            <RotateCcw className="h-3 w-3" />
+            ↺ Mặc định 7 tầng
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-7">
+          {tierOrder.map((tKey, idx) => {
+            const meta = TIER_META[tKey];
+            const count = tierCounts[tKey] || 0;
+            return (
+              <div
+                key={tKey}
+                draggable={!isBusy}
+                onDragStart={() => setDraggedTierIdx(idx)}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={() => {
+                  if (draggedTierIdx === null || draggedTierIdx === idx) {
+                    setDraggedTierIdx(null);
+                    return;
+                  }
+                  const copy = [...tierOrder];
+                  const [moved] = copy.splice(draggedTierIdx, 1);
+                  copy.splice(idx, 0, moved);
+                  setDraggedTierIdx(null);
+                  applyTierOrderUpdate(copy);
+                }}
+                className={`flex flex-col justify-between rounded-xl border p-2.5 text-xs transition select-none ${meta.chipBg} ${
+                  draggedTierIdx === idx ? 'opacity-50 ring-2 ring-rose-400' : ''
+                }`}
+              >
+                <div className="flex items-start justify-between gap-1">
+                  <span className="inline-flex items-center gap-1 font-bold text-slate-900">
+                    <GripVertical className="h-3.5 w-3.5 shrink-0 text-slate-400 cursor-grab" />
+                    <span>Ưu tiên #{idx + 1}</span>
+                  </span>
+                  <span className="rounded-full bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-700 border border-slate-200">
+                    {count}
+                  </span>
+                </div>
+                <div className="mt-1 font-semibold text-slate-800 leading-snug">
+                  {meta.shortLabelVi}
+                </div>
+                <div className="mt-2 flex items-center justify-between gap-1 border-t border-black/5 pt-1.5">
+                  <button
+                    type="button"
+                    disabled={isBusy || idx === 0}
+                    onClick={() => moveTier(idx, -1)}
+                    className="rounded border border-slate-300 bg-white p-1 text-slate-600 hover:bg-slate-100 cursor-pointer disabled:opacity-30"
+                    title="Ưu tiên sớm hơn"
+                  >
+                    <ArrowLeft className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy || idx === tierOrder.length - 1}
+                    onClick={() => moveTier(idx, 1)}
+                    className="rounded border border-slate-300 bg-white p-1 text-slate-600 hover:bg-slate-100 cursor-pointer disabled:opacity-30"
+                    title="Ưu tiên muộn hơn"
+                  >
+                    <ArrowRight className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 3. THANH THỰC THI & TIẾN ĐỘ REAL-TIME */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {!isBusy ? (
+              <button
+                type="button"
+                disabled={previewPhotos.length === 0}
+                onClick={handleApplyToAgoda}
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-emerald-700 cursor-pointer disabled:opacity-50"
+              >
+                <Rocket className="h-4 w-4" />
+                🚀 2. Tự động Sắp xếp lên Agoda Extranet ({previewPhotos.length} ảnh)
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleStop}
+                className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-rose-700 cursor-pointer"
+              >
+                <Square className="h-4 w-4 fill-current" />
+                ⏹ Dừng an toàn
+              </button>
+            )}
+
+            {previewPhotos.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-semibold text-slate-700">
+                  Tổng: {previewPhotos.length} ảnh • Đổi vị trí: {movedCount} ảnh
+                </span>
+                {sorterState.modelsUsed.length > 0 && (
+                  <span className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 font-semibold text-indigo-800">
+                    AI: {sorterState.modelsUsed.join(', ')}
+                  </span>
+                )}
+                {sorterState.applyMethod !== 'none' && (
+                  <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-bold text-emerald-800">
+                    {sorterState.applyMethod === 'api_replay'
+                      ? '⚡ Tầng A: API Replay'
+                      : '🖱️ Tầng B: Kéo thả cảm biến'}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Status + Progress */}
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-slate-800">
+              {sorterState.status === 'completed' && (
+                <CheckCircle2 className="mr-1 inline h-4 w-4 text-emerald-600" />
+              )}
+              {sorterState.step}
+            </span>
+            <span className="font-mono font-bold text-slate-600">
+              {progressPct}%
+            </span>
+          </div>
+          <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+            <div
+              className={`h-full transition-all duration-300 ${
+                sorterState.status === 'completed'
+                  ? 'bg-emerald-500'
+                  : sorterState.status === 'error'
+                    ? 'bg-rose-500'
+                    : 'bg-rose-600'
+              }`}
+              style={{ width: `${progressPct}%` }}
+            />
+          </div>
+        </div>
+
+        {/* Log console */}
+        {sorterState.logs.length > 0 && (
+          <div className="rounded-xl border border-slate-200 bg-slate-900 p-3 text-slate-200">
+            <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-bold text-slate-400">
+              <Terminal className="h-3.5 w-3.5" />
+              Nhật ký thực thi thời gian thực
+            </div>
+            <div className="max-h-36 space-y-0.5 overflow-y-auto font-mono text-[11px]">
+              {sorterState.logs.slice(0, 40).map((log, i) => (
+                <div
+                  key={`${log.timestamp}_${i}`}
+                  className={
+                    log.level === 'error'
+                      ? 'text-rose-400'
+                      : log.level === 'warn'
+                        ? 'text-amber-300'
+                        : log.level === 'success'
+                          ? 'text-emerald-300'
+                          : 'text-slate-300'
+                  }
+                >
+                  [{log.timestamp}] {log.message}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* 4. LƯỚI XEM TRƯỚC & TINH CHỈNH THỦ CÔNG TRƯỚC KHI ÁP DỤNG */}
+      {previewPhotos.length > 0 && (
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                🖼️ Xem trước Thứ tự Mới ({previewPhotos.length} ảnh — kéo thả thẻ để tinh chỉnh vị trí)
+              </h3>
+              <p className="text-xs text-slate-500">
+                Thẻ đầu tiên (#1) sẽ tự động là <b>⭐ Ảnh chính</b> trên Agoda Extranet.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setFilterTier('all')}
+                className={`rounded-full border px-2.5 py-1 font-semibold cursor-pointer ${
+                  filterTier === 'all'
+                    ? 'border-slate-900 bg-slate-900 text-white'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                Tất cả ({previewPhotos.length})
+              </button>
+              {tierOrder.map((tKey) => (
+                <button
+                  key={tKey}
+                  type="button"
+                  onClick={() => setFilterTier(tKey)}
+                  className={`rounded-full border px-2.5 py-1 font-semibold cursor-pointer ${
+                    filterTier === tKey
+                      ? 'border-rose-600 bg-rose-600 text-white'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {TIER_META[tKey].shortLabelVi} ({tierCounts[tKey] || 0})
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+            {visiblePhotos.map((photo) => {
+              const meta = TIER_META[photo.tier];
+              const isNewMain = photo.targetIndex === 0;
+              const movedDiff = photo.currentIndex - photo.targetIndex;
+              const imgSrc = fallbackThumbIds[photo.id]
+                ? getAgodaThumbProxyUrl(photo.thumbUrl)
+                : photo.thumbUrl;
+
+              return (
+                <div
+                  key={photo.id}
+                  draggable={!isBusy}
+                  onDragStart={() => setDraggedPhotoId(photo.id)}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragOverPhotoId(photo.id);
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverPhotoId === photo.id) setDragOverPhotoId(null);
+                  }}
+                  onDrop={() => handleDropPhotoOnTarget(photo.id)}
+                  onDragEnd={() => {
+                    setDraggedPhotoId(null);
+                    setDragOverPhotoId(null);
+                  }}
+                  className={`flex flex-col overflow-hidden rounded-xl border transition ${
+                    isNewMain
+                      ? 'border-amber-400 bg-amber-50/40 ring-2 ring-amber-300/70 shadow-sm'
+                      : dragOverPhotoId === photo.id
+                        ? 'border-rose-500 ring-2 ring-rose-300 bg-rose-50/30'
+                        : 'border-slate-200 bg-white hover:border-slate-300'
+                  }`}
+                >
+                  <div className="relative aspect-[16/10] bg-slate-100">
+                    <img
+                      src={imgSrc}
+                      alt={`Agoda #${photo.targetIndex + 1}`}
+                      referrerPolicy="no-referrer"
+                      loading="lazy"
+                      onError={() => {
+                        if (!fallbackThumbIds[photo.id]) {
+                          setFallbackThumbIds((prev) => ({
+                            ...prev,
+                            [photo.id]: true,
+                          }));
+                        }
+                      }}
+                      className="h-full w-full object-cover select-none"
+                    />
+
+                    {/* Góc trái trên: So sánh thứ tự cũ -> mới */}
+                    <div className="absolute top-1.5 left-1.5 flex items-center gap-1 rounded-md bg-slate-900/85 px-2 py-0.5 font-mono text-[10px] font-bold text-white shadow-xs">
+                      <span>Cũ #{photo.currentIndex + 1}</span>
+                      <span>→</span>
+                      <span className={movedDiff !== 0 ? 'text-emerald-300' : ''}>
+                        Mới #{photo.targetIndex + 1}
+                      </span>
+                    </div>
+
+                    {isNewMain && (
+                      <div className="absolute top-1.5 right-1.5 inline-flex items-center gap-1 rounded-md bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold text-amber-950 shadow-xs">
+                        <Star className="h-3 w-3 fill-current" />
+                        Ảnh chính (#1)
+                      </div>
+                    )}
+
+                    {photo.isNightShot && (
+                      <div className="absolute right-1.5 bottom-1.5 rounded bg-indigo-900/85 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-100">
+                        🌙 Ban đêm
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-1 flex-col justify-between space-y-2 p-2.5 text-[11px]">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-1">
+                        <span
+                          className={`inline-block truncate rounded border px-1.5 py-0.5 text-[10px] font-bold ${meta.badgeClass}`}
+                        >
+                          {meta.shortLabelVi}
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-400">
+                          s={photo.subScore}
+                        </span>
+                      </div>
+
+                      {photo.aiReason && (
+                        <p className="line-clamp-1 text-[10px] text-slate-500">
+                          {photo.aiReason}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5 border-t border-slate-100 pt-1.5">
+                      <select
+                        disabled={isBusy}
+                        value={photo.tier}
+                        onChange={(e) =>
+                          handleChangePhotoTier(
+                            photo.id,
+                            e.target.value as AgodaPhotoTierKey,
+                          )
+                        }
+                        className="w-full rounded-lg border border-slate-300 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-800"
+                      >
+                        {DEFAULT_TIER_ORDER.map((tKey) => (
+                          <option key={tKey} value={tKey}>
+                            {TIER_META[tKey].shortLabelVi}
+                          </option>
+                        ))}
+                      </select>
+
+                      {!isNewMain && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handlePinAsMainPhoto(photo.id)}
+                          className="flex w-full items-center justify-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[10px] font-bold text-amber-900 hover:bg-amber-100 cursor-pointer disabled:opacity-50"
+                        >
+                          <Star className="h-3 w-3" />
+                          ⭐ Đặt làm Ảnh chính (#1)
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+};

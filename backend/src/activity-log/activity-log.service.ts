@@ -48,7 +48,8 @@ export class ActivityLogService {
       raw === 'step1' ||
       raw === 'step2' ||
       raw === 'step3' ||
-      raw === 'naver-map'
+      raw === 'naver-map' ||
+      raw === 'agoda-sorter'
     ) {
       return raw;
     }

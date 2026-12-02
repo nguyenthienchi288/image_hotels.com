@@ -1,0 +1,61 @@
+import { Body, Controller, Get, Post, Query, Res } from '@nestjs/common';
+import { Response } from 'express';
+import { AgodaSorterService } from './agoda-sorter.service';
+import { ApplyAgodaOrderDto, ScanAndRankAgodaDto } from './agoda-sorter.types';
+
+@Controller('api/agoda-sorter')
+export class AgodaSorterController {
+  constructor(private readonly agodaSorterService: AgodaSorterService) {}
+
+  @Get('status')
+  getStatus() {
+    return this.agodaSorterService.getSyncPayload();
+  }
+
+  @Get('cdp-status')
+  async getCdpStatus(
+    @Query('cdpUrl') cdpUrl?: string,
+    @Query('targetTabId') targetTabId?: string,
+  ) {
+    return this.agodaSorterService.checkCdpStatus(cdpUrl, targetTabId);
+  }
+
+  @Get('active-tab')
+  async getActiveTab(@Query('cdpUrl') cdpUrl?: string) {
+    return this.agodaSorterService.getActiveAgodaTab(cdpUrl);
+  }
+
+  @Get('thumb-proxy')
+  async proxyThumbnail(@Query('url') url: string, @Res() res: Response) {
+    const { buffer, contentType } =
+      await this.agodaSorterService.proxyThumbnail(url);
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'public, max-age=600');
+    res.send(buffer);
+  }
+
+  @Post('launch-chrome')
+  async launchChrome(
+    @Body() body?: { cdpUrl?: string; agodaUrl?: string },
+  ) {
+    return this.agodaSorterService.launchWorkingChrome(
+      body?.cdpUrl,
+      body?.agodaUrl,
+    );
+  }
+
+  @Post('scan-and-rank')
+  async startScanAndRank(@Body() body: ScanAndRankAgodaDto) {
+    return this.agodaSorterService.startScanAndRank(body || {});
+  }
+
+  @Post('apply-order')
+  async startApplyOrder(@Body() body: ApplyAgodaOrderDto) {
+    return this.agodaSorterService.startApplyOrder(body);
+  }
+
+  @Post('stop')
+  stop() {
+    return this.agodaSorterService.stopCurrentJob();
+  }
+}

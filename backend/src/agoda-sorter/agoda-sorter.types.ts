@@ -1,0 +1,177 @@
+export type AgodaPhotoTierKey =
+  | '1_building_full'
+  | '2_facade_entrance'
+  | '3_exterior_scenic'
+  | '4_lobby_public'
+  | '5_onsite_facilities'
+  | '6_dining_services'
+  | '7_rooms_other';
+
+export interface AgodaTierMeta {
+  key: AgodaPhotoTierKey;
+  orderNumber: number;
+  labelVi: string;
+  shortLabelVi: string;
+  descriptionVi: string;
+}
+
+export const DEFAULT_AGODA_TIER_ORDER: AgodaPhotoTierKey[] = [
+  '1_building_full',
+  '2_facade_entrance',
+  '3_exterior_scenic',
+  '4_lobby_public',
+  '5_onsite_facilities',
+  '6_dining_services',
+  '7_rooms_other',
+];
+
+export const AGODA_TIER_META: Record<AgodaPhotoTierKey, AgodaTierMeta> = {
+  '1_building_full': {
+    key: '1_building_full',
+    orderNumber: 1,
+    labelVi: 'Tầng 1 - Tổng thể tòa nhà',
+    shortLabelVi: '1. Tổng thể tòa nhà',
+    descriptionVi:
+      'Toàn cảnh khối kiến trúc tòa nhà nhìn từ ngoài (ban ngày sáng đẹp đứng đầu #1, ban đêm kế tiếp).',
+  },
+  '2_facade_entrance': {
+    key: '2_facade_entrance',
+    orderNumber: 2,
+    labelVi: 'Tầng 2 - Mặt tiền gần & Cổng vào',
+    shortLabelVi: '2. Mặt tiền & Lối vào',
+    descriptionVi:
+      'Cổng vào chính, bảng hiệu tên tòa nhà/khách sạn, sảnh mặt tiền nhìn từ đường.',
+  },
+  '3_exterior_scenic': {
+    key: '3_exterior_scenic',
+    orderNumber: 3,
+    labelVi: 'Tầng 3 - Ngoại cảnh & View xung quanh',
+    shortLabelVi: '3. Ngoại cảnh & View',
+    descriptionVi:
+      'View thành phố, biển, cầu cảng từ trên cao, đường phố hoặc cảnh đẹp quanh tòa nhà.',
+  },
+  '4_lobby_public': {
+    key: '4_lobby_public',
+    orderNumber: 4,
+    labelVi: 'Tầng 4 - Sảnh & Khu vực chung',
+    shortLabelVi: '4. Sảnh & Khu chung',
+    descriptionVi:
+      'Quầy lễ tân, sảnh chờ chính, sảnh thang máy, hành lang tòa nhà.',
+  },
+  '5_onsite_facilities': {
+    key: '5_onsite_facilities',
+    orderNumber: 5,
+    labelVi: 'Tầng 5 - Tiện ích nội khu',
+    shortLabelVi: '5. Tiện ích nội khu',
+    descriptionVi:
+      'Phòng tập Gym, hồ bơi, khu giặt sấy, khu sinh hoạt chung, phòng họp/làm việc.',
+  },
+  '6_dining_services': {
+    key: '6_dining_services',
+    orderNumber: 6,
+    labelVi: 'Tầng 6 - Ăn uống, Cafe & Dịch vụ',
+    shortLabelVi: '6. Cafe / Ăn uống / Dịch vụ',
+    descriptionVi:
+      'Quán cafe, lounge ăn sáng, nhà hàng, cửa hàng tiện lợi/dịch vụ thương mại trong hoặc sát tòa nhà.',
+  },
+  '7_rooms_other': {
+    key: '7_rooms_other',
+    orderNumber: 7,
+    labelVi: 'Tầng 7 - Phòng lưu trú & Chi tiết khác',
+    shortLabelVi: '7. Phòng & Khác',
+    descriptionVi:
+      'Phòng ngủ, phòng khách, bếp, phòng tắm hoặc ảnh góc hẹp chi tiết (xếp cuối cùng).',
+  },
+};
+
+export interface AgodaTabInfo {
+  id: string;
+  title: string;
+  url: string;
+  isPhotosPage: boolean;
+  propertyId?: string;
+}
+
+export interface AgodaCdpStatus {
+  connected: boolean;
+  cdpUrl: string;
+  allTabsCount: number;
+  agodaTabs: AgodaTabInfo[];
+  selectedTab?: AgodaTabInfo;
+  message: string;
+}
+
+export interface AgodaPhotoItem {
+  id: string;
+  photoId: string;
+  currentIndex: number;
+  targetIndex: number;
+  thumbUrl: string;
+  canonicalUrlKey: string;
+  isMainPhoto: boolean;
+  tier: AgodaPhotoTierKey;
+  subScore: number;
+  isNightShot: boolean;
+  aiReason: string;
+  manualPinnedMain?: boolean;
+}
+
+export interface AgodaSorterLogEntry {
+  timestamp: string;
+  level: 'info' | 'success' | 'warn' | 'error';
+  message: string;
+}
+
+export type AgodaSorterStatus =
+  | 'idle'
+  | 'scanning'
+  | 'ranking'
+  | 'ready'
+  | 'applying'
+  | 'completed'
+  | 'stopped'
+  | 'login_required'
+  | 'error';
+
+export type AgodaApplyMethod = 'none' | 'api_replay' | 'drag_drop';
+
+export interface AgodaSorterState {
+  jobId: string;
+  status: AgodaSorterStatus;
+  agodaUrl: string;
+  propertyId: string;
+  hotelTitle: string;
+  step: string;
+  totalPhotos: number;
+  rankedPhotos: number;
+  appliedCount: number;
+  totalApplySteps: number;
+  applyMethod: AgodaApplyMethod;
+  modelsUsed: string[];
+  tierOrder: AgodaPhotoTierKey[];
+  photos: AgodaPhotoItem[];
+  logs: AgodaSorterLogEntry[];
+  startedAt: number;
+  completedAt?: number;
+  error?: string;
+}
+
+export interface ScanAndRankAgodaDto {
+  agodaUrl?: string;
+  cdpUrl?: string;
+  targetTabId?: string;
+  geminiApiKey?: string;
+  tierOrder?: AgodaPhotoTierKey[];
+}
+
+export interface ApplyAgodaOrderDto {
+  agodaUrl?: string;
+  cdpUrl?: string;
+  targetTabId?: string;
+  orderedItems: AgodaPhotoItem[];
+}
+
+export interface AgodaSorterSyncPayload {
+  state: AgodaSorterState;
+  cdp: AgodaCdpStatus;
+}
