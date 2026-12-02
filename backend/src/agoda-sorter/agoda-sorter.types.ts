@@ -212,15 +212,28 @@ export type AgodaApplyMethod =
   | 'drag_drop'
   | 'main_photo_only';
 
+export type AgodaSorterPhase =
+  | 'idle'
+  | 'scanning_cache'
+  | 'ai_contact_sheet'
+  | 'applying_sort'
+  | 'done';
+
 export interface AgodaSorterState {
   jobId: string;
   status: AgodaSorterStatus;
+  phase: AgodaSorterPhase;
+  phaseProgressPct: number;
   agodaUrl: string;
   propertyId: string;
   hotelTitle: string;
   step: string;
   totalPhotos: number;
   rankedPhotos: number;
+  cacheHitsCount: number;
+  cacheMissesCount: number;
+  skippedTailCount: number;
+  elapsedMs?: number;
   appliedCount: number;
   totalApplySteps: number;
   applyMethod: AgodaApplyMethod;
@@ -246,6 +259,7 @@ export interface ScanAndRankAgodaDto {
   targetTabId?: string;
   geminiApiKey?: string;
   tierOrder?: AgodaPhotoTierKey[];
+  forceReanalyze?: boolean;
 }
 
 export interface RankAgodaSectionDto {
@@ -253,6 +267,7 @@ export interface RankAgodaSectionDto {
   geminiApiKey?: string;
   roomTierOrder?: AgodaRoomTierKey[];
   tierOrder?: AgodaPhotoTierKey[];
+  forceReanalyze?: boolean;
 }
 
 export interface ApplyAgodaOrderDto {
@@ -263,7 +278,16 @@ export interface ApplyAgodaOrderDto {
   sectionTitle?: string;
   sectionKind?: AgodaSectionKind;
   propertyId?: string;
+  tierOrder?: AgodaPhotoTierKey[];
+  roomTierOrder?: AgodaRoomTierKey[];
   orderedItems: AgodaPhotoItem[];
+}
+
+export interface AgodaCacheClearResponse {
+  cleared: boolean;
+  propertyId?: string;
+  removedCount: number;
+  message: string;
 }
 
 export interface AgodaSorterSyncPayload {

@@ -2,6 +2,7 @@ import { io, Socket } from 'socket.io-client';
 import {
   ActiveFlowUrlResponse,
   ActivityLogEntry,
+  AgodaCacheClearResponse,
   AgodaCdpStatus,
   AgodaSorterState,
   AgodaTabInfo,
@@ -1647,6 +1648,23 @@ export async function stopAgodaSorterJob(): Promise<AgodaSorterState> {
   if (!res.ok) {
     throw new Error(
       await parseHttpErrorDetail(res, 'Không dừng được tiến trình Agoda Sorter.'),
+    );
+  }
+  return res.json();
+}
+
+export async function clearAgodaSorterCache(
+  propertyId?: string,
+): Promise<AgodaCacheClearResponse> {
+  const params = new URLSearchParams();
+  if (propertyId) params.set('propertyId', propertyId);
+  const qs = params.toString();
+  const res = await fetch(`/api/agoda-sorter/cache${qs ? `?${qs}` : ''}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không xóa được cache Agoda Sorter.'),
     );
   }
   return res.json();

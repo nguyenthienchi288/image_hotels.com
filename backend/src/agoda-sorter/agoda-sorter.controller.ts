@@ -1,7 +1,8 @@
-import { Body, Controller, Get, Post, Query, Res } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Post, Query, Res } from '@nestjs/common';
 import { Response } from 'express';
 import { AgodaSorterService } from './agoda-sorter.service';
 import {
+  AgodaCacheClearResponse,
   ApplyAgodaOrderDto,
   RankAgodaSectionDto,
   ScanAndRankAgodaDto,
@@ -66,5 +67,12 @@ export class AgodaSorterController {
   @Post('stop')
   stop() {
     return this.agodaSorterService.stopCurrentJob();
+  }
+
+  @Delete('cache')
+  clearCache(
+    @Query('propertyId') propertyId?: string,
+  ): AgodaCacheClearResponse {
+    return this.agodaSorterService.clearHotelCache(propertyId);
   }
 }

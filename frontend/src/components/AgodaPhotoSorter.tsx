@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import {
   checkAgodaSorterCdp,
+  clearAgodaSorterCache,
   createAgodaSorterSocket,
   getActiveAgodaTab,
   getAgodaSorterStatus,
@@ -247,12 +248,18 @@ const DEFAULT_CDP: AgodaCdpStatus = {
 const DEFAULT_STATE: AgodaSorterState = {
   jobId: '',
   status: 'idle',
+  phase: 'idle',
+  phaseProgressPct: 0,
   agodaUrl: '',
   propertyId: '',
   hotelTitle: '',
   step: 'Sẵn sàng kết nối Chrome Port 9222 để quét ảnh Agoda Extranet.',
   totalPhotos: 0,
   rankedPhotos: 0,
+  cacheHitsCount: 0,
+  cacheMissesCount: 0,
+  skippedTailCount: 0,
+  elapsedMs: undefined,
   appliedCount: 0,
   totalApplySteps: 0,
   applyMethod: 'none',
@@ -288,6 +295,8 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
   });
   const [geminiApiKey, setGeminiApiKey] = useState('');
   const [showKeyInput, setShowKeyInput] = useState(false);
+  const [forceReanalyze, setForceReanalyze] = useState(false);
+  const [clearingCache, setClearingCache] = useState(false);
 
   const [sorterState, setSorterState] = useState<AgodaSorterState>(DEFAULT_STATE);
   const [tierOrder, setTierOrder] =
@@ -342,10 +351,16 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
     setSorterState((prev) => ({
       ...prev,
       status: 'idle',
+      phase: 'idle',
+      phaseProgressPct: 0,
       propertyId: nextPropId || '',
       hotelTitle: '',
       totalPhotos: 0,
       rankedPhotos: 0,
+      cacheHitsCount: 0,
+      cacheMissesCount: 0,
+      skippedTailCount: 0,
+      elapsedMs: undefined,
       appliedCount: 0,
       totalApplySteps: 0,
       movedSuccessCount: 0,
@@ -590,9 +605,27 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
     }
   };
 
+  const handleClearCache = async () => {
+    setClearingCache(true);
+    try {
+      const targetProp = urlPropertyId || sorterState.propertyId || undefined;
+      const res = await clearAgodaSorterCache(targetProp);
+      onNotify('success', res.message);
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error ? err.message : 'Không xóa được cache Agoda.',
+      );
+    } finally {
+      setClearingCache(false);
+    }
+  };
+
   const handleScanAndRank = async () => {
-    // BẮT BUỘC xóa sạch ảnh cũ ngay khi bấm Quét để không bao giờ lộ ảnh khách sạn trước
+    // Chỉ xóa preview React trên UI khi bắt đầu quét mới; KHÔNG tự xóa cache đĩa
     clearLoadedHotelPreview(urlPropertyId);
+    const shouldForce = forceReanalyze;
+    if (shouldForce) setForceReanalyze(false);
     try {
       const next = await startAgodaScanAndRank({
         agodaUrl: agodaUrl.trim() || undefined,
@@ -600,6 +633,7 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
         targetTabId: resolveMatchingTabId(),
         geminiApiKey: geminiApiKey.trim() || undefined,
         tierOrder,
+        forceReanalyze: shouldForce,
       });
       setSorterState(next);
     } catch (err) {
@@ -630,12 +664,15 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
 
   const handleRankActiveRoomSection = async () => {
     if (!activeSection || isBusy) return;
+    const shouldForce = forceReanalyze;
+    if (shouldForce) setForceReanalyze(false);
     try {
       const next = await rankAgodaSection({
         sectionId: activeSection.sectionId,
         geminiApiKey: geminiApiKey.trim() || undefined,
         tierOrder,
         roomTierOrder,
+        forceReanalyze: shouldForce,
       });
       setSorterState(next);
     } catch (err) {
@@ -660,6 +697,8 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
         sectionTitle: secTitle,
         sectionKind: secKind,
         propertyId: sorterState.propertyId || urlPropertyId || undefined,
+        tierOrder,
+        roomTierOrder,
         orderedItems: previewPhotos,
       });
       setSorterState(next);
@@ -865,6 +904,15 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
   );
 
   const progressPct = useMemo(() => {
+    if (
+      sorterState.status === 'ready' ||
+      sorterState.status === 'completed'
+    ) {
+      return 100;
+    }
+    if (sorterState.phaseProgressPct > 0) {
+      return Math.min(100, Math.round(sorterState.phaseProgressPct));
+    }
     if (sorterState.status === 'applying' && sorterState.totalApplySteps > 0) {
       return Math.min(
         100,
@@ -878,12 +926,6 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
         100,
         Math.round((sorterState.rankedPhotos / sorterState.totalPhotos) * 100),
       );
-    }
-    if (
-      sorterState.status === 'ready' ||
-      sorterState.status === 'completed'
-    ) {
-      return 100;
     }
     return 0;
   }, [sorterState]);
@@ -997,20 +1039,49 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
         </div>
 
         {(urlPropertyId || sorterState.propertyId) && (
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1 font-bold text-indigo-900">
-              🏨 Mã khách sạn đang kết nối: #
-              {sorterState.propertyId || urlPropertyId}
-              {sorterState.hotelTitle ? ` — ${sorterState.hotelTitle}` : ''}
-            </span>
-            {urlPropertyId &&
-              sorterState.propertyId &&
-              urlPropertyId !== sorterState.propertyId && (
-                <span className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 font-semibold text-amber-900">
-                  <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
-                  Link vừa đổi sang #{urlPropertyId} — bấm Quét lại để nạp ảnh mới
-                </span>
-              )}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1 font-bold text-indigo-900">
+                🏨 Mã khách sạn đang kết nối: #
+                {sorterState.propertyId || urlPropertyId}
+                {sorterState.hotelTitle ? ` — ${sorterState.hotelTitle}` : ''}
+              </span>
+              {urlPropertyId &&
+                sorterState.propertyId &&
+                urlPropertyId !== sorterState.propertyId && (
+                  <span className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 font-semibold text-amber-900">
+                    <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
+                    Link vừa đổi sang #{urlPropertyId} — bấm Quét lại để nạp ảnh mới
+                  </span>
+                )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  disabled={isBusy}
+                  checked={forceReanalyze}
+                  onChange={(e) => setForceReanalyze(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-slate-300 text-rose-600 focus:ring-rose-500"
+                />
+                Xóa cache &amp; phân tích lại từ đầu
+              </label>
+              <button
+                type="button"
+                disabled={clearingCache || isBusy}
+                onClick={handleClearCache}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                title="Xóa cache AI đã lưu trên đĩa của khách sạn này"
+              >
+                {clearingCache ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <span>🗑️</span>
+                )}
+                Xóa cache KS này
+              </button>
+            </div>
           </div>
         )}
 
@@ -1071,7 +1142,11 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
             </h3>
             <span className="text-[11px] font-medium text-slate-500">
               Tìm thấy {sections.length} khu vực riêng • Tổng{' '}
-              {sections.reduce((acc, s) => acc + s.photos.length, 0)} ảnh trên trang
+              {sections.reduce(
+                (acc, s) => acc + Math.max(s.photos.length, s.expectedCount || 0),
+                0,
+              )}{' '}
+              ảnh trên trang
             </span>
           </div>
 
@@ -1079,6 +1154,8 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
             {sections.map((sec) => {
               const isActive = sec.sectionId === activeSection?.sectionId;
               const isProp = sec.kind === 'property';
+              const displayCount =
+                sec.photos.length > 0 ? sec.photos.length : sec.expectedCount;
               return (
                 <button
                   key={sec.sectionId}
@@ -1100,7 +1177,7 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
                   )}
                   <span>
                     {isProp ? '🏢 Khu vực: ' : ''}
-                    {sec.sectionTitle} ({sec.photos.length} ảnh)
+                    {sec.sectionTitle} ({displayCount} ảnh)
                   </span>
                   {!sec.aiRanked && (
                     <span
@@ -1329,6 +1406,23 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
                   Khung này: {previewPhotos.length} ảnh • Cần đổi: {movedCount}{' '}
                   ảnh
                 </span>
+                {sorterState.cacheHitsCount + sorterState.cacheMissesCount > 0 && (
+                  <span className="rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1 font-semibold text-teal-900">
+                    💾 Cache: {sorterState.cacheHitsCount} dùng lại •{' '}
+                    {sorterState.cacheMissesCount} mới
+                  </span>
+                )}
+                {sorterState.skippedTailCount > 0 && (
+                  <span className="rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 font-semibold text-sky-900">
+                    ⚡ Bỏ qua {sorterState.skippedTailCount} ảnh cuối
+                  </span>
+                )}
+                {typeof sorterState.elapsedMs === 'number' &&
+                  sorterState.elapsedMs > 0 && (
+                    <span className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-mono font-bold text-slate-700">
+                      ⏱️ {(sorterState.elapsedMs / 1000).toFixed(1)}s
+                    </span>
+                  )}
                 {sorterState.modelsUsed.length > 0 && (
                   <span className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 font-semibold text-indigo-800">
                     AI: {sorterState.modelsUsed.join(', ')}

@@ -1,5 +1,8 @@
+import sharp, { OverlayOptions } from 'sharp';
 import { extractJsonFromGeminiText } from '../image-tools/gemini-client.service';
 import {
+  AGODA_ROOM_TIER_META,
+  AGODA_TIER_META,
   AgodaPhotoItem,
   AgodaPhotoTierKey,
   AgodaRoomTierKey,
@@ -738,5 +741,347 @@ export function verifySectionMoveSuccess(
     beforeIndex,
     afterIndex,
     exactMatch,
+  };
+}
+
+/**
+ * Rewrites Agoda CDN resize query parameters (`?s=...`) to lightweight `s=320x240`
+ * for ultra-fast Contact Sheet AI downloading.
+ */
+export function optimizeAgodaThumbUrlForAi(rawUrl: string): string {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return '';
+  try {
+    const parsed = new URL(clean);
+    const host = parsed.hostname.toLowerCase();
+    const isAgodaCdn =
+      host.includes('agoda.net') ||
+      host.includes('bstatic.com') ||
+      /\/hotelimages\//i.test(parsed.pathname);
+    if (!isAgodaCdn) return clean;
+
+    if (parsed.searchParams.has('s')) {
+      parsed.searchParams.set('s', '320x240');
+    } else if (/\/hotelimages\//i.test(parsed.pathname)) {
+      parsed.searchParams.set('s', '320x240');
+    }
+    return parsed.toString();
+  } catch {
+    return clean;
+  }
+}
+
+/**
+ * Composes up to `cols x rows` (default 4x4 = 16) lightweight thumbnail buffers
+ * into a single labeled Contact Sheet JPEG (`1280x960` max) with crisp `#1..#N` badges.
+ */
+export async function buildContactSheetJpeg(
+  tiles: Array<Buffer | null>,
+  options?: {
+    cols?: number;
+    tileWidth?: number;
+    tileHeight?: number;
+    quality?: number;
+  },
+): Promise<Buffer> {
+  const cols = Math.max(1, options?.cols ?? 4);
+  const tileW = Math.max(160, options?.tileWidth ?? 320);
+  const tileH = Math.max(120, options?.tileHeight ?? 240);
+  const quality = Math.min(90, Math.max(50, options?.quality ?? 72));
+  const safeCount = Math.max(1, tiles.length);
+  const rows = Math.max(1, Math.ceil(safeCount / cols));
+  const sheetW = cols * tileW;
+  const sheetH = rows * tileH;
+
+  const placeholderTile = await sharp({
+    create: {
+      width: tileW,
+      height: tileH,
+      channels: 3,
+      background: { r: 30, g: 41, b: 59 },
+    },
+  })
+    .jpeg({ quality: 60 })
+    .toBuffer();
+
+  const composites: OverlayOptions[] = [];
+
+  for (let i = 0; i < tiles.length; i++) {
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    const left = col * tileW;
+    const top = row * tileH;
+
+    let normalizedTile = placeholderTile;
+    const rawBuf = tiles[i];
+    if (rawBuf && rawBuf.length > 0) {
+      try {
+        normalizedTile = await sharp(rawBuf)
+          .rotate()
+          .resize(tileW, tileH, { fit: 'cover', position: 'centre' })
+          .jpeg({ quality })
+          .toBuffer();
+      } catch {
+        normalizedTile = placeholderTile;
+      }
+    }
+
+    composites.push({ input: normalizedTile, left, top });
+
+    const labelNum = i + 1;
+    const badgeSvg = Buffer.from(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="66" height="30">
+        <rect x="0" y="0" width="66" height="30" rx="6" fill="rgba(0,0,0,0.82)" stroke="rgba(255,255,255,0.65)" stroke-width="1.5"/>
+        <text x="33" y="21" font-family="Arial,Helvetica,sans-serif" font-size="16" font-weight="bold" fill="#FFFFFF" text-anchor="middle">#${labelNum}</text>
+      </svg>`,
+    );
+    composites.push({ input: badgeSvg, left: left + 6, top: top + 6 });
+  }
+
+  return sharp({
+    create: {
+      width: sheetW,
+      height: sheetH,
+      channels: 3,
+      background: { r: 15, g: 23, b: 42 },
+    },
+  })
+    .composite(composites)
+    .jpeg({ quality, mozjpeg: true })
+    .toBuffer();
+}
+
+export function buildAgodaContactSheetPrompt(tileCount: number): string {
+  return [
+    `This image is a 4-column Contact Sheet grid containing ${tileCount} numbered hotel/property photos labeled #1 to #${tileCount} in their top-left corners (left-to-right, top-to-bottom).`,
+    'Classify EVERY labeled tile `#1`..`#' + tileCount + '` into 7 priority tiers from OUTSIDE to INSIDE for Agoda Extranet main gallery ordering:',
+    '- `1` (`1_building_full`): Full exterior view of the entire building from street/outside. Bright clear daytime full building = lowest `s` (5..25). Mark `n: 1` if nighttime.',
+    '- `2` (`2_facade_entrance`): Closer street facade, main entrance door, signboard/logo.',
+    '- `3` (`3_exterior_scenic`): City skyline, ocean/harbor/bridge view from high floor, neighborhood street.',
+    '- `4` (`4_lobby_public`): Reception desk, main waiting lobby, elevator hall, public corridor.',
+    '- `5` (`5_onsite_facilities`): Gym/fitness, pool, laundry room, coworking/meeting room, rooftop lounge.',
+    '- `6` (`6_dining_services`): Cafe, breakfast area, restaurant, bar, convenience store.',
+    '- `7` (`7_rooms_other`): Guest bedrooms, beds, living rooms, kitchens, bathrooms, or close-up detail shots (lowest priority).',
+    `Output STRICT JSON array ONLY with ${tileCount} objects: [{"index":1,"tier":1,"s":10,"n":0,"r":"day full building"}, ...]`,
+    '- `index`: integer `1..' + tileCount + '` matching the `#index` badge',
+    '- `tier`: integer `1..7`',
+    '- `s`: priority score `1..99` WITHIN that tier (SMALLER `s` = wider/brighter/cleaner, placed EARLIER)',
+    '- `n`: integer `0` or `1` (`1` only if clearly dark/night exterior)',
+    '- `r`: 2-5 word note',
+  ].join('\n');
+}
+
+export function buildAgodaRoomContactSheetPrompt(
+  tileCount: number,
+  roomTitle = 'Guest Room',
+): string {
+  return [
+    `This image is a 4-column Contact Sheet grid containing ${tileCount} numbered photos of room "${roomTitle}", labeled #1 to #${tileCount} in top-left corners.`,
+    'Classify EVERY tile `#1`..`#' + tileCount + '` into 4 room priority tiers (wide main bed shot first, bathroom last):',
+    '- `1` (`room_1_bedroom_wide`): Wide-angle overview of main bed & bedroom (best candidate for Room Main Photo #1).',
+    '- `2` (`room_2_living_kitchen`): Living/sofa seating, dining area, kitchenette, or work desk.',
+    '- `3` (`room_3_view_balcony`): Window view, balcony, terrace photographed from inside room.',
+    '- `4` (`room_4_bathroom_other`): Bathroom, shower, toilet, vanity sink, bathtub, or tight details.',
+    `Output STRICT JSON array ONLY with ${tileCount} objects: [{"index":1,"tier":1,"s":10,"n":0,"r":"wide bright bed"}, ...]`,
+    '- `index`: integer `1..' + tileCount + '` matching `#index` badge',
+    '- `tier`: integer `1..4`',
+    '- `s`: priority score `1..99` WITHIN that tier (SMALLER `s` = cleaner/wider)',
+    '- `n`: `0` or `1` (`1` if dim night shot)',
+    '- `r`: 2-5 word note',
+  ].join('\n');
+}
+
+export function decodeContactSheetAgodaAiRows(
+  rawJsonOrText: unknown,
+  tileCount: number,
+): Map<number, DecodedAgodaAiRow> {
+  const result = new Map<number, DecodedAgodaAiRow>();
+  let parsed: unknown = rawJsonOrText;
+  if (typeof parsed === 'string') {
+    try {
+      parsed = extractJsonFromGeminiText(parsed);
+    } catch {
+      return result;
+    }
+  }
+
+  let rows: unknown[] = [];
+  if (Array.isArray(parsed)) {
+    rows = parsed;
+  } else if (parsed && typeof parsed === 'object') {
+    const obj = parsed as Record<string, unknown>;
+    if (Array.isArray(obj.items)) rows = obj.items;
+    else if (Array.isArray(obj.photos)) rows = obj.photos;
+    else if (Array.isArray(obj.results)) rows = obj.results;
+  }
+
+  const parsedIndices: number[] = [];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const r = row as Record<string, unknown>;
+    const rawNum = Number(r.index ?? r.num ?? r.tile ?? r.i ?? r.idx);
+    if (Number.isInteger(rawNum)) parsedIndices.push(rawNum);
+  }
+  const isZeroBased = parsedIndices.includes(0) && !parsedIndices.includes(tileCount);
+
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const r = row as Record<string, unknown>;
+    const rawNum = Number(r.index ?? r.num ?? r.tile ?? r.i ?? r.idx);
+    if (!Number.isInteger(rawNum)) continue;
+    const idx = isZeroBased ? rawNum : rawNum - 1;
+    if (idx < 0 || idx >= tileCount) continue;
+
+    const tier = normalizeTierKey(r.tier ?? r.t ?? r.category);
+    const rawScore = Number(r.s ?? r.subScore ?? r.score ?? 50);
+    const subScore = Number.isFinite(rawScore)
+      ? Math.min(99, Math.max(1, Math.round(rawScore)))
+      : 50;
+    const isNightShot = Boolean(
+      r.n === true || r.n === 1 || r.isNightShot === true || r.night === true,
+    );
+    const reason = String(r.r ?? r.reason ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 80);
+
+    result.set(idx, { tier, subScore, isNightShot, reason });
+  }
+
+  return result;
+}
+
+export function decodeContactSheetAgodaRoomAiRows(
+  rawJsonOrText: unknown,
+  tileCount: number,
+): Map<number, DecodedAgodaRoomAiRow> {
+  const result = new Map<number, DecodedAgodaRoomAiRow>();
+  let parsed: unknown = rawJsonOrText;
+  if (typeof parsed === 'string') {
+    try {
+      parsed = extractJsonFromGeminiText(parsed);
+    } catch {
+      return result;
+    }
+  }
+
+  let rows: unknown[] = [];
+  if (Array.isArray(parsed)) {
+    rows = parsed;
+  } else if (parsed && typeof parsed === 'object') {
+    const obj = parsed as Record<string, unknown>;
+    if (Array.isArray(obj.items)) rows = obj.items;
+    else if (Array.isArray(obj.photos)) rows = obj.photos;
+    else if (Array.isArray(obj.results)) rows = obj.results;
+  }
+
+  const parsedIndices: number[] = [];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const r = row as Record<string, unknown>;
+    const rawNum = Number(r.index ?? r.num ?? r.tile ?? r.i ?? r.idx);
+    if (Number.isInteger(rawNum)) parsedIndices.push(rawNum);
+  }
+  const isZeroBased = parsedIndices.includes(0) && !parsedIndices.includes(tileCount);
+
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const r = row as Record<string, unknown>;
+    const rawNum = Number(r.index ?? r.num ?? r.tile ?? r.i ?? r.idx);
+    if (!Number.isInteger(rawNum)) continue;
+    const idx = isZeroBased ? rawNum : rawNum - 1;
+    if (idx < 0 || idx >= tileCount) continue;
+
+    const roomTier = normalizeRoomTierKey(r.tier ?? r.roomTier ?? r.t);
+    const rawScore = Number(r.s ?? r.subScore ?? r.score ?? 50);
+    const subScore = Number.isFinite(rawScore)
+      ? Math.min(99, Math.max(1, Math.round(rawScore)))
+      : 50;
+    const isNightShot = Boolean(
+      r.n === true || r.n === 1 || r.isNightShot === true || r.night === true,
+    );
+    const reason = String(r.r ?? r.reason ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 80);
+
+    result.set(idx, { roomTier, subScore, isNightShot, reason });
+  }
+
+  return result;
+}
+
+export interface TailSkipBoundaryResult {
+  activeLimit: number;
+  skippedTailCount: number;
+  tailTierLabel: string;
+}
+
+/**
+ * Computes how many trailing items belong to the lowest-priority tier (e.g. `7_rooms_other`
+ * or `room_4_bathroom_other`) and therefore will naturally settle at the bottom of the
+ * section without needing any mouse drag operations.
+ */
+export function computeTailSkipBoundary<
+  T extends {
+    tier: AgodaPhotoTierKey;
+    roomTier?: AgodaRoomTierKey;
+    manualPinnedMain?: boolean;
+  },
+>(
+  orderedItems: T[],
+  kind: AgodaSectionKind,
+  tierOrder?: AgodaPhotoTierKey[],
+  roomTierOrder?: AgodaRoomTierKey[],
+): TailSkipBoundaryResult {
+  if (!Array.isArray(orderedItems) || orderedItems.length === 0) {
+    return {
+      activeLimit: 0,
+      skippedTailCount: 0,
+      tailTierLabel: '',
+    };
+  }
+
+  if (kind === 'room') {
+    const normalizedRoom = normalizeRoomTierOrder(roomTierOrder);
+    const lastRoomTier = normalizedRoom[normalizedRoom.length - 1];
+    const tailTierLabel =
+      AGODA_ROOM_TIER_META[lastRoomTier]?.shortLabelVi || lastRoomTier;
+
+    let activeLimit = orderedItems.length;
+    while (activeLimit > 1) {
+      const item = orderedItems[activeLimit - 1];
+      const rt = item.roomTier || 'room_4_bathroom_other';
+      if (item.manualPinnedMain || rt !== lastRoomTier) {
+        break;
+      }
+      activeLimit -= 1;
+    }
+
+    return {
+      activeLimit,
+      skippedTailCount: orderedItems.length - activeLimit,
+      tailTierLabel,
+    };
+  }
+
+  const normalizedProp = normalizeTierOrder(tierOrder);
+  const lastPropTier = normalizedProp[normalizedProp.length - 1];
+  const tailTierLabel =
+    AGODA_TIER_META[lastPropTier]?.shortLabelVi || lastPropTier;
+
+  let activeLimit = orderedItems.length;
+  while (activeLimit > 1) {
+    const item = orderedItems[activeLimit - 1];
+    if (item.manualPinnedMain || item.tier !== lastPropTier) {
+      break;
+    }
+    activeLimit -= 1;
+  }
+
+  return {
+    activeLimit,
+    skippedTailCount: orderedItems.length - activeLimit,
+    tailTierLabel,
   };
 }
