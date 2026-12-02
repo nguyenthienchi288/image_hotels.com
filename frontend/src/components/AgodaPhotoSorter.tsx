@@ -208,6 +208,10 @@ function computeClientRankedOrder(
     const rB = rankMap.get(b.tier) ?? 99;
     if (rA !== rB) return rA - rB;
 
+    if (a.tier === '7_rooms_other' && b.tier === '7_rooms_other') {
+      return a.currentIndex - b.currentIndex;
+    }
+
     if (a.tier === '1_building_full' && b.tier === '1_building_full') {
       const nightA = a.isNightShot ? 1 : 0;
       const nightB = b.isNightShot ? 1 : 0;
@@ -235,6 +239,15 @@ function computeClientRoomRankedOrder(
     const rA = rankMap.get(a.roomTier || 'room_4_bathroom_other') ?? 99;
     const rB = rankMap.get(b.roomTier || 'room_4_bathroom_other') ?? 99;
     if (rA !== rB) return rA - rB;
+
+    const roomTierA = a.roomTier || 'room_4_bathroom_other';
+    const roomTierB = b.roomTier || 'room_4_bathroom_other';
+    if (
+      roomTierA === 'room_4_bathroom_other' &&
+      roomTierB === 'room_4_bathroom_other'
+    ) {
+      return a.currentIndex - b.currentIndex;
+    }
 
     const nightA = a.isNightShot ? 1 : 0;
     const nightB = b.isNightShot ? 1 : 0;

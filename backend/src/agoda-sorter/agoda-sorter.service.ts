@@ -15,7 +15,6 @@ import {
   Page,
   Request as PwRequest,
 } from 'playwright';
-import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
 import { GeminiClientService } from '../image-tools/gemini-client.service';
 import {
@@ -50,12 +49,15 @@ import {
   buildContactSheetJpeg,
   buildSectionId,
   computeDirectionalDropPoint,
+  computeLisAnchorPlan,
+  computeNextLisMoveInstruction,
   computeRankedOrder,
   computeRoomSectionRankedOrder,
   decodeContactSheetAgodaAiRows,
   decodeContactSheetAgodaRoomAiRows,
   extractAgodaPhotoIdFromUrl,
   extractAgodaPropertyId,
+  isSafeReorderApiRequest,
   normalizeAgodaImageKey,
   normalizePhotoKey,
   normalizeRoomTierOrder,
@@ -63,6 +65,7 @@ import {
   optimizeAgodaThumbUrlForAi,
   parseSectionHeadingText,
   rebuildReorderPayload,
+  verifyLisAnchorMove,
   verifyStrictTargetMove,
 } from './agoda-sorter.utils';
 
@@ -172,6 +175,7 @@ export class AgodaSorterService {
   private stopRequested = false;
   private activeAbortController: AbortController | null = null;
   private activeCdpSession: CDPSession | null = null;
+  private activePage: Page | null = null;
 
   constructor(
     private readonly gateway: AgodaSorterGateway,
@@ -288,6 +292,7 @@ export class AgodaSorterService {
     ) {
       this.stopRequested = true;
       this.activeAbortController?.abort();
+      void this.disableFastDndMode(this.activePage).catch(() => undefined);
       void this.clearVirtualViewportOverride().catch(() => undefined);
       this.state.status = 'stopped';
       this.state.step = 'Đã dừng an toàn theo yêu cầu người dùng.';
@@ -1829,7 +1834,7 @@ export class AgodaSorterService {
   ): Promise<Array<Buffer | null>> {
     const results: Array<Buffer | null> = new Array(cards.length).fill(null);
     let cursor = 0;
-    const concurrency = 10;
+    const concurrency = 16;
 
     const worker = async () => {
       while (cursor < cards.length) {
@@ -1883,15 +1888,7 @@ export class AgodaSorterService {
         }
 
         if (rawBuf && rawBuf.length > 0) {
-          try {
-            results[idx] = await sharp(rawBuf)
-              .rotate()
-              .resize(320, 240, { fit: 'cover', position: 'centre' })
-              .jpeg({ quality: 72, mozjpeg: true })
-              .toBuffer();
-          } catch {
-            results[idx] = null;
-          }
+          results[idx] = rawBuf;
         }
       }
     };
@@ -2052,7 +2049,7 @@ export class AgodaSorterService {
 
     if (cacheMisses > 0) {
       this.state.phase = 'ai_contact_sheet';
-      this.state.step = `Đang tải ${cacheMisses} thumbnail nhẹ để ghép Contact Sheet 4x4...`;
+      this.state.step = `Đang tải ${cacheMisses} thumbnail nhẹ để ghép Contact Sheet 5x4 (20 ảnh/tấm)...`;
       this.emitState();
 
       const uncachedCards = uncachedIndices.map((i) => cards[i]);
@@ -2063,12 +2060,12 @@ export class AgodaSorterService {
       );
       this.checkStop();
 
-      const BATCH_SIZE = 16;
+      const BATCH_SIZE = 20;
       const totalBatches = Math.ceil(uncachedCards.length / BATCH_SIZE);
       let completedBatches = 0;
       let doneUncachedCount = 0;
       let nextBatchCursor = 0;
-      const CONCURRENCY = Math.min(2, totalBatches);
+      const CONCURRENCY = Math.min(4, totalBatches);
 
       const batchWorker = async () => {
         while (true) {
@@ -2084,18 +2081,22 @@ export class AgodaSorterService {
           let contactSheetBuf: Buffer | null = null;
           try {
             contactSheetBuf = await buildContactSheetJpeg(batchTiles, {
-              cols: 4,
-              tileWidth: 320,
-              tileHeight: 240,
-              quality: 72,
+              cols: 5,
+              tileWidth: 300,
+              tileHeight: 225,
+              quality: 70,
             });
           } catch {
             contactSheetBuf = null;
           }
 
           const promptText = isRoom
-            ? buildAgodaRoomContactSheetPrompt(batchLen, section.sectionTitle)
-            : buildAgodaContactSheetPrompt(batchLen);
+            ? buildAgodaRoomContactSheetPrompt(
+                batchLen,
+                section.sectionTitle,
+                5,
+              )
+            : buildAgodaContactSheetPrompt(batchLen, 5);
 
           const parts: unknown[] = [{ text: promptText }];
           if (contactSheetBuf) {
@@ -2126,16 +2127,17 @@ export class AgodaSorterService {
                   parts,
                   {
                     apiKey,
-                    timeoutMs: 25_000,
+                    timeoutMs: 8_000,
+                    circuitBreakerCooldownMs: 10 * 60_000,
                     maxAttempts: 6,
                     temperature: 0,
-                    maxOutputTokens: 900,
+                    maxOutputTokens: 1200,
                     disableThinking: true,
                     signal: this.activeAbortController?.signal,
                     onCongestion: ({ model, status, reason }) => {
                       this.addLog(
                         'warn',
-                        `[Batch ${b + 1}/${totalBatches}] Model ${model} (${status ?? reason}) — chuyển nhanh model dự phòng...`,
+                        `🔌 [Circuit Breaker • Batch ${b + 1}/${totalBatches}] Model ${model} (${status ?? reason}) → khóa 10 phút, chuyển thẳng model khỏe...`,
                       );
                     },
                   },
@@ -2224,16 +2226,17 @@ export class AgodaSorterService {
                   parts,
                   {
                     apiKey,
-                    timeoutMs: 25_000,
+                    timeoutMs: 8_000,
+                    circuitBreakerCooldownMs: 10 * 60_000,
                     maxAttempts: 6,
                     temperature: 0,
-                    maxOutputTokens: 900,
+                    maxOutputTokens: 1200,
                     disableThinking: true,
                     signal: this.activeAbortController?.signal,
                     onCongestion: ({ model, status, reason }) => {
                       this.addLog(
                         'warn',
-                        `[Batch ${b + 1}/${totalBatches}] Model ${model} (${status ?? reason}) — chuyển nhanh model dự phòng...`,
+                        `🔌 [Circuit Breaker • Batch ${b + 1}/${totalBatches}] Model ${model} (${status ?? reason}) → khóa 10 phút, chuyển thẳng model khỏe...`,
                       );
                     },
                   },
@@ -2316,10 +2319,10 @@ export class AgodaSorterService {
           this.state.rankedPhotos = cacheHits + doneUncachedCount;
           this.state.phaseProgressPct = pct;
           this.state.modelsUsed = Array.from(modelSet);
-          this.state.step = `🤖 [AI Contact Sheet Batch ${completedBatches}/${totalBatches}] Xong ${doneUncachedCount}/${cacheMisses} ảnh mới (${usedModelLabel || 'Fallback'})...`;
+          this.state.step = `🤖 [AI Contact Sheet 5x4 Batch ${completedBatches}/${totalBatches}] Xong ${doneUncachedCount}/${cacheMisses} ảnh mới (${usedModelLabel || 'Fallback'})...`;
           this.addLog(
             'info',
-            `🤖 [AI Contact Sheet Batch ${completedBatches}/${totalBatches}] Hoàn tất 16-lưới ${batchLen} ảnh (${usedModelLabel || 'Fallback'}).`,
+            `🤖 [AI Contact Sheet Batch ${completedBatches}/${totalBatches}] Hoàn tất 5x4 (${batchLen} ảnh • ${usedModelLabel || 'Fallback'}).`,
           );
           this.emitState();
         }
@@ -3667,6 +3670,1021 @@ export class AgodaSorterService {
     };
   }
 
+  /**
+   * Tier-4 Zero-Lag DOM Isolation: hides other non-target room sections via
+   * `display: none !important` and disables CSS transitions/animations so cards
+   * settle in 0ms without rendering 300+ off-screen room images.
+   * Always paired with `disableFastDndMode()` in `finally` & Stop.
+   */
+  private async enableFastDndMode(
+    page: Page,
+    params: { sectionDomIndex: number; expectedCardKeys: string[] },
+  ): Promise<{
+    hiddenCount: number;
+    activeCardCount: number;
+    sectionTopAbs: number;
+    sectionBottomAbs: number;
+  }> {
+    return page
+      .evaluate(({ sectionDomIndex, expectedCardKeys }) => {
+        document.getElementById('__his_fast_dnd')?.remove();
+        document
+          .querySelectorAll('[data-his-active-grid]')
+          .forEach((el) => el.removeAttribute('data-his-active-grid'));
+        document
+          .querySelectorAll('[data-his-hidden-section]')
+          .forEach((el) => el.removeAttribute('data-his-hidden-section'));
+
+        const readImgUrl = (img: HTMLImageElement): string => {
+          const candidates = [
+            img.currentSrc,
+            img.src,
+            img.getAttribute('data-src'),
+            img.getAttribute('data-original'),
+            img.getAttribute('data-lazy-src'),
+          ];
+          for (const c of candidates) {
+            const clean = (c || '').trim();
+            if (clean && !clean.startsWith('data:')) return clean;
+          }
+          const srcset = (img.getAttribute('srcset') || '').trim();
+          if (srcset) {
+            const first = srcset.split(',')[0]?.trim().split(/\s+/)[0];
+            if (first && !first.startsWith('data:')) return first;
+          }
+          return '';
+        };
+
+        const normKey = (src: string): string => {
+          const clean = String(src || '').trim();
+          if (!clean) return '';
+          let cand = clean;
+          if (cand.startsWith('//')) cand = `https:${cand}`;
+          else if (
+            !/^[a-z][a-z0-9+.-]*:\/\//i.test(cand) &&
+            /^[a-z0-9-]+(?:\.[a-z0-9-]+)+\//i.test(cand)
+          ) {
+            cand = `https://${cand}`;
+          }
+          try {
+            const u = new URL(cand, 'https://portal.agoda.com');
+            return `${u.hostname.toLowerCase().replace(/^pix\d+\./, 'pix.').replace(/^q-xx\./, 'pix.')}${u.pathname}`.toLowerCase();
+          } catch {
+            return clean
+              .replace(/^https?:\/\//i, '')
+              .split(/[?#]/)[0]
+              .replace(/^(?:pix\d+|q-xx)\./i, 'pix.')
+              .toLowerCase();
+          }
+        };
+
+        const allImgs = Array.from(
+          document.querySelectorAll('img'),
+        ) as HTMLImageElement[];
+        const validImgs: Array<{
+          img: HTMLImageElement;
+          rect: DOMRect;
+          src: string;
+        }> = [];
+        for (const img of allImgs) {
+          if (img.closest('header, nav, footer, .navbar, [role="dialog"]')) {
+            continue;
+          }
+          const src = readImgUrl(img);
+          if (!src || /(logo|avatar|icon|sprite|flag|\.svg($|\?))/i.test(src)) {
+            continue;
+          }
+          const ir = img.getBoundingClientRect();
+          if (ir.width < 95 || ir.height < 70 || ir.width > 680) continue;
+          validImgs.push({ img, rect: ir, src });
+        }
+
+        const ancestorCount = new Map<HTMLElement, number>();
+        for (const v of validImgs) {
+          let p: HTMLElement | null = v.img.parentElement;
+          for (let d = 0; d < 10 && p; d++) {
+            if (p === document.body || p === document.documentElement) break;
+            ancestorCount.set(p, (ancestorCount.get(p) || 0) + 1);
+            p = p.parentElement;
+          }
+        }
+
+        const gridGroups = new Map<
+          HTMLElement,
+          { keys: string[]; cardCount: number }
+        >();
+        for (const { img, rect: ir, src } of validImgs) {
+          let singleCard: HTMLElement = img.parentElement || img;
+          let cur: HTMLElement | null = img.parentElement;
+          let grid: HTMLElement | null = null;
+          for (let step = 0; step < 9 && cur; step++) {
+            if (cur === document.body || cur === document.documentElement) break;
+            const cnt = ancestorCount.get(cur) || 0;
+            const cr = cur.getBoundingClientRect();
+            if (cnt === 1 && cr.width <= ir.width * 2.3) {
+              singleCard = cur;
+              cur = cur.parentElement;
+              continue;
+            }
+            if (cnt >= 2) {
+              grid = cur;
+              break;
+            }
+            cur = cur.parentElement;
+          }
+          if (!grid) grid = singleCard.parentElement || document.body;
+          const gEntry = gridGroups.get(grid) || { keys: [], cardCount: 0 };
+          gEntry.keys.push(normKey(src));
+          gEntry.cardCount += 1;
+          gridGroups.set(grid, gEntry);
+        }
+
+        const sections = Array.from(gridGroups.entries())
+          .map(([grid, data]) => ({
+            grid,
+            top: grid.getBoundingClientRect().top + window.scrollY,
+            keys: data.keys,
+            cardCount: data.cardCount,
+          }))
+          .sort((a, b) => a.top - b.top);
+
+        if (sections.length === 0) {
+          return {
+            hiddenCount: 0,
+            activeCardCount: 0,
+            sectionTopAbs: 0,
+            sectionBottomAbs: 0,
+          };
+        }
+
+        const keySet = new Set(expectedCardKeys.map((k) => normKey(k)));
+        let activeSec = sections[sectionDomIndex] || sections[0];
+        let bestHits = -1;
+        for (const sec of sections) {
+          let hits = 0;
+          for (const k of sec.keys) {
+            if (keySet.has(k)) hits += 1;
+          }
+          if (hits > bestHits) {
+            bestHits = hits;
+            activeSec = sec;
+          }
+        }
+
+        const activeGrid = activeSec.grid;
+        activeGrid.setAttribute('data-his-active-grid', '1');
+
+        let hiddenCount = 0;
+        for (const sec of sections) {
+          if (sec.grid === activeGrid) continue;
+          if (sec.grid.contains(activeGrid) || activeGrid.contains(sec.grid)) {
+            continue;
+          }
+          let hideTarget: HTMLElement = sec.grid;
+          let cur: HTMLElement | null = sec.grid.parentElement;
+          for (let up = 0; up < 5 && cur; up++) {
+            if (
+              cur === document.body ||
+              cur === document.documentElement ||
+              cur.contains(activeGrid) ||
+              cur.querySelector('header, nav')
+            ) {
+              break;
+            }
+            hideTarget = cur;
+            cur = cur.parentElement;
+          }
+          if (
+            !hideTarget.contains(activeGrid) &&
+            hideTarget !== activeGrid &&
+            !hideTarget.hasAttribute('data-his-hidden-section')
+          ) {
+            hideTarget.setAttribute('data-his-hidden-section', '1');
+            hiddenCount += 1;
+          }
+        }
+
+        const styleEl = document.createElement('style');
+        styleEl.id = '__his_fast_dnd';
+        styleEl.textContent = [
+          '*, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }',
+          '[data-his-hidden-section="1"] { display: none !important; }',
+        ].join('\n');
+        (document.head || document.documentElement).appendChild(styleEl);
+
+        const gr = activeGrid.getBoundingClientRect();
+        return {
+          hiddenCount,
+          activeCardCount: activeSec.cardCount,
+          sectionTopAbs: gr.top + window.scrollY,
+          sectionBottomAbs: gr.bottom + window.scrollY,
+        };
+      }, params)
+      .catch(() => ({
+        hiddenCount: 0,
+        activeCardCount: 0,
+        sectionTopAbs: 0,
+        sectionBottomAbs: 0,
+      }));
+  }
+
+  private async disableFastDndMode(page?: Page | null): Promise<void> {
+    if (!page || page.isClosed()) return;
+    await page
+      .evaluate(() => {
+        document.getElementById('__his_fast_dnd')?.remove();
+        document
+          .querySelectorAll('[data-his-active-grid]')
+          .forEach((el) => el.removeAttribute('data-his-active-grid'));
+        document
+          .querySelectorAll('[data-his-hidden-section]')
+          .forEach((el) => el.removeAttribute('data-his-hidden-section'));
+      })
+      .catch(() => undefined);
+  }
+
+  /**
+   * Sets CDP 1:1 Virtual Viewport (`2560px` wide x tight active section height <= 4500px)
+   * after isolating off-screen room sections.
+   */
+  private async applyTightFastViewport(
+    session: AgodaSessionHandle,
+    sectionKind: AgodaSectionKind,
+    hiddenCount: number,
+  ): Promise<number> {
+    try {
+      if (!session.cdpSession && !session.page.isClosed()) {
+        session.cdpSession = await session.page.context().newCDPSession(session.page);
+      }
+      const cdp = session.cdpSession || this.activeCdpSession;
+      if (!cdp) return 0;
+      this.activeCdpSession = cdp;
+
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: 2560,
+        height: 1400,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await this.interruptibleSleep(45);
+
+      const bounds = await session.page
+        .evaluate(() => {
+          const grid = document.querySelector('[data-his-active-grid="1"]');
+          if (!grid) return { top: 0, bottom: 1200 };
+          const r = grid.getBoundingClientRect();
+          return {
+            top: Math.round(r.top + window.scrollY),
+            bottom: Math.round(r.bottom + window.scrollY),
+          };
+        })
+        .catch(() => ({ top: 0, bottom: 1400 }));
+
+      const scrollTargetY =
+        sectionKind === 'property' ? 0 : Math.max(0, bounds.top - 140);
+      await session.page
+        .evaluate((y) => window.scrollTo(0, y), scrollTargetY)
+        .catch(() => undefined);
+
+      const rawH =
+        sectionKind === 'property'
+          ? Math.ceil(bounds.bottom + 180)
+          : Math.ceil(Math.max(800, bounds.bottom - bounds.top + 360));
+      const targetH = Math.min(Math.max(rawH, 1200), 4500);
+
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: 2560,
+        height: targetH,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await session.page
+        .evaluate((y) => window.scrollTo(0, y), scrollTargetY)
+        .catch(() => undefined);
+      await this.interruptibleSleep(45);
+
+      this.addLog(
+        'info',
+        `🖥️ [Zero-Lag Mode] Viewport 1:1 vừa khít (2560×${targetH}, ẩn ${hiddenCount} khung khác, tắt animation).`,
+      );
+      return targetH;
+    } catch (err) {
+      this.logger.warn(
+        `Không đặt được Tight Virtual Viewport CDP: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return 0;
+    }
+  }
+
+  /**
+   * Single `page.evaluate()` snapshot (< 5ms) returning ordered keys and 1:1 bounding boxes
+   * for ONLY the isolated active section. Zero Playwright `locator` loops or React Fiber scans.
+   */
+  private async readActiveSectionSnapshot(
+    page: Page,
+    params: { sectionDomIndex: number; expectedCardKeys: string[] },
+  ): Promise<{
+    keys: string[];
+    rects: Array<{
+      left: number;
+      top: number;
+      width: number;
+      height: number;
+      bottom: number;
+      absTop: number;
+    }>;
+    vh: number;
+    scrollY: number;
+    sectionBottomAbs: number;
+  }> {
+    return page
+      .evaluate(({ sectionDomIndex, expectedCardKeys }) => {
+        const readImgUrl = (img: HTMLImageElement): string => {
+          const candidates = [
+            img.currentSrc,
+            img.src,
+            img.getAttribute('data-src'),
+            img.getAttribute('data-original'),
+            img.getAttribute('data-lazy-src'),
+          ];
+          for (const c of candidates) {
+            const clean = (c || '').trim();
+            if (clean && !clean.startsWith('data:')) return clean;
+          }
+          const srcset = (img.getAttribute('srcset') || '').trim();
+          if (srcset) {
+            const first = srcset.split(',')[0]?.trim().split(/\s+/)[0];
+            if (first && !first.startsWith('data:')) return first;
+          }
+          return '';
+        };
+
+        const normKey = (src: string): string => {
+          const clean = String(src || '').trim();
+          if (!clean) return '';
+          let cand = clean;
+          if (cand.startsWith('//')) cand = `https:${cand}`;
+          else if (
+            !/^[a-z][a-z0-9+.-]*:\/\//i.test(cand) &&
+            /^[a-z0-9-]+(?:\.[a-z0-9-]+)+\//i.test(cand)
+          ) {
+            cand = `https://${cand}`;
+          }
+          try {
+            const u = new URL(cand, 'https://portal.agoda.com');
+            return `${u.hostname.toLowerCase().replace(/^pix\d+\./, 'pix.').replace(/^q-xx\./, 'pix.')}${u.pathname}`.toLowerCase();
+          } catch {
+            return clean
+              .replace(/^https?:\/\//i, '')
+              .split(/[?#]/)[0]
+              .replace(/^(?:pix\d+|q-xx)\./i, 'pix.')
+              .toLowerCase();
+          }
+        };
+
+        const collectGridCards = (grid: HTMLElement) => {
+          const imgs = Array.from(
+            grid.querySelectorAll('img'),
+          ) as HTMLImageElement[];
+          const seenRoots = new Set<HTMLElement>();
+          const items: Array<{
+            key: string;
+            rect: {
+              left: number;
+              top: number;
+              width: number;
+              height: number;
+              bottom: number;
+              absTop: number;
+            };
+            absLeft: number;
+          }> = [];
+
+          for (const img of imgs) {
+            if (img.closest('header, nav, footer, .navbar, [role="dialog"]')) {
+              continue;
+            }
+            const src = readImgUrl(img);
+            if (!src || /(logo|avatar|icon|sprite|flag|\.svg($|\?))/i.test(src)) {
+              continue;
+            }
+            const ir = img.getBoundingClientRect();
+            if (ir.width < 95 || ir.height < 70 || ir.width > 680) continue;
+
+            let cardRoot: HTMLElement = img.parentElement || img;
+            let cur: HTMLElement | null = img.parentElement;
+            for (let up = 0; up < 9 && cur && cur !== grid; up++) {
+              if (cur.parentElement === grid) {
+                cardRoot = cur;
+                break;
+              }
+              const cr = cur.getBoundingClientRect();
+              if (cr.width <= ir.width * 2.3) {
+                cardRoot = cur;
+              }
+              cur = cur.parentElement;
+            }
+
+            if (seenRoots.has(cardRoot)) continue;
+            seenRoots.add(cardRoot);
+
+            const cr = cardRoot.getBoundingClientRect();
+            const absTop = cr.top + window.scrollY;
+            items.push({
+              key: normKey(src),
+              rect: {
+                left: cr.left,
+                top: cr.top,
+                width: cr.width,
+                height: cr.height,
+                bottom: cr.bottom,
+                absTop,
+              },
+              absLeft: cr.left + window.scrollX,
+            });
+          }
+
+          items.sort((a, b) =>
+            Math.abs(a.rect.absTop - b.rect.absTop) < 40
+              ? a.absLeft - b.absLeft
+              : a.rect.absTop - b.rect.absTop,
+          );
+          return items;
+        };
+
+        let activeGrid = document.querySelector(
+          '[data-his-active-grid="1"]',
+        ) as HTMLElement | null;
+        let items = activeGrid ? collectGridCards(activeGrid) : [];
+
+        if (items.length === 0) {
+          const allImgs = Array.from(
+            document.querySelectorAll('img'),
+          ) as HTMLImageElement[];
+          const validImgs: Array<{
+            img: HTMLImageElement;
+            rect: DOMRect;
+            src: string;
+          }> = [];
+          for (const img of allImgs) {
+            if (img.closest('header, nav, footer, .navbar, [role="dialog"]')) {
+              continue;
+            }
+            const src = readImgUrl(img);
+            if (!src || /(logo|avatar|icon|sprite|flag|\.svg($|\?))/i.test(src)) {
+              continue;
+            }
+            const ir = img.getBoundingClientRect();
+            if (ir.width < 95 || ir.height < 70 || ir.width > 680) continue;
+            validImgs.push({ img, rect: ir, src });
+          }
+
+          const ancestorCount = new Map<HTMLElement, number>();
+          for (const v of validImgs) {
+            let p: HTMLElement | null = v.img.parentElement;
+            for (let d = 0; d < 10 && p; d++) {
+              if (p === document.body || p === document.documentElement) break;
+              ancestorCount.set(p, (ancestorCount.get(p) || 0) + 1);
+              p = p.parentElement;
+            }
+          }
+
+          const grids = new Map<HTMLElement, string[]>();
+          for (const { img, rect: ir, src } of validImgs) {
+            let cur: HTMLElement | null = img.parentElement;
+            let singleCard: HTMLElement = cur || img;
+            let grid: HTMLElement | null = null;
+            for (let step = 0; step < 9 && cur; step++) {
+              if (cur === document.body || cur === document.documentElement) {
+                break;
+              }
+              const cnt = ancestorCount.get(cur) || 0;
+              const cr = cur.getBoundingClientRect();
+              if (cnt === 1 && cr.width <= ir.width * 2.3) {
+                singleCard = cur;
+                cur = cur.parentElement;
+                continue;
+              }
+              if (cnt >= 2) {
+                grid = cur;
+                break;
+              }
+              cur = cur.parentElement;
+            }
+            if (!grid) grid = singleCard.parentElement || document.body;
+            const arr = grids.get(grid) || [];
+            arr.push(normKey(src));
+            grids.set(grid, arr);
+          }
+
+          const sortedGrids = Array.from(grids.entries())
+            .map(([g, ks]) => ({
+              g,
+              ks,
+              top: g.getBoundingClientRect().top + window.scrollY,
+            }))
+            .sort((a, b) => a.top - b.top);
+
+          const keySet = new Set(expectedCardKeys.map((k) => normKey(k)));
+          let bestGrid = sortedGrids[sectionDomIndex]?.g || sortedGrids[0]?.g;
+          let bestHits = -1;
+          for (const entry of sortedGrids) {
+            let hits = 0;
+            for (const k of entry.ks) {
+              if (keySet.has(k)) hits += 1;
+            }
+            if (hits > bestHits) {
+              bestHits = hits;
+              bestGrid = entry.g;
+            }
+          }
+
+          if (bestGrid) {
+            activeGrid = bestGrid;
+            activeGrid.setAttribute('data-his-active-grid', '1');
+            items = collectGridCards(activeGrid);
+          }
+        }
+
+        const sectionBottomAbs = activeGrid
+          ? activeGrid.getBoundingClientRect().bottom + window.scrollY
+          : 0;
+
+        return {
+          keys: items.map((it) => it.key),
+          rects: items.map((it) => it.rect),
+          vh: window.innerHeight || 1200,
+          scrollY: window.scrollY,
+          sectionBottomAbs,
+        };
+      }, params)
+      .catch(() => ({
+        keys: [],
+        rects: [],
+        vh: 1200,
+        scrollY: 0,
+        sectionBottomAbs: 0,
+      }));
+  }
+
+  /**
+   * 3-Point Raw CDP Teleport drag (~155ms total on first pass, adaptive 3-step cushion on retry).
+   * Jumps cleanly from safe handle `(startX, startY)` straight to target `(dropX, dropY)` without
+   * dragging through intermediate grid rows.
+   */
+  private async dispatchCdpTeleportDrag(
+    session: AgodaSessionHandle,
+    pt: { startX: number; startY: number; nudgeX: number; nudgeY: number; dropX: number; dropY: number },
+    retryAttempt: number,
+  ): Promise<void> {
+    if (!session.cdpSession && !session.page.isClosed()) {
+      session.cdpSession = await session.page
+        .context()
+        .newCDPSession(session.page)
+        .catch(() => null);
+    }
+    const cdp = session.cdpSession || this.activeCdpSession;
+    const sx = Math.round(pt.startX);
+    const sy = Math.round(pt.startY);
+    const nx = Math.round(pt.nudgeX);
+    const ny = Math.round(pt.nudgeY);
+    const dx = Math.round(pt.dropX);
+    const dy = Math.round(pt.dropY);
+
+    if (!cdp) {
+      await session.page.mouse.move(sx, sy);
+      await session.page.mouse.down();
+      await this.interruptibleSleep(25);
+      await session.page.mouse.move(nx, ny, { steps: 2 });
+      await this.interruptibleSleep(25);
+      await session.page.mouse.move(dx, dy, { steps: retryAttempt === 0 ? 1 : 3 });
+      await this.interruptibleSleep(retryAttempt === 0 ? 55 : 100);
+      await session.page.mouse.up().catch(() => undefined);
+      await this.interruptibleSleep(retryAttempt === 0 ? 50 : 100);
+      return;
+    }
+
+    await cdp.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x: sx,
+      y: sy,
+      buttons: 0,
+    });
+    await cdp.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x: sx,
+      y: sy,
+      button: 'left',
+      buttons: 1,
+      clickCount: 1,
+    });
+    await this.interruptibleSleep(25);
+    await cdp.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x: nx,
+      y: ny,
+      button: 'left',
+      buttons: 1,
+    });
+    await this.interruptibleSleep(retryAttempt === 0 ? 25 : 35);
+
+    if (retryAttempt === 0) {
+      await cdp.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: dx + 8,
+        y: dy,
+        button: 'left',
+        buttons: 1,
+      });
+      await cdp.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: dx,
+        y: dy,
+        button: 'left',
+        buttons: 1,
+      });
+      await this.interruptibleSleep(55);
+      await cdp.send('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        x: dx,
+        y: dy,
+        button: 'left',
+        buttons: 0,
+        clickCount: 1,
+      });
+      await this.interruptibleSleep(50);
+    } else {
+      for (const offset of [24, 12, 0]) {
+        await cdp.send('Input.dispatchMouseEvent', {
+          type: 'mouseMoved',
+          x: dx + offset,
+          y: dy,
+          button: 'left',
+          buttons: 1,
+        });
+        if (offset > 0) await this.interruptibleSleep(20);
+      }
+      await this.interruptibleSleep(100);
+      await cdp.send('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        x: dx,
+        y: dy,
+        button: 'left',
+        buttons: 0,
+        clickCount: 1,
+      });
+      await this.interruptibleSleep(100);
+    }
+  }
+
+  /**
+   * Executes a single ultra-fast card relocation using <5ms single-evaluate snapshots,
+   * Raw CDP 3-Point Teleport, and strict anchor/index verification (with HTML5 fallback).
+   */
+  private async executeFastCardMove(
+    session: AgodaSessionHandle,
+    params: {
+      mode: 'lis' | 'strict';
+      sectionDomIndex: number;
+      targetPhotoKeys: string[];
+      moveKey: string;
+      targetIdx?: number;
+      anchorSet?: Set<string>;
+      initialSnapshot?: Awaited<ReturnType<AgodaSorterService['readActiveSectionSnapshot']>>;
+    },
+  ): Promise<{
+    ok: boolean;
+    alreadyOrdered?: boolean;
+    moved: boolean;
+    noMove: boolean;
+    fromIdx: number;
+    actualIndex: number;
+    anchorsIntact: boolean;
+    firstBrokenPrefixIdx: number;
+    method: 'pointer' | 'html5' | 'none';
+    afterSnapshot: Awaited<ReturnType<AgodaSorterService['readActiveSectionSnapshot']>>;
+  }> {
+    const { mode, sectionDomIndex, targetPhotoKeys, moveKey } = params;
+    let currentSnap =
+      params.initialSnapshot ||
+      (await this.readActiveSectionSnapshot(session.page, {
+        sectionDomIndex,
+        expectedCardKeys: targetPhotoKeys,
+      }));
+
+    let anyDomChange = false;
+    let firstFromIdx = -1;
+    let lastMethod: 'pointer' | 'html5' | 'none' = 'none';
+    let lastAnchorsIntact = true;
+    let lastBrokenPrefix = -1;
+    let lastActualIdx = -1;
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      this.checkStop();
+      if (attempt > 0) {
+        currentSnap = await this.readActiveSectionSnapshot(session.page, {
+          sectionDomIndex,
+          expectedCardKeys: targetPhotoKeys,
+        });
+      }
+
+      const fromIdx = currentSnap.keys.indexOf(moveKey);
+      if (firstFromIdx === -1) firstFromIdx = fromIdx;
+      if (fromIdx === -1) {
+        return {
+          ok: false,
+          moved: anyDomChange,
+          noMove: !anyDomChange,
+          fromIdx,
+          actualIndex: -1,
+          anchorsIntact: lastAnchorsIntact,
+          firstBrokenPrefixIdx: -1,
+          method: lastMethod,
+          afterSnapshot: currentSnap,
+        };
+      }
+
+      let dstIdx = params.targetIdx ?? 0;
+      let insertSide: 'before' | 'after' | undefined;
+      let prevAnchorKey: string | null = null;
+      let nextAnchorKey: string | null = null;
+
+      if (mode === 'lis' && params.anchorSet) {
+        const instr = computeNextLisMoveInstruction(
+          currentSnap.keys,
+          targetPhotoKeys,
+          params.anchorSet,
+          moveKey,
+        );
+        if (!instr) {
+          return {
+            ok: false,
+            moved: anyDomChange,
+            noMove: !anyDomChange,
+            fromIdx,
+            actualIndex: fromIdx,
+            anchorsIntact: true,
+            firstBrokenPrefixIdx: -1,
+            method: lastMethod,
+            afterSnapshot: currentSnap,
+          };
+        }
+        if (instr.alreadyOrdered) {
+          return {
+            ok: true,
+            alreadyOrdered: true,
+            moved: anyDomChange,
+            noMove: false,
+            fromIdx,
+            actualIndex: fromIdx,
+            anchorsIntact: true,
+            firstBrokenPrefixIdx: -1,
+            method: lastMethod,
+            afterSnapshot: currentSnap,
+          };
+        }
+        dstIdx = instr.anchorIdx;
+        insertSide = instr.insertSide;
+        prevAnchorKey = instr.prevAnchorKey;
+        nextAnchorKey = instr.nextAnchorKey;
+      } else {
+        const preStrict = verifyStrictTargetMove(
+          currentSnap.keys,
+          targetPhotoKeys,
+          dstIdx,
+        );
+        if (preStrict.exactMatch) {
+          return {
+            ok: true,
+            alreadyOrdered: true,
+            moved: anyDomChange,
+            noMove: false,
+            fromIdx,
+            actualIndex: dstIdx,
+            anchorsIntact: true,
+            firstBrokenPrefixIdx: -1,
+            method: lastMethod,
+            afterSnapshot: currentSnap,
+          };
+        }
+        if (fromIdx === dstIdx && preStrict.firstBrokenPrefixIdx !== -1) {
+          return {
+            ok: false,
+            moved: anyDomChange,
+            noMove: false,
+            fromIdx,
+            actualIndex: fromIdx,
+            anchorsIntact: false,
+            firstBrokenPrefixIdx: preStrict.firstBrokenPrefixIdx,
+            method: lastMethod,
+            afterSnapshot: currentSnap,
+          };
+        }
+        insertSide = fromIdx > dstIdx ? 'before' : 'after';
+      }
+
+      let srcRect = currentSnap.rects[fromIdx];
+      let dstRect = currentSnap.rects[dstIdx];
+      if (!srcRect || !dstRect) {
+        return {
+          ok: false,
+          moved: anyDomChange,
+          noMove: !anyDomChange,
+          fromIdx,
+          actualIndex: fromIdx,
+          anchorsIntact: lastAnchorsIntact,
+          firstBrokenPrefixIdx: -1,
+          method: lastMethod,
+          afterSnapshot: currentSnap,
+        };
+      }
+
+      const inSafeBand = (r: { top: number; bottom: number }, vh: number) =>
+        r.top >= 80 && r.bottom <= vh - 16;
+
+      if (
+        !inSafeBand(srcRect, currentSnap.vh) ||
+        !inSafeBand(dstRect, currentSnap.vh)
+      ) {
+        const scrollTopTarget = Math.max(
+          0,
+          Math.round(Math.min(srcRect.absTop, dstRect.absTop) - 160),
+        );
+        await session.page
+          .evaluate((y) => window.scrollTo(0, y), scrollTopTarget)
+          .catch(() => undefined);
+        await this.interruptibleSleep(45);
+        currentSnap = await this.readActiveSectionSnapshot(session.page, {
+          sectionDomIndex,
+          expectedCardKeys: targetPhotoKeys,
+        });
+        srcRect = currentSnap.rects[currentSnap.keys.indexOf(moveKey)];
+        dstRect = currentSnap.rects[dstIdx];
+        if (!srcRect || !dstRect) {
+          return {
+            ok: false,
+            moved: anyDomChange,
+            noMove: !anyDomChange,
+            fromIdx,
+            actualIndex: fromIdx,
+            anchorsIntact: lastAnchorsIntact,
+            firstBrokenPrefixIdx: -1,
+            method: lastMethod,
+            afterSnapshot: currentSnap,
+          };
+        }
+      }
+
+      const pt = computeDirectionalDropPoint(
+        srcRect,
+        dstRect,
+        fromIdx,
+        dstIdx,
+        attempt,
+        insertSide,
+      );
+
+      await this.dispatchCdpTeleportDrag(session, pt, attempt);
+      lastMethod = 'pointer';
+
+      let afterSnap = await this.readActiveSectionSnapshot(session.page, {
+        sectionDomIndex,
+        expectedCardKeys: targetPhotoKeys,
+      });
+
+      const evaluateSnap = (
+        snapToCheck: typeof afterSnap,
+      ): { ok: boolean; actualIndex: number; anchorsIntact: boolean; firstBrokenPrefixIdx: number } => {
+        if (mode === 'lis' && params.anchorSet) {
+          const v = verifyLisAnchorMove(
+            snapToCheck.keys,
+            targetPhotoKeys,
+            params.anchorSet,
+            moveKey,
+            fromIdx,
+            prevAnchorKey,
+            nextAnchorKey,
+          );
+          return {
+            ok: v.ok,
+            actualIndex: v.actualIndex,
+            anchorsIntact: v.anchorsIntact,
+            firstBrokenPrefixIdx: -1,
+          };
+        }
+        const st = verifyStrictTargetMove(
+          snapToCheck.keys,
+          targetPhotoKeys,
+          dstIdx,
+        );
+        return {
+          ok: st.exactMatch,
+          actualIndex: st.actualIndex,
+          anchorsIntact: st.firstBrokenPrefixIdx === -1,
+          firstBrokenPrefixIdx: st.firstBrokenPrefixIdx,
+        };
+      };
+
+      let checkRes = evaluateSnap(afterSnap);
+      if (checkRes.ok) {
+        return {
+          ok: true,
+          moved: true,
+          noMove: false,
+          fromIdx,
+          actualIndex: checkRes.actualIndex,
+          anchorsIntact: true,
+          firstBrokenPrefixIdx: -1,
+          method: 'pointer',
+          afterSnapshot: afterSnap,
+        };
+      }
+
+      if (checkRes.actualIndex === fromIdx && attempt === 0) {
+        const dropRatio = insertSide === 'before' ? 0.28 : 0.72;
+        await this.dispatchHtml5SectionDrag(session.page, {
+          sectionDomIndex,
+          expectedCardKeys: targetPhotoKeys,
+          sKey: moveKey,
+          dKey: afterSnap.keys[dstIdx] || '',
+          sPhotoId: '',
+          dstIdx,
+          dropXRatio: dropRatio,
+        });
+        await this.interruptibleSleep(120);
+
+        afterSnap = await this.readActiveSectionSnapshot(session.page, {
+          sectionDomIndex,
+          expectedCardKeys: targetPhotoKeys,
+        });
+        checkRes = evaluateSnap(afterSnap);
+        if (checkRes.ok) {
+          return {
+            ok: true,
+            moved: true,
+            noMove: false,
+            fromIdx,
+            actualIndex: checkRes.actualIndex,
+            anchorsIntact: true,
+            firstBrokenPrefixIdx: -1,
+            method: 'html5',
+            afterSnapshot: afterSnap,
+          };
+        }
+        if (checkRes.actualIndex === fromIdx) {
+          return {
+            ok: false,
+            moved: anyDomChange,
+            noMove: true,
+            fromIdx,
+            actualIndex: fromIdx,
+            anchorsIntact: checkRes.anchorsIntact,
+            firstBrokenPrefixIdx: checkRes.firstBrokenPrefixIdx,
+            method: 'none',
+            afterSnapshot: afterSnap,
+          };
+        }
+        lastMethod = 'html5';
+      }
+
+      if (checkRes.actualIndex !== fromIdx) {
+        anyDomChange = true;
+      }
+      currentSnap = afterSnap;
+      lastAnchorsIntact = checkRes.anchorsIntact;
+      lastBrokenPrefix = checkRes.firstBrokenPrefixIdx;
+      lastActualIdx = checkRes.actualIndex;
+
+      if (!checkRes.anchorsIntact) {
+        return {
+          ok: false,
+          moved: true,
+          noMove: false,
+          fromIdx,
+          actualIndex: checkRes.actualIndex,
+          anchorsIntact: false,
+          firstBrokenPrefixIdx: checkRes.firstBrokenPrefixIdx,
+          method: lastMethod,
+          afterSnapshot: afterSnap,
+        };
+      }
+    }
+
+    return {
+      ok: false,
+      moved: anyDomChange,
+      noMove: !anyDomChange,
+      fromIdx: firstFromIdx,
+      actualIndex: lastActualIdx,
+      anchorsIntact: lastAnchorsIntact,
+      firstBrokenPrefixIdx: lastBrokenPrefix,
+      method: lastMethod,
+      afterSnapshot: currentSnap,
+    };
+  }
+
   private async clickSaveButtonIfPresent(page: Page): Promise<boolean> {
     const clicked = await page
       .evaluate(() => {
@@ -4103,6 +5121,7 @@ export class AgodaSorterService {
         agodaUrl: dto?.agodaUrl || this.state.agodaUrl,
         targetTabId: dto?.targetTabId,
       };
+      this.activePage = session.page;
 
       if (await this.isAgodaLoginRequired(session.page)) {
         this.state.status = 'login_required';
@@ -4121,79 +5140,63 @@ export class AgodaSorterService {
       );
       this.checkStop();
 
-      // Cuộn về đầu khung ở tỷ lệ chuẩn 1:1 và mở Viewport ảo CDP đủ bao phủ toàn khung
       if (sectionKind === 'property') {
         await session.page
           .evaluate(() => window.scrollTo(0, 0))
           .catch(() => undefined);
       }
-      await this.interruptibleSleep(120);
+      await this.interruptibleSleep(60);
 
-      const expectedCardKeySet = new Set(targetPhotoKeys.filter(Boolean));
       const sectionMeta = this.state.sections.find(
         (s) => s.sectionId === sectionId,
       );
       const sectionDomIndex = sectionMeta?.domSectionIndex ?? 0;
 
-      const preScanSections = await this.withSafePage(
-        session,
-        'Đo chiều cao khung ảnh',
-        (page) => this.scanLiveAgodaSections(page),
-      );
-      const preSec = this.resolveMatchingLiveSection(
-        preScanSections,
-        sectionId,
+      // TẦNG 4: Cô lập DOM (Zero-Lag Mode: ẩn các khung khác, tắt animation) + Viewport 2560px vừa khít 1:1
+      const isolation = await this.enableFastDndMode(session.page, {
         sectionDomIndex,
-        expectedCardKeySet,
-      );
-
-      // Tự ước lượng chiều cao Viewport ảo CDP (1920 x H) để chứa toàn bộ lưới ở zoom = 1
-      const rowsEst = Math.ceil(targetPhotoKeys.length / 6);
-      const estHeight =
-        preSec && preSec.cards.length > 0
-          ? Math.max(
-              preSec.containerTop + Math.max(2200, rowsEst * 290 + 600),
-              preSec.cards[preSec.cards.length - 1].box.top + 600,
-            )
-          : Math.max(3600, rowsEst * 300 + 600);
-
-      await this.applyVirtualViewportOverride(session, estHeight);
-      if (sectionKind === 'property') {
-        await session.page
-          .evaluate(() => window.scrollTo(0, 0))
-          .catch(() => undefined);
-      } else if (preSec && preSec.containerTop > 0) {
-        const roomTop = Math.max(0, Math.round(preSec.containerTop - 160));
-        await session.page
-          .evaluate((y) => window.scrollTo(0, y), roomTop)
-          .catch(() => undefined);
-      }
-      await this.interruptibleSleep(180);
-
-      const initialSections = await this.withSafePage(
+        expectedCardKeys: targetPhotoKeys,
+      });
+      await this.applyTightFastViewport(
         session,
-        'Đọc khung mục tiêu trên DOM (Viewport ảo 1:1)',
-        (page) => this.scanLiveAgodaSections(page),
+        sectionKind,
+        isolation.hiddenCount,
       );
-      const initialLiveSec = this.resolveMatchingLiveSection(
-        initialSections,
-        sectionId,
+      this.checkStop();
+
+      let currentSnap = await this.readActiveSectionSnapshot(session.page, {
         sectionDomIndex,
-        expectedCardKeySet,
-      );
-      if (!initialLiveSec) {
+        expectedCardKeys: targetPhotoKeys,
+      });
+      if (currentSnap.keys.length === 0) {
         throw new Error(
           `Không tìm thấy khu vực ảnh "${sectionTitle}" trên trang Agoda hiện tại.`,
         );
       }
 
-      const initialKeys = initialLiveSec.cards.map((c) => normalizePhotoKey(c));
-      const initialAudit = auditSectionOrderMatch(initialKeys, targetPhotoKeys);
-      const totalMovesNeeded = initialAudit.mismatchedIndices.length;
+      const N = targetPhotoKeys.length;
+      const orderedByKey = new Map<string, AgodaPhotoItem>();
+      for (let i = 0; i < N; i++) {
+        const k = targetPhotoKeys[i];
+        if (k && orderedItems[i] && !orderedByKey.has(k)) {
+          orderedByKey.set(k, orderedItems[i]);
+        }
+      }
 
-      this.state.totalMovesNeeded = totalMovesNeeded;
+      // TẦNG 3: Lập kế hoạch LIS O(N log N) để chỉ kéo số lượng ảnh tối thiểu
+      let lisPlan = computeLisAnchorPlan(currentSnap.keys, targetPhotoKeys);
+      const anchorSet = new Set<string>(lisPlan.lisKeys);
+      const initialMinMoves = lisPlan.keysToMove.length;
+
+      this.state.totalMovesNeeded = initialMinMoves;
+      this.state.totalApplySteps = initialMinMoves > 0 ? initialMinMoves : N;
       this.state.phaseProgressPct = 10;
       this.emitState();
+
+      this.addLog(
+        'info',
+        `⚡ Tối ưu thuật toán LIS: Chỉ cần di chuyển tối thiểu ${initialMinMoves}/${N} ảnh (giữ nguyên ${lisPlan.lisKeys.length} ảnh đã đúng trật tự tương đối).`,
+      );
 
       const hasAiSortBanner = await this.detectAgodaAiSortBanner(session.page);
       if (hasAiSortBanner) {
@@ -4203,7 +5206,7 @@ export class AgodaSorterService {
         );
       }
 
-      // Theo dõi XHR/fetch ngầm để biết chắc Agoda đã lưu thứ tự xong & phát hiện API Replay (Tầng A)
+      // TẦNG 2: Theo dõi XHR/fetch POST|PUT|PATCH tới agoda.com (tuyệt đối chặn delete/remove)
       const capturedRequests: CapturedJsonRequest[] = [];
       let inFlightReorderCount = 0;
       const inFlightSet = new Set<PwRequest>();
@@ -4215,7 +5218,7 @@ export class AgodaSorterService {
         }
         const reqUrl = req.url();
         if (!this.isAgodaExtranetUrl(reqUrl)) return;
-        if (/delete|remove|trash/i.test(reqUrl)) return;
+        if (/delete|remove|trash|unassign|unlink|detach/i.test(reqUrl)) return;
         inFlightSet.add(req);
         inFlightReorderCount = inFlightSet.size;
 
@@ -4223,6 +5226,8 @@ export class AgodaSorterService {
         if (!postData) return;
         try {
           const parsedBody = JSON.parse(postData) as unknown;
+          if (!isSafeReorderApiRequest(reqUrl, parsedBody)) return;
+
           const allHeaders = req.headers();
           const safeHeaders: Record<string, string> = {};
           for (const [hk, hv] of Object.entries(allHeaders)) {
@@ -4263,242 +5268,278 @@ export class AgodaSorterService {
 
       try {
         let usedApiReplay = false;
+        let apiReplayAttempted = false;
         let movedSuccessCount = 0;
         let consecutiveNoMoveSecondary = 0;
         let aiSortLocked = false;
-        let prefixRewindCount = 0;
-        const MAX_PREFIX_REWINDS = 25;
-        const N = targetPhotoKeys.length;
+        let lisRecomputeCount = 0;
 
-        const runSequentialPass = async (
-          passLabel: string,
-          startIndex = 0,
-        ): Promise<void> => {
-          for (let targetIdx = startIndex; targetIdx < N; targetIdx++) {
-            this.checkStop();
-            const desiredKey = targetPhotoKeys[targetIdx];
-            const desiredItem = orderedItems[targetIdx];
-            if (!desiredKey || !desiredItem) continue;
-
-            const liveSections = await this.withSafePage(
-              session!,
-              `${passLabel} #${targetIdx + 1}`,
-              (page) => this.scanLiveAgodaSections(page),
-            );
-            const liveSec = this.resolveMatchingLiveSection(
-              liveSections,
-              sectionId,
-              initialLiveSec.domSectionIndex,
-              expectedCardKeySet,
-            );
-            const liveKeys = (liveSec?.cards || []).map((c) =>
-              normalizePhotoKey(c),
-            );
-
-            // Đã nằm đúng vị trí -> Bỏ qua ngay (0ms)
-            if (liveKeys[targetIdx] === desiredKey) {
-              this.state.appliedCount = targetIdx + 1;
-              this.state.phaseProgressPct = Math.min(
-                92,
-                10 + Math.round(((targetIdx + 1) / Math.max(1, N)) * 82),
-              );
-              this.state.step = `⚡ [${passLabel}] Vị trí #${targetIdx + 1}/${N} đã khớp sẵn (bỏ qua 0ms)...`;
-              this.emitState();
-              continue;
-            }
-
-            const tierLabel =
-              desiredItem.sectionKind === 'room' && desiredItem.roomTier
-                ? AGODA_ROOM_TIER_META[desiredItem.roomTier]?.shortLabelVi ||
-                  desiredItem.roomTier
-                : AGODA_TIER_META[desiredItem.tier]?.shortLabelVi ||
-                  desiredItem.tier;
-
-            this.state.step = `🖱️ [${passLabel}] Đang xếp [${sectionTitle}] vị trí #${targetIdx + 1}/${N} (${tierLabel})...`;
-            this.emitState();
-
-            const placeRes = await this.placeCardAtTargetIndex(session!, {
-              sectionId,
-              sectionDomIndex: liveSec?.domSectionIndex ?? sectionDomIndex,
-              expectedCardKeys: targetPhotoKeys,
-              targetPhotoKeys,
-              targetIdx,
-              desiredKey,
-              desiredPhotoId: desiredItem.photoId,
-            });
-
-            if (placeRes.ok) {
-              movedSuccessCount += 1;
-              consecutiveNoMoveSecondary = 0;
-              this.state.movedSuccessCount = movedSuccessCount;
-              this.state.applyMethod = 'drag_drop';
-            } else if (
-              placeRes.firstBrokenPrefixIdx !== -1 &&
-              prefixRewindCount < MAX_PREFIX_REWINDS
-            ) {
-              prefixRewindCount += 1;
-              consecutiveNoMoveSecondary = 0;
-              this.state.movedSuccessCount = movedSuccessCount;
-              targetIdx = Math.max(-1, placeRes.firstBrokenPrefixIdx - 1);
-              continue;
-            } else if (placeRes.noMove) {
-              if (targetIdx === 0) {
-                this.state.step =
-                  '⭐ Kéo thả vị trí #1 bị chặn — Đang bấm trực tiếp "Đặt làm ảnh chính"...';
-                this.emitState();
-                const mainRes = await this.withSafePage(
-                  session!,
-                  'Đặt làm ảnh chính (#1)',
-                  (page) =>
-                    this.trySetMainPhotoViaUi(page, {
-                      sectionId,
-                      sectionDomIndex,
-                      expectedCardKeys: targetPhotoKeys,
-                      desiredMainItem: desiredItem,
-                    }),
-                );
-                if (mainRes.updated) {
-                  this.state.mainPhotoUpdated = true;
-                  this.addLog('success', `⭐ ${mainRes.detail}`);
-                } else {
-                  this.addLog('warn', `⚠️ ${mainRes.detail}`);
-                }
-              } else {
-                consecutiveNoMoveSecondary += 1;
-                if (
-                  consecutiveNoMoveSecondary >= 2 ||
-                  (consecutiveNoMoveSecondary >= 1 && hasAiSortBanner)
-                ) {
-                  aiSortLocked = true;
-                  this.state.aiSortLocked = true;
-                  this.addLog(
-                    'warn',
-                    '🔒 Trang Agoda đang bật khóa tự động sắp xếp các ảnh phụ bằng AI (kéo thả từ #2 trở đi không làm đổi DOM). Dừng kéo thả thừa.',
-                  );
-                  break;
-                }
-              }
-            }
-
-            // Kiểm tra Tầng A chỉ sau khi có ít nhất 1 lượt dịch chuyển thật thành công
-            if (
-              placeRes.ok &&
-              movedSuccessCount === 1 &&
-              capturedRequests.length > 0
-            ) {
-              await this.interruptibleSleep(500);
-              const allHavePhotoId = orderedItems.every((p) =>
-                Boolean(p.photoId),
-              );
-              if (allHavePhotoId) {
-                const targetIds = orderedItems.map((p) => p.photoId);
-                for (const cap of [...capturedRequests].reverse()) {
-                  const matchInfo = analyzeCapturedReorderRequest(
-                    cap.body,
-                    targetIds,
-                  );
-                  if (!matchInfo) continue;
-
-                  const replayedPayload = rebuildReorderPayload(
-                    cap.body,
-                    matchInfo,
-                    targetIds,
-                  );
-                  this.addLog(
-                    'info',
-                    `⚡ [Tầng A] Phát hiện API sắp xếp hàng loạt (${cap.method} ${cap.url.split('?')[0]}) — Đang tái phát ${targetIds.length} ảnh...`,
-                  );
-                  const replayRes = await session!.page
-                    .evaluate(
-                      async ({ url, method, headers, body }) => {
-                        const resp = await fetch(url, {
-                          method,
-                          headers,
-                          credentials: 'include',
-                          body: JSON.stringify(body),
-                        });
-                        return { ok: resp.ok, status: resp.status };
-                      },
-                      {
-                        url: cap.url,
-                        method: cap.method,
-                        headers: cap.headers,
-                        body: replayedPayload,
-                      },
-                    )
-                    .catch(() => ({ ok: false, status: 0 }));
-
-                  if (replayRes.ok) {
-                    usedApiReplay = true;
-                    this.state.applyMethod = 'api_replay';
-                    this.state.appliedCount = N;
-                    this.state.phaseProgressPct = 95;
-                    this.state.step = `⚡ [Tầng A] Đã gửi API sắp xếp toàn bộ ${N} ảnh trong [${sectionTitle}] (HTTP ${replayRes.status})!`;
-                    this.emitState();
-                    await session!.page
-                      .reload({ waitUntil: 'domcontentloaded', timeout: 25000 })
-                      .catch(() => undefined);
-                    await this.interruptibleSleep(1200);
-                    await this.applyVirtualViewportOverride(
-                      session!,
-                      estHeight,
-                    );
-                    this.addLog(
-                      'success',
-                      `✅ [Tầng A • API Replay] Đã áp dụng API cho ${N} ảnh trong [${sectionTitle}]!`,
-                    );
-                    break;
-                  }
-                }
-              }
-            }
-
-            if (usedApiReplay) break;
-
-            this.state.appliedCount = targetIdx + 1;
-            this.state.phaseProgressPct = Math.min(
-              92,
-              10 + Math.round(((targetIdx + 1) / Math.max(1, N)) * 82),
-            );
-            this.emitState();
-          }
-        };
-
-        await runSequentialPass('Xếp tuần tự');
-
-        // Chờ các XHR/fetch lưu thứ tự ngầm của Agoda hoàn tất (>= 800ms yên tĩnh)
         const waitServerSaveSettled = async () => {
-          const deadline = Date.now() + 4000;
-          await this.interruptibleSleep(800);
+          const deadline = Date.now() + 3000;
+          await this.interruptibleSleep(600);
           while (inFlightReorderCount > 0 && Date.now() < deadline) {
             this.checkStop();
-            await this.interruptibleSleep(150);
+            await this.interruptibleSleep(120);
           }
         };
 
-        const readCurrentAudit = async () => {
-          const secsNow = await this.withSafePage(
+        const tryTier2ApiReplay = async (): Promise<boolean> => {
+          const targetIds = orderedItems
+            .map((p) => String(p.photoId || '').trim())
+            .filter(Boolean);
+          const canMatchById = targetIds.length === N;
+
+          // Chờ tối đa 1200ms để bắt gói tin lưu thứ tự toàn khung do frontend Agoda gửi đi
+          const captureDeadline = Date.now() + 1200;
+          let chosenCap: CapturedJsonRequest | null = null;
+          let chosenMatch: ReturnType<typeof analyzeCapturedReorderRequest> =
+            null;
+
+          while (Date.now() < captureDeadline) {
+            this.checkStop();
+            for (const cap of [...capturedRequests].reverse()) {
+              if (!isSafeReorderApiRequest(cap.url, cap.body)) continue;
+              const m = analyzeCapturedReorderRequest(
+                cap.body,
+                canMatchById ? targetIds : [],
+                { strictExactSet: true, targetPhotoKeys },
+              );
+              if (m) {
+                chosenCap = cap;
+                chosenMatch = m;
+                break;
+              }
+            }
+            if (chosenCap && chosenMatch) break;
+            await this.interruptibleSleep(100);
+          }
+
+          if (!chosenCap || !chosenMatch) {
+            return false;
+          }
+
+          const replayedPayload = rebuildReorderPayload(
+            chosenCap.body,
+            chosenMatch,
+            targetIds,
+            targetPhotoKeys,
+          );
+          this.addLog(
+            'info',
+            `⚡ [Tầng 2 • O(1) API Replay] Bắt được gói tin sắp xếp toàn khung ${N} ảnh (${chosenCap.method} ${chosenCap.url.split('?')[0]}) — Đang phát lại thứ tự chuẩn 100%...`,
+          );
+          this.state.step = `⚡ [Tầng 2 • O(1)] Đang phát lại API sắp xếp ${N} ảnh...`;
+          this.emitState();
+
+          const replayRes = await session!.page
+            .evaluate(
+              async ({ url, method, headers, body }) => {
+                const resp = await fetch(url, {
+                  method,
+                  headers,
+                  credentials: 'include',
+                  body: JSON.stringify(body),
+                });
+                return { ok: resp.ok, status: resp.status };
+              },
+              {
+                url: chosenCap.url,
+                method: chosenCap.method,
+                headers: chosenCap.headers,
+                body: replayedPayload,
+              },
+            )
+            .catch(() => ({ ok: false, status: 0 }));
+
+          if (!replayRes.ok) {
+            return false;
+          }
+
+          await this.interruptibleSleep(250);
+          await session!.page
+            .reload({ waitUntil: 'domcontentloaded', timeout: 25000 })
+            .catch(() => undefined);
+
+          const reloadDeadline = Date.now() + 5000;
+          while (Date.now() < reloadDeadline) {
+            this.checkStop();
+            const probe = await this.readActiveSectionSnapshot(session!.page, {
+              sectionDomIndex,
+              expectedCardKeys: targetPhotoKeys,
+            });
+            if (probe.keys.length >= Math.min(N, 3)) break;
+            await this.interruptibleSleep(180);
+          }
+
+          const reIso = await this.enableFastDndMode(session!.page, {
+            sectionDomIndex,
+            expectedCardKeys: targetPhotoKeys,
+          });
+          await this.applyTightFastViewport(
             session!,
-            'Đối chiếu thứ tự cuối trên DOM',
-            (page) => this.scanLiveAgodaSections(page),
+            sectionKind,
+            reIso.hiddenCount,
           );
-          const secNow = this.resolveMatchingLiveSection(
-            secsNow,
-            sectionId,
-            initialLiveSec.domSectionIndex,
-            expectedCardKeySet,
+
+          currentSnap = await this.readActiveSectionSnapshot(session!.page, {
+            sectionDomIndex,
+            expectedCardKeys: targetPhotoKeys,
+          });
+          const postReplayAudit = auditSectionOrderMatch(
+            currentSnap.keys,
+            targetPhotoKeys,
           );
-          const domKeysNow = (secNow?.cards || []).map((c) =>
-            normalizePhotoKey(c),
+
+          if (postReplayAudit.exactMatches === postReplayAudit.total) {
+            usedApiReplay = true;
+            this.state.applyMethod = 'api_replay';
+            this.state.appliedCount = this.state.totalApplySteps;
+            this.state.phaseProgressPct = 95;
+            this.addLog(
+              'success',
+              `✅ [Tầng 2 • O(1) API Replay] Thành công (HTTP ${replayRes.status}) — Khớp ${postReplayAudit.exactMatches}/${postReplayAudit.total} ảnh trong [${sectionTitle}]!`,
+            );
+            return true;
+          }
+
+          // Nếu API Replay chưa áp dụng toàn phần -> làm mới tập neo LIS và tiếp tục mượt mà bằng Tầng 3 + 4
+          this.addLog(
+            'info',
+            `ℹ️ API Replay trả HTTP ${replayRes.status} (khớp ${postReplayAudit.exactMatches}/${postReplayAudit.total}) — tự động chuyển tiếp Tầng 3 + Tầng 4 để đạt 100%.`,
           );
-          return auditSectionOrderMatch(domKeysNow, targetPhotoKeys);
+          lisPlan = computeLisAnchorPlan(currentSnap.keys, targetPhotoKeys);
+          anchorSet.clear();
+          for (const k of lisPlan.lisKeys) anchorSet.add(k);
+          return false;
+        };
+
+        // VÒNG CHÍNH TẦNG 3 + TẦNG 4: Chỉ di chuyển các ảnh nằm ngoài LIS bằng CDP Teleport 3 điểm
+        const totalQueue = lisPlan.keysToMove.length;
+        for (let moveIdx = 0; moveIdx < totalQueue; moveIdx++) {
+          this.checkStop();
+          if (usedApiReplay || aiSortLocked) break;
+
+          const moveKey = lisPlan.keysToMove[moveIdx];
+          if (!moveKey) continue;
+          if (anchorSet.has(moveKey)) {
+            this.state.appliedCount = moveIdx + 1;
+            continue;
+          }
+
+          const desiredItem =
+            orderedByKey.get(moveKey) ||
+            orderedItems[targetPhotoKeys.indexOf(moveKey)] ||
+            orderedItems[0];
+          const tierLabel =
+            desiredItem?.sectionKind === 'room' && desiredItem.roomTier
+              ? AGODA_ROOM_TIER_META[desiredItem.roomTier]?.shortLabelVi ||
+                desiredItem.roomTier
+              : desiredItem
+                ? AGODA_TIER_META[desiredItem.tier]?.shortLabelVi ||
+                  desiredItem.tier
+                : '';
+
+          this.state.step = `⚡ [LIS ${moveIdx + 1}/${totalQueue}] Đang xếp [${sectionTitle}]${tierLabel ? ` (${tierLabel})` : ''}...`;
+          this.emitState();
+
+          const moveRes = await this.executeFastCardMove(session!, {
+            mode: 'lis',
+            sectionDomIndex,
+            targetPhotoKeys,
+            moveKey,
+            anchorSet,
+            initialSnapshot: currentSnap,
+          });
+          currentSnap = moveRes.afterSnapshot;
+
+          if (moveRes.alreadyOrdered) {
+            anchorSet.add(moveKey);
+          } else if (moveRes.ok) {
+            anchorSet.add(moveKey);
+            movedSuccessCount += 1;
+            consecutiveNoMoveSecondary = 0;
+            this.state.movedSuccessCount = movedSuccessCount;
+            this.state.applyMethod = 'drag_drop';
+
+            this.addLog(
+              'success',
+              `⚡ [LIS ${moveIdx + 1}/${totalQueue}] #${moveRes.fromIdx + 1} → #${moveRes.actualIndex + 1} (${moveRes.method === 'html5' ? 'HTML5' : 'CDP'})`,
+            );
+
+            if (!apiReplayAttempted && movedSuccessCount === 1) {
+              apiReplayAttempted = true;
+              const replayed = await tryTier2ApiReplay();
+              if (replayed) break;
+            }
+          } else if (!moveRes.anchorsIntact && lisRecomputeCount < 10) {
+            lisRecomputeCount += 1;
+            const refreshed = computeLisAnchorPlan(
+              currentSnap.keys,
+              targetPhotoKeys,
+            );
+            anchorSet.clear();
+            for (const k of refreshed.lisKeys) anchorSet.add(k);
+          } else if (moveRes.noMove) {
+            if (moveKey === targetPhotoKeys[0]) {
+              this.state.step =
+                '⭐ Kéo thả vị trí #1 bị chặn — Đang bấm trực tiếp "Đặt làm ảnh chính"...';
+              this.emitState();
+              const mainRes = await this.withSafePage(
+                session!,
+                'Đặt làm ảnh chính (#1)',
+                (page) =>
+                  this.trySetMainPhotoViaUi(page, {
+                    sectionId,
+                    sectionDomIndex,
+                    expectedCardKeys: targetPhotoKeys,
+                    desiredMainItem: orderedItems[0],
+                  }),
+              );
+              if (mainRes.updated) {
+                this.state.mainPhotoUpdated = true;
+                this.addLog('success', `⭐ ${mainRes.detail}`);
+              } else {
+                this.addLog('warn', `⚠️ ${mainRes.detail}`);
+              }
+            } else {
+              consecutiveNoMoveSecondary += 1;
+              if (
+                consecutiveNoMoveSecondary >= 2 ||
+                (consecutiveNoMoveSecondary >= 1 && hasAiSortBanner)
+              ) {
+                aiSortLocked = true;
+                this.state.aiSortLocked = true;
+                this.addLog(
+                  'warn',
+                  '🔒 Trang Agoda đang bật khóa tự động sắp xếp các ảnh phụ bằng AI (kéo thả từ #2 trở đi không làm đổi DOM). Dừng kéo thả thừa.',
+                );
+                break;
+              }
+            }
+          }
+
+          this.state.appliedCount = moveIdx + 1;
+          this.state.phaseProgressPct = Math.min(
+            92,
+            10 + Math.round(((moveIdx + 1) / Math.max(1, totalQueue)) * 82),
+          );
+          this.emitState();
+        }
+
+        const readCurrentAudit = async () => {
+          currentSnap = await this.readActiveSectionSnapshot(session!.page, {
+            sectionDomIndex,
+            expectedCardKeys: targetPhotoKeys,
+          });
+          return auditSectionOrderMatch(currentSnap.keys, targetPhotoKeys);
         };
 
         await waitServerSaveSettled();
         let audit = await readCurrentAudit();
 
-        // Vòng kiểm tra đối chiếu 100% + tối đa 2 vòng Sửa Bù nếu vẫn còn bất kỳ vị trí nào lệch với bản Xem trước
+        // TẦNG 4 FINAL AUDIT & REPAIR: Sửa nốt bất kỳ vị trí lệch nào (nếu có) bằng Teleport 3 điểm
         let repairPass = 0;
+        const MAX_REPAIR_PREF_REWINDS = 15;
         while (
           audit.exactMatches < audit.total &&
           !aiSortLocked &&
@@ -4515,12 +5556,53 @@ export class AgodaSorterService {
           this.state.step = `🔧 [Vòng sửa bù ${repairPass}/2] Đang chỉnh ${audit.mismatchedIndices.length} vị trí còn lệch...`;
           this.emitState();
 
-          await runSequentialPass(`Sửa bù ${repairPass}`, firstMismatch);
+          let prefixRewindCount = 0;
+          for (let targetIdx = firstMismatch; targetIdx < N; targetIdx++) {
+            this.checkStop();
+            const desiredKey = targetPhotoKeys[targetIdx];
+            if (!desiredKey) continue;
+            if (currentSnap.keys[targetIdx] === desiredKey) continue;
+
+            const repRes = await this.executeFastCardMove(session!, {
+              mode: 'strict',
+              sectionDomIndex,
+              targetPhotoKeys,
+              moveKey: desiredKey,
+              targetIdx,
+              initialSnapshot: currentSnap,
+            });
+            currentSnap = repRes.afterSnapshot;
+
+            if (repRes.ok && !repRes.alreadyOrdered) {
+              movedSuccessCount += 1;
+              consecutiveNoMoveSecondary = 0;
+              this.state.movedSuccessCount = movedSuccessCount;
+              this.state.applyMethod = 'drag_drop';
+            } else if (
+              repRes.firstBrokenPrefixIdx !== -1 &&
+              prefixRewindCount < MAX_REPAIR_PREF_REWINDS
+            ) {
+              prefixRewindCount += 1;
+              targetIdx = Math.max(-1, repRes.firstBrokenPrefixIdx - 1);
+              continue;
+            } else if (repRes.noMove && targetIdx > 0) {
+              consecutiveNoMoveSecondary += 1;
+              if (
+                consecutiveNoMoveSecondary >= 2 ||
+                (consecutiveNoMoveSecondary >= 1 && hasAiSortBanner)
+              ) {
+                aiSortLocked = true;
+                this.state.aiSortLocked = true;
+                break;
+              }
+            }
+          }
+
           await waitServerSaveSettled();
           audit = await readCurrentAudit();
         }
 
-        // Nếu Ảnh chính (#1) vẫn chưa khớp -> thử thao tác trực tiếp nút Đặt làm ảnh chính
+        // Đảm bảo Ảnh chính (#1) khớp tuyệt đối nếu DOM bị ghim nút riêng
         if (!audit.isMainMatched && orderedItems.length > 0 && !aiSortLocked) {
           const mainRes = await this.withSafePage(
             session,
@@ -4543,7 +5625,7 @@ export class AgodaSorterService {
         await this.clickSaveButtonIfPresent(session.page);
 
         this.state.movedSuccessCount = movedSuccessCount;
-        this.state.totalMovesNeeded = totalMovesNeeded;
+        this.state.totalMovesNeeded = initialMinMoves;
         this.state.exactMatchesCount = audit.exactMatches;
         this.state.auditTotalCount = audit.total;
         this.state.mainPhotoExactMatch = audit.isMainMatched;
@@ -4633,7 +5715,9 @@ export class AgodaSorterService {
       this.addLog('error', msg);
       this.emitState();
     } finally {
+      await this.disableFastDndMode(session?.page).catch(() => undefined);
       await this.clearVirtualViewportOverride(session).catch(() => undefined);
+      this.activePage = null;
       if (session?.cdpSession) {
         await session.cdpSession.detach().catch(() => undefined);
       }

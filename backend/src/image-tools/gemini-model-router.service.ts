@@ -25,6 +25,7 @@ export interface ModelRuntimeState {
   timestamps: number[];
   inFlight: number;
   cooldownUntil: number;
+  circuitBrokenUntil?: number;
   disableThinkingConfig: boolean;
   disableMediaResolution: boolean;
   totalSuccess: number;
@@ -160,6 +161,7 @@ export class GeminiModelRouter {
           timestamps: [],
           inFlight: 0,
           cooldownUntil: 0,
+          circuitBrokenUntil: 0,
           disableThinkingConfig: false,
           disableMediaResolution: false,
           totalSuccess: 0,
@@ -251,7 +253,7 @@ export class GeminiModelRouter {
       if (m.spec.tier !== tier) continue;
       if (m.unsupported) continue;
       if (excludeIds?.has(m.spec.id)) continue;
-      if (m.cooldownUntil > now) continue;
+      if ((m.circuitBrokenUntil ?? 0) > now || m.cooldownUntil > now) continue;
 
       const currentLoad = m.timestamps.length + m.inFlight;
       if (currentLoad >= m.spec.safeRpmLimit) continue;
@@ -363,7 +365,26 @@ export class GeminiModelRouter {
 
   reportSuccess(state: ModelRuntimeState): void {
     state.totalSuccess += 1;
-    state.cooldownUntil = 0;
+    if ((state.circuitBrokenUntil ?? 0) <= Date.now()) {
+      state.cooldownUntil = 0;
+      state.circuitBrokenUntil = 0;
+    }
+  }
+
+  /**
+   * Immediately trips a long cooldown (default 10 minutes) on first congestion/timeout
+   * so all pending and subsequent batches skip directly to healthy models.
+   */
+  reportCircuitBreak(
+    state: ModelRuntimeState,
+    reason: string,
+    cooldownMs = 10 * 60_000,
+  ): void {
+    state.totalErrors += 1;
+    state.lastError = reason;
+    const until = Date.now() + Math.max(15_000, cooldownMs);
+    state.cooldownUntil = Math.max(state.cooldownUntil, until);
+    state.circuitBrokenUntil = Math.max(state.circuitBrokenUntil ?? 0, until);
   }
 
   reportConflictOrServerErr(state: ModelRuntimeState, reason: string): void {

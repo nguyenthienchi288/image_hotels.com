@@ -29,6 +29,7 @@ export interface GenerateGeminiJsonOptions {
   maxOutputTokens?: number;
   disableThinking?: boolean;
   maxAttempts?: number;
+  circuitBreakerCooldownMs?: number;
   signal?: AbortSignal;
   onCongestion?: (info: {
     model: string;
@@ -386,6 +387,9 @@ export class GeminiClientService {
                 tier: state.spec.tier,
               };
             } catch (err) {
+              if (options?.signal?.aborted) {
+                throw new Error('Tiến trình gọi Gemini đã bị hủy.');
+              }
               const { status, message, retryAfterSec, isTimeout } =
                 this.extractErrorInfo(err);
               const compactMsg = message.replace(/\s+/g, ' ').trim().slice(0, 160);
@@ -428,14 +432,25 @@ export class GeminiClientService {
                 break;
               }
 
-              // 409 Conflict / 500 / 503 / Timeout -> nghỉ 15s & failover tức thì sang model khác
+              // 409 Conflict / 500 / 503 / Timeout -> nghỉ 15s (hoặc Circuit Breaker) & failover tức thì sang model khác
               if (
                 status === 409 ||
                 status === 500 ||
                 status === 503 ||
                 isTimeout
               ) {
-                this.modelRouter.reportConflictOrServerErr(state, compactMsg);
+                if (
+                  options?.circuitBreakerCooldownMs &&
+                  options.circuitBreakerCooldownMs > 0
+                ) {
+                  this.modelRouter.reportCircuitBreak(
+                    state,
+                    compactMsg,
+                    options.circuitBreakerCooldownMs,
+                  );
+                } else {
+                  this.modelRouter.reportConflictOrServerErr(state, compactMsg);
+                }
                 options?.onCongestion?.({
                   model: currentModelId,
                   status,
@@ -446,13 +461,24 @@ export class GeminiClientService {
                 break;
               }
 
-              // 429 Rate Limit -> đọc Retry-After (mặc định 35s) & failover tức thì
+              // 429 Rate Limit -> đọc Retry-After (hoặc Circuit Breaker) & failover tức thì
               if (status === 429) {
-                this.modelRouter.reportRateLimit(
-                  state,
-                  retryAfterSec,
-                  compactMsg,
-                );
+                if (
+                  options?.circuitBreakerCooldownMs &&
+                  options.circuitBreakerCooldownMs > 0
+                ) {
+                  this.modelRouter.reportCircuitBreak(
+                    state,
+                    compactMsg,
+                    options.circuitBreakerCooldownMs,
+                  );
+                } else {
+                  this.modelRouter.reportRateLimit(
+                    state,
+                    retryAfterSec,
+                    compactMsg,
+                  );
+                }
                 options?.onCongestion?.({
                   model: currentModelId,
                   status: 429,

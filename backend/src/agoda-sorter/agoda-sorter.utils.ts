@@ -119,6 +119,10 @@ export function computeRankedOrder(
     const rB = rankMap.get(b.tier) ?? 99;
     if (rA !== rB) return rA - rB;
 
+    if (a.tier === '7_rooms_other' && b.tier === '7_rooms_other') {
+      return (a.currentIndex ?? 0) - (b.currentIndex ?? 0);
+    }
+
     if (a.tier === '1_building_full' && b.tier === '1_building_full') {
       const nightA = a.isNightShot ? 1 : 0;
       const nightB = b.isNightShot ? 1 : 0;
@@ -246,6 +250,7 @@ export interface CapturedReorderMatch {
   pathSegments: string[];
   kind: 'primitive_number' | 'primitive_string' | 'object_list';
   idField?: string;
+  matchBy?: 'id' | 'url_key';
   orderField?: string;
   orderBase: 0 | 1;
   mainField?: string;
@@ -260,6 +265,16 @@ const ID_FIELD_CANDIDATES = [
   'id',
   'key',
   'uid',
+];
+
+const URL_FIELD_CANDIDATES = [
+  'url',
+  'imageUrl',
+  'photoUrl',
+  'thumbUrl',
+  'src',
+  'path',
+  'fileName',
 ];
 
 const ORDER_FIELD_CANDIDATES = [
@@ -281,46 +296,128 @@ const MAIN_FIELD_CANDIDATES = [
 ];
 
 /**
+ * Validates that a captured Agoda Extranet network request is strictly a safe
+ * reorder/sort/sequence payload with ZERO delete/remove/trash/room-reassignment semantics.
+ */
+export function isSafeReorderApiRequest(url: string, body: unknown): boolean {
+  const cleanUrl = String(url || '').trim();
+  if (!cleanUrl || !body || typeof body !== 'object') return false;
+  if (
+    /delete|remove|trash|unassign|unlink|detach|room[-_]?assign|map[-_]?room/i.test(
+      cleanUrl,
+    )
+  ) {
+    return false;
+  }
+
+  let hasUnsafeField = false;
+  const inspectSafety = (node: unknown, depth: number) => {
+    if (hasUnsafeField || depth > 2 || !node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      if (node.length > 0 && typeof node[0] === 'object') {
+        inspectSafety(node[0], depth + 1);
+      }
+      return;
+    }
+    for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+      if (
+        /^(isDeleted|deleted|deleteIds|removeIds|trashIds|targetRoomId|newRoomId|unlinkRoom)$/i.test(
+          k,
+        ) ||
+        (/^(action|operation|command|type)$/i.test(k) &&
+          typeof v === 'string' &&
+          /\b(delete|remove|trash|unassign|unlink|detach|move_to_room|reassign_room)\b/i.test(
+            v,
+          ))
+      ) {
+        hasUnsafeField = true;
+        return;
+      }
+      if (
+        typeof v === 'string' &&
+        v.length < 60 &&
+        /\b(delete|remove|trash|unassign|unlink|detach)\b/i.test(v)
+      ) {
+        hasUnsafeField = true;
+        return;
+      }
+      if (v && typeof v === 'object') {
+        inspectSafety(v, depth + 1);
+      }
+    }
+  };
+  inspectSafety(body, 0);
+  if (hasUnsafeField) return false;
+
+  return /order|sequence|sort|rank|photo|image|media|gallery/i.test(cleanUrl) ||
+    typeof body === 'object';
+}
+
+/**
  * Analyzes a captured JSON payload from Agoda Extranet to determine whether it
- * represents a full-list reorder request suitable for Tier-A API replay.
- * Returns `null` for single-move delta requests so Tier-B Drag&Drop runs instead.
+ * represents a full-list reorder request suitable for Tier-2 O(1) API replay.
+ * Enforces strict 1-to-1 length and set equality by default (`strictExactSet = true`).
  */
 export function analyzeCapturedReorderRequest(
   rawBody: unknown,
   targetPhotoIds: string[],
+  opts?: { strictExactSet?: boolean; targetPhotoKeys?: string[] },
 ): CapturedReorderMatch | null {
   if (!rawBody || typeof rawBody !== 'object') return null;
+  const strictExactSet = opts?.strictExactSet ?? true;
+
   const cleanTargetIds = targetPhotoIds
     .map((s) => String(s || '').trim())
     .filter(Boolean);
-  if (cleanTargetIds.length < 3) return null;
+  const cleanTargetKeys = (opts?.targetPhotoKeys || [])
+    .map((k) => normalizePhotoKey(k))
+    .filter(Boolean);
 
-  const targetSet = new Set(cleanTargetIds);
-  const minRequiredLen = Math.max(3, Math.floor(cleanTargetIds.length * 0.85));
+  if (cleanTargetIds.length < 3 && cleanTargetKeys.length < 3) return null;
+
+  const targetIdSet = new Set(cleanTargetIds);
+  const targetKeySet = new Set(cleanTargetKeys);
+  const minRequiredIdLen = strictExactSet
+    ? cleanTargetIds.length
+    : Math.max(3, Math.floor(cleanTargetIds.length * 0.85));
 
   let bestMatch: CapturedReorderMatch | null = null;
 
   const visit = (node: unknown, pathSegments: string[], depth: number) => {
     if (depth > 5 || !node) return;
     if (Array.isArray(node)) {
-      if (node.length < minRequiredLen) return;
+      if (node.length < 3) return;
 
       const firstNonNull = node.find((x) => x !== null && x !== undefined);
       if (firstNonNull === undefined) return;
 
       if (typeof firstNonNull === 'number' || typeof firstNonNull === 'string') {
+        if (cleanTargetIds.length < 3 || node.length < minRequiredIdLen) return;
+        if (strictExactSet && node.length !== cleanTargetIds.length) return;
+
+        const payloadSet = new Set<string>();
         let hits = 0;
         for (const el of node) {
-          if (targetSet.has(String(el).trim())) hits += 1;
+          const val = String(el).trim();
+          if (!val) continue;
+          if (!targetIdSet.has(val)) {
+            if (strictExactSet) return;
+          } else {
+            hits += 1;
+            payloadSet.add(val);
+          }
         }
+        if (strictExactSet && payloadSet.size !== targetIdSet.size) return;
+
         const ratio = hits / cleanTargetIds.length;
-        if (ratio >= 0.85) {
+        if ((!strictExactSet && ratio >= 0.85) || (strictExactSet && ratio === 1)) {
           const candidate: CapturedReorderMatch = {
             pathSegments,
             kind:
               typeof firstNonNull === 'number'
                 ? 'primitive_number'
                 : 'primitive_string',
+            matchBy: 'id',
             orderBase: 0,
             matchedRatio: ratio,
           };
@@ -333,18 +430,88 @@ export function analyzeCapturedReorderRequest(
 
       if (typeof firstNonNull === 'object') {
         const sample = firstNonNull as Record<string, unknown>;
-        for (const idField of ID_FIELD_CANDIDATES) {
-          if (!(idField in sample)) continue;
-          let hits = 0;
-          for (const el of node) {
-            if (!el || typeof el !== 'object') continue;
-            const val = (el as Record<string, unknown>)[idField];
-            if (val !== undefined && val !== null && targetSet.has(String(val).trim())) {
-              hits += 1;
+
+        if (cleanTargetIds.length >= 3 && (!strictExactSet || node.length === cleanTargetIds.length)) {
+          for (const idField of ID_FIELD_CANDIDATES) {
+            if (!(idField in sample)) continue;
+            const payloadSet = new Set<string>();
+            let hits = 0;
+            let mismatch = false;
+            for (const el of node) {
+              if (!el || typeof el !== 'object') {
+                mismatch = true;
+                break;
+              }
+              const val = (el as Record<string, unknown>)[idField];
+              const strVal =
+                val !== undefined && val !== null ? String(val).trim() : '';
+              if (!strVal || !targetIdSet.has(strVal)) {
+                if (strictExactSet) {
+                  mismatch = true;
+                  break;
+                }
+              } else {
+                hits += 1;
+                payloadSet.add(strVal);
+              }
+            }
+            if (mismatch) continue;
+            if (strictExactSet && payloadSet.size !== targetIdSet.size) continue;
+
+            const ratio = hits / cleanTargetIds.length;
+            if ((!strictExactSet && ratio >= 0.85) || (strictExactSet && ratio === 1)) {
+              const orderField = ORDER_FIELD_CANDIDATES.find((f) => f in sample);
+              const mainField = MAIN_FIELD_CANDIDATES.find((f) => f in sample);
+              let orderBase: 0 | 1 = 0;
+              if (orderField) {
+                const orderVals = node
+                  .map((el) => Number((el as Record<string, unknown>)?.[orderField]))
+                  .filter((n) => Number.isFinite(n));
+                if (orderVals.length > 0 && Math.min(...orderVals) >= 1) {
+                  orderBase = 1;
+                }
+              }
+              const candidate: CapturedReorderMatch = {
+                pathSegments,
+                kind: 'object_list',
+                idField,
+                matchBy: 'id',
+                orderField,
+                orderBase,
+                mainField,
+                matchedRatio: ratio,
+              };
+              if (!bestMatch || ratio > bestMatch.matchedRatio) {
+                bestMatch = candidate;
+              }
             }
           }
-          const ratio = hits / cleanTargetIds.length;
-          if (ratio >= 0.85) {
+        }
+
+        if (
+          !bestMatch &&
+          cleanTargetKeys.length >= 3 &&
+          node.length === cleanTargetKeys.length
+        ) {
+          for (const urlField of URL_FIELD_CANDIDATES) {
+            if (!(urlField in sample)) continue;
+            const payloadUrlSet = new Set<string>();
+            let mismatch = false;
+            for (const el of node) {
+              if (!el || typeof el !== 'object') {
+                mismatch = true;
+                break;
+              }
+              const rawUrl = (el as Record<string, unknown>)[urlField];
+              const k = typeof rawUrl === 'string' ? normalizePhotoKey(rawUrl) : '';
+              if (!k || !targetKeySet.has(k)) {
+                mismatch = true;
+                break;
+              }
+              payloadUrlSet.add(k);
+            }
+            if (mismatch || payloadUrlSet.size !== targetKeySet.size) continue;
+
             const orderField = ORDER_FIELD_CANDIDATES.find((f) => f in sample);
             const mainField = MAIN_FIELD_CANDIDATES.find((f) => f in sample);
             let orderBase: 0 | 1 = 0;
@@ -356,18 +523,17 @@ export function analyzeCapturedReorderRequest(
                 orderBase = 1;
               }
             }
-            const candidate: CapturedReorderMatch = {
+            bestMatch = {
               pathSegments,
               kind: 'object_list',
-              idField,
+              idField: urlField,
+              matchBy: 'url_key',
               orderField,
               orderBase,
               mainField,
-              matchedRatio: ratio,
+              matchedRatio: 1,
             };
-            if (!bestMatch || ratio > bestMatch.matchedRatio) {
-              bestMatch = candidate;
-            }
+            break;
           }
         }
       }
@@ -381,12 +547,7 @@ export function analyzeCapturedReorderRequest(
     }
   };
 
-  if (Array.isArray(rawBody)) {
-    visit(rawBody, [], 0);
-  } else {
-    visit(rawBody, [], 0);
-  }
-
+  visit(rawBody, [], 0);
   return bestMatch;
 }
 
@@ -394,10 +555,14 @@ export function rebuildReorderPayload(
   rawBody: unknown,
   matchInfo: CapturedReorderMatch,
   targetPhotoIds: string[],
+  targetPhotoKeys?: string[],
 ): unknown {
   const cloned = JSON.parse(JSON.stringify(rawBody)) as unknown;
   const cleanTargetIds = targetPhotoIds
     .map((s) => String(s || '').trim())
+    .filter(Boolean);
+  const cleanTargetKeys = (targetPhotoKeys || [])
+    .map((k) => normalizePhotoKey(k))
     .filter(Boolean);
 
   let parent: unknown = null;
@@ -445,20 +610,28 @@ export function rebuildReorderPayload(
     }
   } else {
     const idField = matchInfo.idField || 'id';
-    const byId = new Map<string, Record<string, unknown>>();
+    const isUrlMode = matchInfo.matchBy === 'url_key';
+    const extractItemKey = (obj: Record<string, unknown>): string => {
+      const raw = obj[idField];
+      if (raw === undefined || raw === null) return '';
+      return isUrlMode ? normalizePhotoKey(String(raw)) : String(raw).trim();
+    };
+
+    const byKey = new Map<string, Record<string, unknown>>();
     for (const el of arrNode) {
       if (!el || typeof el !== 'object') continue;
       const obj = el as Record<string, unknown>;
-      const key = String(obj[idField] ?? '').trim();
-      if (key && !byId.has(key)) {
-        byId.set(key, obj);
+      const key = extractItemKey(obj);
+      if (key && !byKey.has(key)) {
+        byKey.set(key, obj);
       }
     }
 
+    const desiredKeys = isUrlMode ? cleanTargetKeys : cleanTargetIds;
     const used = new Set<string>();
     const orderedObjs: Array<Record<string, unknown>> = [];
-    for (const tid of cleanTargetIds) {
-      const hit = byId.get(tid);
+    for (const tid of desiredKeys) {
+      const hit = byKey.get(tid);
       if (hit && !used.has(tid)) {
         orderedObjs.push(hit);
         used.add(tid);
@@ -467,7 +640,7 @@ export function rebuildReorderPayload(
     for (const el of arrNode) {
       if (!el || typeof el !== 'object') continue;
       const obj = el as Record<string, unknown>;
-      const key = String(obj[idField] ?? '').trim();
+      const key = extractItemKey(obj);
       if (!used.has(key)) {
         orderedObjs.push(obj);
         if (key) used.add(key);
@@ -696,6 +869,15 @@ export function computeRoomSectionRankedOrder(
     const rB = rankMap.get(b.roomTier || 'room_4_bathroom_other') ?? 99;
     if (rA !== rB) return rA - rB;
 
+    const roomTierA = a.roomTier || 'room_4_bathroom_other';
+    const roomTierB = b.roomTier || 'room_4_bathroom_other';
+    if (
+      roomTierA === 'room_4_bathroom_other' &&
+      roomTierB === 'room_4_bathroom_other'
+    ) {
+      return (a.currentIndex ?? 0) - (b.currentIndex ?? 0);
+    }
+
     const nightA = a.isNightShot ? 1 : 0;
     const nightB = b.isNightShot ? 1 : 0;
     if (nightA !== nightB) return nightA - nightB;
@@ -782,8 +964,8 @@ export function optimizeAgodaThumbUrlForAi(rawUrl: string): string {
 }
 
 /**
- * Composes up to `cols x rows` (default 4x4 = 16) lightweight thumbnail buffers
- * into a single labeled Contact Sheet JPEG (`1280x960` max) with crisp `#1..#N` badges.
+ * Composes up to `cols x rows` (default 5x4 = 20) lightweight thumbnail buffers
+ * into a single labeled Contact Sheet JPEG (`1500x900` max) with crisp `#1..#N` badges.
  */
 export async function buildContactSheetJpeg(
   tiles: Array<Buffer | null>,
@@ -794,10 +976,10 @@ export async function buildContactSheetJpeg(
     quality?: number;
   },
 ): Promise<Buffer> {
-  const cols = Math.max(1, options?.cols ?? 4);
-  const tileW = Math.max(160, options?.tileWidth ?? 320);
-  const tileH = Math.max(120, options?.tileHeight ?? 240);
-  const quality = Math.min(90, Math.max(50, options?.quality ?? 72));
+  const cols = Math.max(1, options?.cols ?? 5);
+  const tileW = Math.max(160, options?.tileWidth ?? 300);
+  const tileH = Math.max(120, options?.tileHeight ?? 225);
+  const quality = Math.min(90, Math.max(50, options?.quality ?? 70));
   const safeCount = Math.max(1, tiles.length);
   const rows = Math.max(1, Math.ceil(safeCount / cols));
   const sheetW = cols * tileW;
@@ -861,9 +1043,12 @@ export async function buildContactSheetJpeg(
     .toBuffer();
 }
 
-export function buildAgodaContactSheetPrompt(tileCount: number): string {
+export function buildAgodaContactSheetPrompt(
+  tileCount: number,
+  cols = 5,
+): string {
   return [
-    `This image is a 4-column Contact Sheet grid containing ${tileCount} numbered hotel/property photos labeled #1 to #${tileCount} in their top-left corners (left-to-right, top-to-bottom).`,
+    `This image is a ${cols}-column Contact Sheet grid containing ${tileCount} numbered hotel/property photos labeled #1 to #${tileCount} in their top-left corners (left-to-right, top-to-bottom).`,
     'Classify EVERY labeled tile `#1`..`#' + tileCount + '` into 7 priority tiers from OUTSIDE to INSIDE for Agoda Extranet main gallery ordering:',
     '- `1` (`1_building_full`): Full exterior view of the entire building from street/outside. Bright clear daytime full building = lowest `s` (5..25). Mark `n: 1` if nighttime.',
     '- `2` (`2_facade_entrance`): Closer street facade, main entrance door, signboard/logo.',
@@ -884,9 +1069,10 @@ export function buildAgodaContactSheetPrompt(tileCount: number): string {
 export function buildAgodaRoomContactSheetPrompt(
   tileCount: number,
   roomTitle = 'Guest Room',
+  cols = 5,
 ): string {
   return [
-    `This image is a 4-column Contact Sheet grid containing ${tileCount} numbered photos of room "${roomTitle}", labeled #1 to #${tileCount} in top-left corners.`,
+    `This image is a ${cols}-column Contact Sheet grid containing ${tileCount} numbered photos of room "${roomTitle}", labeled #1 to #${tileCount} in top-left corners.`,
     'Classify EVERY tile `#1`..`#' + tileCount + '` into 4 room priority tiers (wide main bed shot first, bathroom last):',
     '- `1` (`room_1_bedroom_wide`): Wide-angle overview of main bed & bedroom (best candidate for Room Main Photo #1).',
     '- `2` (`room_2_living_kitchen`): Living/sofa seating, dining area, kitchenette, or work desk.',
@@ -1176,12 +1362,19 @@ export function computeDirectionalDropPoint(
   fromIdx: number,
   targetIdx: number,
   attemptIdx = 0,
+  insertSide?: 'before' | 'after',
 ): DirectionalDropPoint {
   const startX = srcRect.left + srcRect.width * 0.55;
   const startY = srcRect.top + srcRect.height * 0.6;
 
   const direction: 'backward' | 'forward' =
-    fromIdx > targetIdx ? 'backward' : 'forward';
+    insertSide === 'before'
+      ? 'backward'
+      : insertSide === 'after'
+        ? 'forward'
+        : fromIdx > targetIdx
+          ? 'backward'
+          : 'forward';
 
   const backwardRatios = [0.28, 0.2, 0.36];
   const forwardRatios = [0.72, 0.8, 0.64];
@@ -1246,5 +1439,267 @@ export function auditSectionOrderMatch(
     total,
     isMainMatched,
     mismatchedIndices,
+  };
+}
+
+export interface LisPlanSummary {
+  lisKeys: string[];
+  lisSet: Set<string>;
+  keysToMove: string[];
+  totalComparable: number;
+}
+
+/**
+ * Computes the Longest Increasing Subsequence (O(N log N)) of `liveKeys` ranked
+ * by `targetPhotoKeys`. Anchors inside `lisKeys` already sit in correct relative
+ * order and stay untouched; only `keysToMove` need to be dragged (`targetPhotoKeys[0]`
+ * first if not already anchored).
+ */
+export function computeLisAnchorPlan(
+  liveKeys: string[],
+  targetPhotoKeys: string[],
+): LisPlanSummary {
+  const targetRank = new Map<string, number>();
+  const normalizedTarget: string[] = [];
+  for (const raw of targetPhotoKeys) {
+    const k = normalizePhotoKey(raw);
+    if (k && !targetRank.has(k)) {
+      targetRank.set(k, normalizedTarget.length);
+      normalizedTarget.push(k);
+    }
+  }
+
+  const seq: Array<{ key: string; rank: number }> = [];
+  const seenLive = new Set<string>();
+  for (const raw of liveKeys) {
+    const k = normalizePhotoKey(raw);
+    if (!k || seenLive.has(k)) continue;
+    const r = targetRank.get(k);
+    if (r === undefined) continue;
+    seenLive.add(k);
+    seq.push({ key: k, rank: r });
+  }
+
+  const m = seq.length;
+  const tails: number[] = [];
+  const tailIndices: number[] = [];
+  const prevIdx = new Array<number>(m).fill(-1);
+
+  for (let i = 0; i < m; i++) {
+    const r = seq[i].rank;
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (tails[mid] < r) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    tails[lo] = r;
+    tailIndices[lo] = i;
+    if (lo > 0) {
+      prevIdx[i] = tailIndices[lo - 1];
+    }
+  }
+
+  const lisKeys: string[] = [];
+  if (tailIndices.length > 0) {
+    let cur = tailIndices[tailIndices.length - 1];
+    while (cur !== -1) {
+      lisKeys.push(seq[cur].key);
+      cur = prevIdx[cur];
+    }
+    lisKeys.reverse();
+  }
+
+  const lisSet = new Set(lisKeys);
+  const keysToMove: string[] = [];
+  if (
+    normalizedTarget.length > 0 &&
+    seenLive.has(normalizedTarget[0]) &&
+    !lisSet.has(normalizedTarget[0])
+  ) {
+    keysToMove.push(normalizedTarget[0]);
+  }
+  for (let i = 1; i < normalizedTarget.length; i++) {
+    const k = normalizedTarget[i];
+    if (seenLive.has(k) && !lisSet.has(k)) {
+      keysToMove.push(k);
+    }
+  }
+
+  return {
+    lisKeys,
+    lisSet,
+    keysToMove,
+    totalComparable: m,
+  };
+}
+
+export interface LisMoveInstruction {
+  moveKey: string;
+  fromIdx: number;
+  alreadyOrdered: boolean;
+  anchorKey: string;
+  anchorIdx: number;
+  prevAnchorKey: string | null;
+  nextAnchorKey: string | null;
+  insertSide: 'before' | 'after';
+  direction: 'backward' | 'forward';
+}
+
+export function computeNextLisMoveInstruction(
+  liveKeys: string[],
+  targetPhotoKeys: string[],
+  anchorSet: Set<string>,
+  moveKey: string,
+): LisMoveInstruction | null {
+  const targetRank = new Map<string, number>();
+  let rankIdx = 0;
+  for (const raw of targetPhotoKeys) {
+    const k = normalizePhotoKey(raw);
+    if (k && !targetRank.has(k)) {
+      targetRank.set(k, rankIdx++);
+    }
+  }
+
+  const normLive = liveKeys.map((k) => normalizePhotoKey(k));
+  const moveKeyNorm = normalizePhotoKey(moveKey);
+  const fromIdx = normLive.indexOf(moveKeyNorm);
+  const moveRank = targetRank.get(moveKeyNorm);
+  if (fromIdx === -1 || moveRank === undefined) {
+    return null;
+  }
+
+  let prevAnchorKey: string | null = null;
+  let prevAnchorIdx = -1;
+  let bestPrevRank = -1;
+
+  let nextAnchorKey: string | null = null;
+  let nextAnchorIdx = -1;
+  let bestNextRank = Infinity;
+
+  for (let i = 0; i < normLive.length; i++) {
+    const k = normLive[i];
+    if (!anchorSet.has(k)) continue;
+    const r = targetRank.get(k);
+    if (r === undefined) continue;
+    if (r < moveRank && r > bestPrevRank) {
+      bestPrevRank = r;
+      prevAnchorKey = k;
+      prevAnchorIdx = i;
+    } else if (r > moveRank && r < bestNextRank) {
+      bestNextRank = r;
+      nextAnchorKey = k;
+      nextAnchorIdx = i;
+    }
+  }
+
+  if (prevAnchorIdx !== -1 && fromIdx < prevAnchorIdx) {
+    return {
+      moveKey: moveKeyNorm,
+      fromIdx,
+      alreadyOrdered: false,
+      anchorKey: prevAnchorKey!,
+      anchorIdx: prevAnchorIdx,
+      prevAnchorKey,
+      nextAnchorKey,
+      insertSide: 'after',
+      direction: 'forward',
+    };
+  }
+
+  if (nextAnchorIdx !== -1 && fromIdx > nextAnchorIdx) {
+    return {
+      moveKey: moveKeyNorm,
+      fromIdx,
+      alreadyOrdered: false,
+      anchorKey: nextAnchorKey!,
+      anchorIdx: nextAnchorIdx,
+      prevAnchorKey,
+      nextAnchorKey,
+      insertSide: 'before',
+      direction: 'backward',
+    };
+  }
+
+  const fallbackAnchorKey = nextAnchorKey || prevAnchorKey || '';
+  const fallbackAnchorIdx =
+    nextAnchorIdx !== -1 ? nextAnchorIdx : prevAnchorIdx;
+
+  return {
+    moveKey: moveKeyNorm,
+    fromIdx,
+    alreadyOrdered: true,
+    anchorKey: fallbackAnchorKey,
+    anchorIdx: fallbackAnchorIdx,
+    prevAnchorKey,
+    nextAnchorKey,
+    insertSide: nextAnchorKey ? 'before' : 'after',
+    direction: 'backward',
+  };
+}
+
+export interface LisMoveVerification {
+  ok: boolean;
+  moved: boolean;
+  actualIndex: number;
+  anchorsIntact: boolean;
+}
+
+export function verifyLisAnchorMove(
+  afterKeys: string[],
+  targetPhotoKeys: string[],
+  anchorSet: Set<string>,
+  moveKey: string,
+  fromIdx: number,
+  prevAnchorKey: string | null,
+  nextAnchorKey: string | null,
+): LisMoveVerification {
+  const targetRank = new Map<string, number>();
+  let rankIdx = 0;
+  for (const raw of targetPhotoKeys) {
+    const k = normalizePhotoKey(raw);
+    if (k && !targetRank.has(k)) {
+      targetRank.set(k, rankIdx++);
+    }
+  }
+
+  const normAfter = afterKeys.map((k) => normalizePhotoKey(k));
+  const moveKeyNorm = normalizePhotoKey(moveKey);
+  const actualIndex = normAfter.indexOf(moveKeyNorm);
+
+  let anchorsIntact = true;
+  let lastAnchorRank = -1;
+  for (const k of normAfter) {
+    if (!anchorSet.has(k)) continue;
+    const r = targetRank.get(k);
+    if (r === undefined) continue;
+    if (r <= lastAnchorRank) {
+      anchorsIntact = false;
+      break;
+    }
+    lastAnchorRank = r;
+  }
+
+  const prevNorm = prevAnchorKey ? normalizePhotoKey(prevAnchorKey) : null;
+  const nextNorm = nextAnchorKey ? normalizePhotoKey(nextAnchorKey) : null;
+  const prevIdx = prevNorm ? normAfter.indexOf(prevNorm) : -1;
+  const nextIdx = nextNorm ? normAfter.indexOf(nextNorm) : -1;
+
+  const afterPrevOk = !prevNorm || (prevIdx !== -1 && prevIdx < actualIndex);
+  const beforeNextOk = !nextNorm || (nextIdx !== -1 && actualIndex < nextIdx);
+
+  const ok =
+    actualIndex !== -1 && anchorsIntact && afterPrevOk && beforeNextOk;
+  const moved = actualIndex !== -1 && actualIndex !== fromIdx;
+
+  return {
+    ok,
+    moved,
+    actualIndex,
+    anchorsIntact,
   };
 }
