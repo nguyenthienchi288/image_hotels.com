@@ -44,24 +44,26 @@ import {
 } from './agoda-sorter.types';
 import {
   analyzeCapturedReorderRequest,
+  auditSectionOrderMatch,
   buildAgodaContactSheetPrompt,
   buildAgodaRoomContactSheetPrompt,
   buildContactSheetJpeg,
   buildSectionId,
+  computeDirectionalDropPoint,
   computeRankedOrder,
   computeRoomSectionRankedOrder,
-  computeTailSkipBoundary,
   decodeContactSheetAgodaAiRows,
   decodeContactSheetAgodaRoomAiRows,
   extractAgodaPhotoIdFromUrl,
   extractAgodaPropertyId,
   normalizeAgodaImageKey,
+  normalizePhotoKey,
   normalizeRoomTierOrder,
   normalizeTierOrder,
   optimizeAgodaThumbUrlForAi,
   parseSectionHeadingText,
   rebuildReorderPayload,
-  verifySectionMoveSuccess,
+  verifyStrictTargetMove,
 } from './agoda-sorter.utils';
 
 interface RawDomAgodaCard {
@@ -131,6 +133,9 @@ const EMPTY_STATE = (): AgodaSorterState => ({
   photos: [],
   movedSuccessCount: 0,
   totalMovesNeeded: 0,
+  exactMatchesCount: 0,
+  auditTotalCount: 0,
+  mainPhotoExactMatch: false,
   mainPhotoUpdated: false,
   aiSortLocked: false,
   applyWarning: undefined,
@@ -166,6 +171,7 @@ export class AgodaSorterService {
 
   private stopRequested = false;
   private activeAbortController: AbortController | null = null;
+  private activeCdpSession: CDPSession | null = null;
 
   constructor(
     private readonly gateway: AgodaSorterGateway,
@@ -282,6 +288,7 @@ export class AgodaSorterService {
     ) {
       this.stopRequested = true;
       this.activeAbortController?.abort();
+      void this.clearVirtualViewportOverride().catch(() => undefined);
       this.state.status = 'stopped';
       this.state.step = 'Đã dừng an toàn theo yêu cầu người dùng.';
       this.state.completedAt = Date.now();
@@ -471,7 +478,18 @@ export class AgodaSorterService {
     page: Page,
   ): Promise<CDPSession | null> {
     try {
+      // Đảm bảo trang luôn chạy chuẩn tỷ lệ 1:1 (zoom = 100%), tuyệt đối không bị lệch hit-box
+      await page
+        .evaluate(() => {
+          if (document.body) document.body.style.zoom = '';
+          if (document.documentElement) {
+            document.documentElement.style.zoom = '';
+          }
+        })
+        .catch(() => undefined);
+
       const cdp = await page.context().newCDPSession(page);
+      this.activeCdpSession = cdp;
       await cdp.send('Network.enable').catch(() => undefined);
       await cdp
         .send('Network.setBlockedURLs', {
@@ -500,15 +518,48 @@ export class AgodaSorterService {
     }
   }
 
-  private async setPageZoom(page: Page, zoomValue: string): Promise<void> {
-    if (page.isClosed()) return;
-    await page
-      .evaluate((z) => {
-        if (document.body) {
-          document.body.style.zoom = z;
-        }
-      }, zoomValue)
-      .catch(() => undefined);
+  private async applyVirtualViewportOverride(
+    session: AgodaSessionHandle,
+    desiredHeight = 4200,
+  ): Promise<number> {
+    const height = Math.min(6000, Math.max(2400, Math.round(desiredHeight)));
+    try {
+      if (!session.cdpSession && !session.page.isClosed()) {
+        session.cdpSession = await session.page.context().newCDPSession(session.page);
+      }
+      const cdp = session.cdpSession || this.activeCdpSession;
+      if (!cdp) return 0;
+      this.activeCdpSession = cdp;
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: 1920,
+        height,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      this.addLog(
+        'info',
+        `🖥️ Đã mở Viewport ảo CDP 1:1 (1920×${height}, zoom=100%) — giữ nguyên tọa độ DnD chính xác tuyệt đối.`,
+      );
+      return height;
+    } catch (err) {
+      this.logger.warn(
+        `Không đặt được Virtual Viewport CDP: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return 0;
+    }
+  }
+
+  private async clearVirtualViewportOverride(
+    session?: AgodaSessionHandle | null,
+  ): Promise<void> {
+    const cdp = session?.cdpSession || this.activeCdpSession;
+    if (!cdp) return;
+    await cdp.send('Emulation.clearDeviceMetricsOverride').catch(() => undefined);
+    if (this.activeCdpSession === cdp) {
+      this.activeCdpSession = null;
+    }
   }
 
   private isClosedTargetError(err: unknown): boolean {
@@ -1108,24 +1159,22 @@ export class AgodaSorterService {
   }
 
   /**
-   * O(N) Section-Scoped DOM scanner. Supports `zoomScale` (`0.35` when zoomed out)
-   * and reads lazy URL attributes (`data-src`, `data-original`, `srcset`) immediately
-   * without waiting for full image network completion.
+   * O(N) Section-Scoped DOM scanner running strictly at native 1:1 scale (zoom = 100%)
+   * and reading lazy URL attributes (`data-src`, `data-original`, `srcset`) immediately.
    */
   private async scanLiveAgodaSections(
     page: Page,
-    options?: { zoomScale?: number; includeHeadingStubs?: boolean },
+    options?: { includeHeadingStubs?: boolean },
   ): Promise<RawDomAgodaSection[]> {
-    const zoomScale = options?.zoomScale ?? 1;
     const includeHeadingStubs = options?.includeHeadingStubs ?? false;
 
     const rawEval = await page.evaluate(
-      ({ zScale, collectHeadings }) => {
-        const minW = Math.max(24, Math.round(95 * zScale));
-        const minH = Math.max(18, Math.round(70 * zScale));
-        const maxW = Math.max(260, Math.round(680 * zScale));
-        const maxH = Math.max(220, Math.round(580 * zScale));
-        const rowBand = Math.max(10, Math.round(40 * zScale));
+      ({ collectHeadings }) => {
+        const minW = 95;
+        const minH = 70;
+        const maxW = 680;
+        const maxH = 580;
+        const rowBand = 40;
 
         const readImgUrl = (img: HTMLImageElement): string => {
           const candidates = [
@@ -1313,7 +1362,7 @@ export class AgodaSorterService {
             const isGridLike =
               style.display.includes('grid') ||
               (style.display.includes('flex') && style.flexWrap === 'wrap') ||
-              cr.width >= Math.round(480 * zScale);
+              cr.width >= 480;
             if (isGridLike && (ancestorCount.get(cur) || 0) === 1) {
               let directCard = singleCard;
               while (
@@ -1453,7 +1502,7 @@ export class AgodaSorterService {
             groupMap.set(gridContainer, group);
           }
 
-          const bucketStep = Math.max(8, Math.round(25 * zScale));
+          const bucketStep = 25;
           const dedupeKey = `${canonicalUrlKey}_${Math.round(absLeft / bucketStep)}_${Math.round(absTop / bucketStep)}`;
           if (group.seenKeys.has(dedupeKey)) continue;
           group.seenKeys.add(dedupeKey);
@@ -1541,7 +1590,7 @@ export class AgodaSorterService {
 
         return { sectionsOut, headingStubs };
       },
-      { zScale: zoomScale, collectHeadings: includeHeadingStubs },
+      { collectHeadings: includeHeadingStubs },
     );
 
     const parsedSections: RawDomAgodaSection[] = rawEval.sectionsOut.map(
@@ -1632,10 +1681,10 @@ export class AgodaSorterService {
       return fiberSections;
     }
 
-    // Priority 2: Zoom 0.35 + Scoped Scroll ticks ngắn (tối đa 12s)
+    // Priority 2: Viewport ảo CDP 1:1 (1920x4200) + Scoped Scroll ticks ngắn (tối đa 12s)
     this.addLog(
       'info',
-      '⚡ Bật chế độ thu phóng 35% + cuộn giới hạn đúng khung [Ảnh cơ sở lưu trú] (tối đa 12s)...',
+      '⚡ Bật Viewport ảo CDP 1:1 (1920x4200) + cuộn giới hạn đúng khung [Ảnh cơ sở lưu trú] (tối đa 12s)...',
     );
 
     const collectedPropertyMap = new Map<string, RawDomAgodaCard>();
@@ -1644,8 +1693,8 @@ export class AgodaSorterService {
     let latestSections: RawDomAgodaSection[] = [];
 
     try {
-      await this.withSafePage(session, 'Đặt zoom 0.35', async (page) => {
-        await this.setPageZoom(page, '0.35');
+      await this.withSafePage(session, 'Mở Viewport ảo CDP quét khung', async (page) => {
+        await this.applyVirtualViewportOverride(session, 4200);
         await page
           .evaluate(() => window.scrollTo(0, 0))
           .catch(() => undefined);
@@ -1665,7 +1714,6 @@ export class AgodaSorterService {
           `Quét khung nhanh #${tick + 1}`,
           (page) =>
             this.scanLiveAgodaSections(page, {
-              zoomScale: 0.35,
               includeHeadingStubs: true,
             }),
         );
@@ -1745,7 +1793,7 @@ export class AgodaSorterService {
         await page.evaluate(() => window.scrollTo(0, 0)).catch(() => undefined);
       });
     } finally {
-      await this.setPageZoom(session.page, '').catch(() => undefined);
+      await this.clearVirtualViewportOverride(session).catch(() => undefined);
       await this.interruptibleSleep(120).catch(() => undefined);
     }
 
@@ -1770,7 +1818,6 @@ export class AgodaSorterService {
     }
 
     return this.scanLiveAgodaSections(session.page, {
-      zoomScale: 1,
       includeHeadingStubs: true,
     });
   }
@@ -2339,6 +2386,9 @@ export class AgodaSorterService {
       photos: [],
       movedSuccessCount: 0,
       totalMovesNeeded: 0,
+      exactMatchesCount: 0,
+      auditTotalCount: 0,
+      mainPhotoExactMatch: false,
       mainPhotoUpdated: false,
       aiSortLocked: false,
       applyWarning: undefined,
@@ -2543,9 +2593,7 @@ export class AgodaSorterService {
       this.addLog('error', msg);
       this.emitState();
     } finally {
-      if (session?.page) {
-        await this.setPageZoom(session.page, '').catch(() => undefined);
-      }
+      await this.clearVirtualViewportOverride(session).catch(() => undefined);
       if (session?.cdpSession) {
         await session.cdpSession.detach().catch(() => undefined);
       }
@@ -2608,21 +2656,25 @@ export class AgodaSorterService {
       const roomTierOrder = normalizeRoomTierOrder(dto?.roomTierOrder);
 
       let cardsToRank = targetSec.photos;
-      // Nếu khu vực hạng phòng trước đó chỉ mới đọc tiêu đề stub (chưa cuộn xuống), cuộn ngắn theo từng nhịp dưới zoom 0.35 để nạp riêng khu vực đó
+      // Nếu khu vực hạng phòng trước đó chỉ mới đọc tiêu đề stub (chưa cuộn xuống), mở Viewport ảo CDP 1:1 và cuộn ngắn để nạp riêng khu vực đó
       if (cardsToRank.length === 0 && this.state.agodaUrl) {
         const conn = await this.connectOrOpenAgodaPage({
           agodaUrl: this.state.agodaUrl,
         });
+        const secSession: AgodaSessionHandle = {
+          browser: conn.browser,
+          page: conn.page,
+          cdpSession: conn.cdpSession,
+          agodaUrl: this.state.agodaUrl,
+        };
         try {
-          await this.setPageZoom(conn.page, '0.35');
+          await this.applyVirtualViewportOverride(secSession, 4200);
           await this.interruptibleSleep(120);
           let hit: RawDomAgodaSection | undefined;
 
           for (let step = 0; step < 8; step++) {
             this.checkStop();
-            const liveSecs = await this.scanLiveAgodaSections(conn.page, {
-              zoomScale: 0.35,
-            });
+            const liveSecs = await this.scanLiveAgodaSections(conn.page);
             hit =
               liveSecs.find((s) => s.sectionId === targetSec.sectionId) ||
               liveSecs.find(
@@ -2678,7 +2730,9 @@ export class AgodaSorterService {
             });
           }
         } finally {
-          await this.setPageZoom(conn.page, '');
+          await this.clearVirtualViewportOverride(secSession).catch(
+            () => undefined,
+          );
           if (conn.cdpSession) await conn.cdpSession.detach().catch(() => undefined);
           await conn.browser.close().catch(() => undefined);
         }
@@ -2793,65 +2847,43 @@ export class AgodaSorterService {
   private async scrollSectionCardIntoSafeViewport(
     page: Page,
     absTop: number,
-    zoomScale = 1,
   ): Promise<void> {
     await page
-      .evaluate(
-        ({ y, zScale }) => {
-          const vh = window.innerHeight || 720;
-          const safeTargetTop = Math.max(
-            Math.round(210 * Math.max(0.55, zScale)),
-            Math.round(vh * 0.25),
-          );
-          window.scrollTo({
-            top: Math.max(0, y - safeTargetTop),
-            behavior: 'instant' as ScrollBehavior,
-          });
-        },
-        { y: absTop, zScale: zoomScale },
-      )
+      .evaluate((y) => {
+        const vh = window.innerHeight || 720;
+        const safeTargetTop = Math.max(180, Math.round(vh * 0.2));
+        window.scrollTo({
+          top: Math.max(0, y - safeTargetTop),
+          behavior: 'instant' as ScrollBehavior,
+        });
+      }, absTop)
       .catch(() => undefined);
     await this.interruptibleSleep(120);
   }
 
-  private async locateSectionCardViewportState(
+  private async locateSectionCardPairRects(
     page: Page,
     params: {
       sectionDomIndex: number;
       expectedCardKeys: string[];
-      cardUrlKey: string;
-      cardPhotoId: string;
-      fallbackSlotIdx?: number;
-      zoomScale?: number;
+      srcKey: string;
+      srcPhotoId: string;
+      dstIdx: number;
     },
   ): Promise<{
-    found: boolean;
-    visibleSafe: boolean;
-    rectTop: number;
-    rectBottom: number;
-    safeX: number;
-    safeY: number;
-    dropLeftX: number;
-    dropCenterY: number;
+    foundSrc: boolean;
+    foundDst: boolean;
+    bothInViewport: boolean;
     vh: number;
+    srcAbsTop: number;
+    dstAbsTop: number;
+    sectionBottomAbs: number;
+    srcRect: { left: number; top: number; width: number; height: number } | null;
+    dstRect: { left: number; top: number; width: number; height: number } | null;
   }> {
     return page
       .evaluate(
-        ({
-          sectionDomIndex,
-          expectedCardKeys,
-          cardUrlKey,
-          cardPhotoId,
-          fallbackSlotIdx,
-          zoomScale,
-        }) => {
-          const zScale = zoomScale ?? 1;
-          const minW = Math.max(24, Math.round(95 * zScale));
-          const minH = Math.max(18, Math.round(70 * zScale));
-          const maxW = Math.max(260, Math.round(680 * zScale));
-          const rowBand = Math.max(10, Math.round(40 * zScale));
-          const stickyTop = Math.round(180 * Math.max(0.55, zScale));
-
+        ({ sectionDomIndex, expectedCardKeys, srcKey, srcPhotoId, dstIdx }) => {
           const allImgs = Array.from(
             document.querySelectorAll('img'),
           ) as HTMLImageElement[];
@@ -2873,7 +2905,7 @@ export class AgodaSorterService {
             if (!src || src.startsWith('data:')) continue;
             if (/(logo|avatar|icon|sprite|flag|\.svg($|\?))/i.test(src)) continue;
             const ir = img.getBoundingClientRect();
-            if (ir.width < minW || ir.height < minH || ir.width > maxW) continue;
+            if (ir.width < 95 || ir.height < 70 || ir.width > 680) continue;
             validImgs.push({ img, rect: ir, src });
           }
 
@@ -2904,6 +2936,7 @@ export class AgodaSorterService {
               key: string;
               absTop: number;
               absLeft: number;
+              absBottom: number;
             }>
           >();
 
@@ -2947,6 +2980,7 @@ export class AgodaSorterService {
               key: normKey(src),
               absTop: cr.top + window.scrollY,
               absLeft: cr.left + window.scrollX,
+              absBottom: cr.bottom + window.scrollY,
             });
             gridGroups.set(grid, arr);
           }
@@ -2954,12 +2988,17 @@ export class AgodaSorterService {
           const sections = Array.from(gridGroups.entries())
             .map(([gridEl, cards]) => {
               cards.sort((a, b) =>
-                Math.abs(a.absTop - b.absTop) < rowBand
+                Math.abs(a.absTop - b.absTop) < 40
                   ? a.absLeft - b.absLeft
                   : a.absTop - b.absTop,
               );
+              const maxBottom = cards.reduce(
+                (m, c) => Math.max(m, c.absBottom),
+                0,
+              );
               return {
                 top: gridEl.getBoundingClientRect().top + window.scrollY,
+                maxBottom,
                 cards,
               };
             })
@@ -2982,311 +3021,111 @@ export class AgodaSorterService {
           const vh = window.innerHeight || 720;
           if (!targetSec) {
             return {
-              found: false,
-              visibleSafe: false,
-              rectTop: 0,
-              rectBottom: 0,
-              safeX: 0,
-              safeY: 0,
-              dropLeftX: 0,
-              dropCenterY: 0,
+              foundSrc: false,
+              foundDst: false,
+              bothInViewport: false,
               vh,
+              srcAbsTop: 0,
+              dstAbsTop: 0,
+              sectionBottomAbs: 0,
+              srcRect: null,
+              dstRect: null,
             };
           }
 
-          let foundCard = targetSec.cards.find((c) => c.key === cardUrlKey);
-          if (!foundCard && cardPhotoId) {
-            foundCard = targetSec.cards.find(
+          let sCard = targetSec.cards.find((c) => c.key === srcKey);
+          if (!sCard && srcPhotoId) {
+            sCard = targetSec.cards.find(
               (c) =>
                 (c.cardRoot.outerHTML || '')
                   .slice(0, 500)
-                  .includes(cardPhotoId) || c.key.includes(cardPhotoId),
+                  .includes(srcPhotoId) || c.key.includes(srcPhotoId),
             );
           }
-          if (
-            !foundCard &&
-            typeof fallbackSlotIdx === 'number' &&
-            targetSec.cards[fallbackSlotIdx]
-          ) {
-            foundCard = targetSec.cards[fallbackSlotIdx];
-          }
+          const dCard = targetSec.cards[dstIdx];
 
-          if (!foundCard) {
-            return {
-              found: false,
-              visibleSafe: false,
-              rectTop: 0,
-              rectBottom: 0,
-              safeX: 0,
-              safeY: 0,
-              dropLeftX: 0,
-              dropCenterY: 0,
-              vh,
-            };
-          }
+          const sRect = sCard
+            ? (() => {
+                const r = sCard.cardRoot.getBoundingClientRect();
+                return {
+                  left: r.left,
+                  top: r.top,
+                  width: r.width,
+                  height: r.height,
+                  bottom: r.bottom,
+                };
+              })()
+            : null;
+          const dRect = dCard
+            ? (() => {
+                const r = dCard.cardRoot.getBoundingClientRect();
+                return {
+                  left: r.left,
+                  top: r.top,
+                  width: r.width,
+                  height: r.height,
+                  bottom: r.bottom,
+                };
+              })()
+            : null;
 
-          const cardRect = foundCard.cardRoot.getBoundingClientRect();
-          const imgRect = foundCard.img.getBoundingClientRect();
-
-          // Tự động hiệu chỉnh tọa độ khi bật body.style.zoom = '0.35' bằng elementFromPoint
-          const pickPointForElement = (
-            rawX: number,
-            rawY: number,
-          ): { x: number; y: number } => {
-            const atRaw = document.elementFromPoint(rawX, rawY);
-            if (
-              atRaw &&
-              (foundCard!.cardRoot === atRaw ||
-                foundCard!.cardRoot.contains(atRaw))
-            ) {
-              return { x: rawX, y: rawY };
-            }
-            if (zScale !== 1) {
-              const sX = rawX * zScale;
-              const sY = rawY * zScale;
-              const atScaled = document.elementFromPoint(sX, sY);
-              if (
-                atScaled &&
-                (foundCard!.cardRoot === atScaled ||
-                  foundCard!.cardRoot.contains(atScaled))
-              ) {
-                return { x: sX, y: sY };
-              }
-            }
-            return { x: rawX, y: rawY };
-          };
-
-          const safeRawX = imgRect.left + imgRect.width * 0.52;
-          const safeRawY = imgRect.top + imgRect.height * 0.54;
-          const dropRawX =
-            cardRect.left + Math.max(Math.round(28 * zScale), cardRect.width * 0.25);
-          const dropRawY = cardRect.top + cardRect.height * 0.5;
-
-          const safeCal = pickPointForElement(safeRawX, safeRawY);
-          const dropCal = pickPointForElement(dropRawX, dropRawY);
-
-          const visualTop = Math.min(imgRect.top, safeCal.y - imgRect.height * 0.25);
-          const visualBottom = Math.max(
-            safeCal.y + imgRect.height * 0.25,
-            imgRect.bottom * (zScale !== 1 && safeCal.y !== safeRawY ? zScale : 1),
-          );
-          const visibleSafe = visualTop >= stickyTop && visualBottom <= vh - 36;
+          const isVisibleSafe = (
+            r: { top: number; bottom: number } | null,
+          ): boolean => Boolean(r && r.top >= 130 && r.bottom <= vh - 20);
 
           return {
-            found: true,
-            visibleSafe,
-            rectTop: visualTop,
-            rectBottom: visualBottom,
-            safeX: safeCal.x,
-            safeY: safeCal.y,
-            dropLeftX: dropCal.x,
-            dropCenterY: dropCal.y,
+            foundSrc: Boolean(sCard),
+            foundDst: Boolean(dCard),
+            bothInViewport: isVisibleSafe(sRect) && isVisibleSafe(dRect),
             vh,
+            srcAbsTop: sCard ? sCard.absTop : 0,
+            dstAbsTop: dCard ? dCard.absTop : 0,
+            sectionBottomAbs: targetSec.maxBottom,
+            srcRect: sRect
+              ? {
+                  left: sRect.left,
+                  top: sRect.top,
+                  width: sRect.width,
+                  height: sRect.height,
+                }
+              : null,
+            dstRect: dRect
+              ? {
+                  left: dRect.left,
+                  top: dRect.top,
+                  width: dRect.width,
+                  height: dRect.height,
+                }
+              : null,
           };
         },
         params,
       )
       .catch(() => ({
-        found: false,
-        visibleSafe: false,
-        rectTop: 0,
-        rectBottom: 0,
-        safeX: 0,
-        safeY: 0,
-        dropLeftX: 0,
-        dropCenterY: 0,
+        foundSrc: false,
+        foundDst: false,
+        bothInViewport: false,
         vh: 720,
+        srcAbsTop: 0,
+        dstAbsTop: 0,
+        sectionBottomAbs: 0,
+        srcRect: null,
+        dstRect: null,
       }));
   }
 
-  /**
-   * Moves `srcCard` onto `dstSlotIdx` strictly INSIDE the target section container:
-   * - Operates fast under `zoom = '0.35'` (almost zero mid-drag scrolling needed)
-   * - Method 1: Smooth Pointer Drag -> DOM verify (`verifySectionMoveSuccess`)
-   * - Method 2: HTML5 DragEvent fallback -> DOM verify
-   */
-  private async smoothDragCardInSection(
+  private async dispatchHtml5SectionDrag(
     page: Page,
     params: {
-      sectionId: string;
       sectionDomIndex: number;
       expectedCardKeys: string[];
-      srcUrlKey: string;
-      srcPhotoId: string;
-      dstUrlKey: string;
-      dstSlotIdx: number;
-      zoomScale?: number;
+      sKey: string;
+      dKey: string;
+      sPhotoId: string;
+      dstIdx: number;
+      dropXRatio: number;
     },
-  ): Promise<{
-    moved: boolean;
-    method: 'pointer' | 'html5' | 'none';
-    beforeIndex: number;
-    afterIndex: number;
-    exactMatch: boolean;
-  }> {
-    const {
-      sectionId,
-      sectionDomIndex,
-      expectedCardKeys,
-      srcUrlKey,
-      srcPhotoId,
-      dstUrlKey,
-      dstSlotIdx,
-    } = params;
-    const zoomScale = params.zoomScale ?? 1;
-    const stickyMinTop = Math.round(180 * Math.max(0.55, zoomScale));
-
-    const initialSections = await this.scanLiveAgodaSections(page, {
-      zoomScale,
-    });
-    const initialSec = this.resolveMatchingLiveSection(
-      initialSections,
-      sectionId,
-      sectionDomIndex,
-      new Set(expectedCardKeys),
-    );
-    if (!initialSec) {
-      return {
-        moved: false,
-        method: 'none',
-        beforeIndex: -1,
-        afterIndex: -1,
-        exactMatch: false,
-      };
-    }
-
-    const beforeKeys = initialSec.cards.map((c) => c.canonicalUrlKey);
-    const srcCard = initialSec.cards.find(
-      (c) =>
-        (srcPhotoId && c.photoId === srcPhotoId) ||
-        c.canonicalUrlKey === srcUrlKey,
-    );
-    if (!srcCard) {
-      return {
-        moved: false,
-        method: 'none',
-        beforeIndex: -1,
-        afterIndex: -1,
-        exactMatch: false,
-      };
-    }
-
-    let srcLoc = await this.locateSectionCardViewportState(page, {
-      sectionDomIndex: initialSec.domSectionIndex,
-      expectedCardKeys,
-      cardUrlKey: srcCard.canonicalUrlKey,
-      cardPhotoId: srcCard.photoId,
-      zoomScale,
-    });
-
-    if (!srcLoc.found || !srcLoc.visibleSafe) {
-      await this.scrollSectionCardIntoSafeViewport(
-        page,
-        srcCard.box.top,
-        zoomScale,
-      );
-      srcLoc = await this.locateSectionCardViewportState(page, {
-        sectionDomIndex: initialSec.domSectionIndex,
-        expectedCardKeys,
-        cardUrlKey: srcCard.canonicalUrlKey,
-        cardPhotoId: srcCard.photoId,
-        zoomScale,
-      });
-    }
-
-    if (!srcLoc.found) {
-      return {
-        moved: false,
-        method: 'none',
-        beforeIndex: srcCard.currentIndex,
-        afterIndex: srcCard.currentIndex,
-        exactMatch: false,
-      };
-    }
-
-    const startX = srcLoc.safeX;
-    const startY = Math.min(srcLoc.vh - 45, Math.max(stickyMinTop, srcLoc.safeY));
-
-    // Method 1: Pointer Drag nhanh & ổn định
-    await page.mouse.move(startX, startY);
-    await page.mouse.down();
-    await this.interruptibleSleep(90);
-    await page.mouse.move(startX + 6, startY + 4, { steps: 3 });
-    await this.interruptibleSleep(60);
-
-    for (let s = 0; s < 14; s++) {
-      this.checkStop();
-      const dstLoc = await this.locateSectionCardViewportState(page, {
-        sectionDomIndex: initialSec.domSectionIndex,
-        expectedCardKeys,
-        cardUrlKey: dstUrlKey,
-        cardPhotoId: '',
-        fallbackSlotIdx: dstSlotIdx,
-        zoomScale,
-      });
-
-      if (dstLoc.found && dstLoc.visibleSafe) {
-        const dropX = dstLoc.dropLeftX;
-        const dropY = Math.min(
-          dstLoc.vh - 45,
-          Math.max(stickyMinTop, dstLoc.dropCenterY),
-        );
-        await page.mouse.move(dropX, dropY, { steps: 14 });
-        await this.interruptibleSleep(140);
-        break;
-      }
-
-      const deltaY =
-        dstSlotIdx < srcCard.currentIndex ||
-        (dstLoc.found && dstLoc.rectTop < stickyMinTop)
-          ? -360
-          : 360;
-      await page
-        .evaluate(
-          (dy) =>
-            window.scrollBy({ top: dy, behavior: 'instant' as ScrollBehavior }),
-          deltaY,
-        )
-        .catch(() => undefined);
-      await page.mouse.move(
-        startX + (s % 2 === 0 ? 4 : -4),
-        Math.min(srcLoc.vh - 50, Math.max(stickyMinTop + 10, startY)),
-        { steps: 2 },
-      );
-      await this.interruptibleSleep(90);
-    }
-
-    await page.mouse.up().catch(() => undefined);
-    await this.interruptibleSleep(340);
-
-    const afterPointerSections = await this.scanLiveAgodaSections(page, {
-      zoomScale,
-    });
-    const afterPointerSec = this.resolveMatchingLiveSection(
-      afterPointerSections,
-      sectionId,
-      initialSec.domSectionIndex,
-      new Set(expectedCardKeys),
-    );
-    const afterPointerKeys =
-      afterPointerSec?.cards.map((c) => c.canonicalUrlKey) || [];
-    const pointerVerify = verifySectionMoveSuccess(
-      beforeKeys,
-      afterPointerKeys,
-      srcCard.canonicalUrlKey,
-      dstSlotIdx,
-    );
-    if (pointerVerify.moved) {
-      return {
-        moved: true,
-        method: 'pointer',
-        beforeIndex: pointerVerify.beforeIndex,
-        afterIndex: pointerVerify.afterIndex,
-        exactMatch: pointerVerify.exactMatch,
-      };
-    }
-
-    // Method 2: HTML5 DragEvent fallback O(N)
+  ): Promise<void> {
     await page
       .evaluate(
         ({
@@ -3296,13 +3135,8 @@ export class AgodaSorterService {
           dKey,
           sPhotoId,
           dstIdx,
-          zScale,
+          dropXRatio,
         }) => {
-          const minW = Math.max(24, Math.round(95 * zScale));
-          const minH = Math.max(18, Math.round(70 * zScale));
-          const maxW = Math.max(260, Math.round(680 * zScale));
-          const rowBand = Math.max(10, Math.round(40 * zScale));
-
           const allImgs = Array.from(
             document.querySelectorAll('img'),
           ) as HTMLImageElement[];
@@ -3323,7 +3157,7 @@ export class AgodaSorterService {
             ).trim();
             if (!src || src.startsWith('data:')) continue;
             const ir = img.getBoundingClientRect();
-            if (ir.width < minW || ir.height < minH || ir.width > maxW) continue;
+            if (ir.width < 95 || ir.height < 70 || ir.width > 680) continue;
             validImgs.push({ img, rect: ir, src });
           }
 
@@ -3399,7 +3233,7 @@ export class AgodaSorterService {
           const sections = Array.from(gridGroups.entries())
             .map(([g, cards]) => {
               cards.sort((a, b) =>
-                Math.abs(a.absTop - b.absTop) < rowBand
+                Math.abs(a.absTop - b.absTop) < 40
                   ? a.absLeft - b.absLeft
                   : a.absTop - b.absTop,
               );
@@ -3427,8 +3261,8 @@ export class AgodaSorterService {
 
           const sCard = targetSec.cards.find((c) => c.key === sKey);
           const dCard =
-            targetSec.cards.find((c) => c.key === dKey) ||
-            targetSec.cards[dstIdx];
+            targetSec.cards[dstIdx] ||
+            targetSec.cards.find((c) => c.key === dKey);
           if (!sCard || !dCard || sCard.cardRoot === dCard.cardRoot) return;
 
           const findDraggable = (root: HTMLElement): HTMLElement => {
@@ -3463,8 +3297,8 @@ export class AgodaSorterService {
               bubbles: true,
               cancelable: true,
               dataTransfer: dt,
-              clientX: sr.left + sr.width / 2,
-              clientY: sr.top + sr.height / 2,
+              clientX: sr.left + sr.width * 0.55,
+              clientY: sr.top + sr.height * 0.6,
             }),
           );
           dEl.dispatchEvent(
@@ -3472,8 +3306,8 @@ export class AgodaSorterService {
               bubbles: true,
               cancelable: true,
               dataTransfer: dt,
-              clientX: dr.left + dr.width * 0.25,
-              clientY: dr.top + dr.height / 2,
+              clientX: dr.left + dr.width * dropXRatio,
+              clientY: dr.top + dr.height * 0.55,
             }),
           );
           dEl.dispatchEvent(
@@ -3481,8 +3315,8 @@ export class AgodaSorterService {
               bubbles: true,
               cancelable: true,
               dataTransfer: dt,
-              clientX: dr.left + dr.width * 0.25,
-              clientY: dr.top + dr.height / 2,
+              clientX: dr.left + dr.width * dropXRatio,
+              clientY: dr.top + dr.height * 0.55,
             }),
           );
           dEl.dispatchEvent(
@@ -3490,8 +3324,8 @@ export class AgodaSorterService {
               bubbles: true,
               cancelable: true,
               dataTransfer: dt,
-              clientX: dr.left + dr.width * 0.25,
-              clientY: dr.top + dr.height / 2,
+              clientX: dr.left + dr.width * dropXRatio,
+              clientY: dr.top + dr.height * 0.55,
             }),
           );
           sEl.dispatchEvent(
@@ -3502,43 +3336,334 @@ export class AgodaSorterService {
             }),
           );
         },
-        {
-          sectionDomIndex: initialSec.domSectionIndex,
-          expectedCardKeys,
-          sKey: srcCard.canonicalUrlKey,
-          dKey: dstUrlKey,
-          sPhotoId: srcCard.photoId,
-          dstIdx: dstSlotIdx,
-          zScale: zoomScale,
-        },
+        params,
       )
       .catch(() => undefined);
+  }
 
-    await this.interruptibleSleep(360);
-    const afterHtmlSections = await this.scanLiveAgodaSections(page, {
-      zoomScale,
-    });
-    const afterHtmlSec = this.resolveMatchingLiveSection(
-      afterHtmlSections,
+  /**
+   * Moves `desiredKey` strictly to `targetIdx` inside the active section container at
+   * native 1:1 scale (using CDP Virtual Viewport — zero CSS zoom), verifies
+   * `afterKeys[targetIdx] === desiredKey` AND intact prefix `0 .. targetIdx - 1`,
+   * and performs up to 3 directional corrective attempts on off-by-1 drops.
+   */
+  private async placeCardAtTargetIndex(
+    session: AgodaSessionHandle,
+    params: {
+      sectionId: string;
+      sectionDomIndex: number;
+      expectedCardKeys: string[];
+      targetPhotoKeys: string[];
+      targetIdx: number;
+      desiredKey: string;
+      desiredPhotoId: string;
+    },
+  ): Promise<{
+    ok: boolean;
+    moved: boolean;
+    noMove: boolean;
+    fromIdx: number;
+    actualIndex: number;
+    firstBrokenPrefixIdx: number;
+    method: 'pointer' | 'html5' | 'none';
+  }> {
+    const {
       sectionId,
-      initialSec.domSectionIndex,
+      sectionDomIndex,
+      expectedCardKeys,
+      targetPhotoKeys,
+      targetIdx,
+      desiredKey,
+      desiredPhotoId,
+    } = params;
+
+    let anyDomChange = false;
+    let firstFromIdx = -1;
+    let lastMethod: 'pointer' | 'html5' | 'none' = 'none';
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      this.checkStop();
+
+      const liveSections = await this.withSafePage(
+        session,
+        `Đọc DOM bước #${targetIdx + 1}`,
+        (page) => this.scanLiveAgodaSections(page),
+      );
+      const liveSec = this.resolveMatchingLiveSection(
+        liveSections,
+        sectionId,
+        sectionDomIndex,
+        new Set(expectedCardKeys),
+      );
+      if (!liveSec) {
+        return {
+          ok: false,
+          moved: anyDomChange,
+          noMove: !anyDomChange,
+          fromIdx: firstFromIdx,
+          actualIndex: -1,
+          firstBrokenPrefixIdx: -1,
+          method: lastMethod,
+        };
+      }
+
+      const liveKeys = liveSec.cards.map((c) => normalizePhotoKey(c));
+      const fromIdx = liveKeys.indexOf(desiredKey);
+      if (firstFromIdx === -1) firstFromIdx = fromIdx;
+
+      if (fromIdx === -1) {
+        return {
+          ok: false,
+          moved: anyDomChange,
+          noMove: !anyDomChange,
+          fromIdx,
+          actualIndex: -1,
+          firstBrokenPrefixIdx: -1,
+          method: lastMethod,
+        };
+      }
+
+      const preCheck = verifyStrictTargetMove(
+        liveKeys,
+        targetPhotoKeys,
+        targetIdx,
+      );
+      if (preCheck.exactMatch) {
+        return {
+          ok: true,
+          moved: anyDomChange,
+          noMove: false,
+          fromIdx,
+          actualIndex: targetIdx,
+          firstBrokenPrefixIdx: -1,
+          method: lastMethod,
+        };
+      }
+      if (fromIdx === targetIdx && preCheck.firstBrokenPrefixIdx !== -1) {
+        return {
+          ok: false,
+          moved: anyDomChange,
+          noMove: false,
+          fromIdx,
+          actualIndex: fromIdx,
+          firstBrokenPrefixIdx: preCheck.firstBrokenPrefixIdx,
+          method: lastMethod,
+        };
+      }
+
+      // Đọc tọa độ nguyên bản 1:1 của thẻ nguồn (fromIdx) và thẻ đích (targetIdx)
+      let pair = await this.withSafePage(
+        session,
+        `Lấy tọa độ #${fromIdx + 1} -> #${targetIdx + 1}`,
+        (page) =>
+          this.locateSectionCardPairRects(page, {
+            sectionDomIndex: liveSec.domSectionIndex,
+            expectedCardKeys,
+            srcKey: desiredKey,
+            srcPhotoId: desiredPhotoId,
+            dstIdx: targetIdx,
+          }),
+      );
+
+      if (!pair.foundSrc || !pair.foundDst || !pair.srcRect || !pair.dstRect) {
+        return {
+          ok: false,
+          moved: anyDomChange,
+          noMove: !anyDomChange,
+          fromIdx,
+          actualIndex: fromIdx,
+          firstBrokenPrefixIdx: preCheck.firstBrokenPrefixIdx,
+          method: lastMethod,
+        };
+      }
+
+      // Chỉ cuộn TRƯỚC khi bấm chuột nếu một trong hai thẻ vượt ngoài CDP viewport
+      if (!pair.bothInViewport) {
+        const midY = Math.min(pair.srcAbsTop, pair.dstAbsTop);
+        await this.scrollSectionCardIntoSafeViewport(session.page, midY);
+        pair = await this.locateSectionCardPairRects(session.page, {
+          sectionDomIndex: liveSec.domSectionIndex,
+          expectedCardKeys,
+          srcKey: desiredKey,
+          srcPhotoId: desiredPhotoId,
+          dstIdx: targetIdx,
+        });
+        if (!pair.srcRect || !pair.dstRect) {
+          return {
+            ok: false,
+            moved: anyDomChange,
+            noMove: !anyDomChange,
+            fromIdx,
+            actualIndex: fromIdx,
+            firstBrokenPrefixIdx: preCheck.firstBrokenPrefixIdx,
+            method: lastMethod,
+          };
+        }
+      }
+
+      const pt = computeDirectionalDropPoint(
+        pair.srcRect,
+        pair.dstRect,
+        fromIdx,
+        targetIdx,
+        attempt,
+      );
+
+      // Thao tác chuột chuẩn xác: tâm dưới/giữa thẻ nguồn -> nhích 10px -> thả nửa trái (0.28) hoặc nửa phải (0.72) -> giữ yên 150ms
+      await this.withSafePage(session, `Kéo thả vị trí #${targetIdx + 1}`, async (page) => {
+        await page.mouse.move(pt.startX, pt.startY);
+        await page.mouse.down();
+        await this.interruptibleSleep(60);
+        await page.mouse.move(pt.nudgeX, pt.nudgeY, { steps: 3 });
+        await this.interruptibleSleep(50);
+        await page.mouse.move(pt.dropX, pt.dropY, { steps: 12 });
+        await this.interruptibleSleep(150);
+        await page.mouse.up().catch(() => undefined);
+      });
+      await this.interruptibleSleep(220);
+
+      lastMethod = 'pointer';
+
+      let afterSections = await this.withSafePage(
+        session,
+        `Xác minh sau kéo #${targetIdx + 1}`,
+        (page) => this.scanLiveAgodaSections(page),
+      );
+      let afterSec = this.resolveMatchingLiveSection(
+        afterSections,
+        sectionId,
+        liveSec.domSectionIndex,
+        new Set(expectedCardKeys),
+      );
+      let afterKeys = (afterSec?.cards || []).map((c) => normalizePhotoKey(c));
+      let strict = verifyStrictTargetMove(afterKeys, targetPhotoKeys, targetIdx);
+
+      if (strict.exactMatch) {
+        this.addLog(
+          'success',
+          `✅ Vị trí #${targetIdx + 1}/${targetPhotoKeys.length} chuẩn: kéo từ #${
+            fromIdx + 1
+          } → #${targetIdx + 1}`,
+        );
+        return {
+          ok: true,
+          moved: true,
+          noMove: false,
+          fromIdx,
+          actualIndex: targetIdx,
+          firstBrokenPrefixIdx: -1,
+          method: 'pointer',
+        };
+      }
+
+      // Nếu không nhúc nhích ở lần 0 -> thử HTML5 DragEvent fallback đúng hướng
+      if (strict.actualIndex === fromIdx && attempt === 0) {
+        const dropRatio = fromIdx > targetIdx ? 0.28 : 0.72;
+        await this.dispatchHtml5SectionDrag(session.page, {
+          sectionDomIndex: liveSec.domSectionIndex,
+          expectedCardKeys,
+          sKey: desiredKey,
+          dKey: targetPhotoKeys[targetIdx] || '',
+          sPhotoId: desiredPhotoId,
+          dstIdx: targetIdx,
+          dropXRatio: dropRatio,
+        });
+        await this.interruptibleSleep(250);
+
+        afterSections = await this.scanLiveAgodaSections(session.page);
+        afterSec = this.resolveMatchingLiveSection(
+          afterSections,
+          sectionId,
+          liveSec.domSectionIndex,
+          new Set(expectedCardKeys),
+        );
+        afterKeys = (afterSec?.cards || []).map((c) => normalizePhotoKey(c));
+        strict = verifyStrictTargetMove(afterKeys, targetPhotoKeys, targetIdx);
+
+        if (strict.exactMatch) {
+          this.addLog(
+            'success',
+            `✅ Vị trí #${targetIdx + 1}/${targetPhotoKeys.length} chuẩn (HTML5): kéo từ #${
+              fromIdx + 1
+            } → #${targetIdx + 1}`,
+          );
+          return {
+            ok: true,
+            moved: true,
+            noMove: false,
+            fromIdx,
+            actualIndex: targetIdx,
+            firstBrokenPrefixIdx: -1,
+            method: 'html5',
+          };
+        }
+
+        if (strict.actualIndex === fromIdx) {
+          return {
+            ok: false,
+            moved: anyDomChange,
+            noMove: true,
+            fromIdx,
+            actualIndex: fromIdx,
+            firstBrokenPrefixIdx: strict.firstBrokenPrefixIdx,
+            method: 'none',
+          };
+        }
+        lastMethod = 'html5';
+      }
+
+      if (strict.actualIndex !== fromIdx) {
+        anyDomChange = true;
+      }
+
+      if (strict.actualIndex === targetIdx && strict.firstBrokenPrefixIdx !== -1) {
+        this.addLog(
+          'warn',
+          `⚠️ Vị trí trước #${strict.firstBrokenPrefixIdx + 1} bị xô lệch khi xếp #${
+            targetIdx + 1
+          } — lùi lại sửa ngay...`,
+        );
+        return {
+          ok: false,
+          moved: true,
+          noMove: false,
+          fromIdx,
+          actualIndex: strict.actualIndex,
+          firstBrokenPrefixIdx: strict.firstBrokenPrefixIdx,
+          method: lastMethod,
+        };
+      }
+
+      this.addLog(
+        'warn',
+        `⚠️ Lệch ô (#${fromIdx + 1} rơi vào #${
+          strict.actualIndex + 1
+        }, cần #${targetIdx + 1}) — đang chỉnh bù (lần ${attempt + 1}/3)...`,
+      );
+    }
+
+    const finalSections = await this.scanLiveAgodaSections(session.page);
+    const finalSec = this.resolveMatchingLiveSection(
+      finalSections,
+      sectionId,
+      sectionDomIndex,
       new Set(expectedCardKeys),
     );
-    const afterHtmlKeys =
-      afterHtmlSec?.cards.map((c) => c.canonicalUrlKey) || [];
-    const htmlVerify = verifySectionMoveSuccess(
-      beforeKeys,
-      afterHtmlKeys,
-      srcCard.canonicalUrlKey,
-      dstSlotIdx,
+    const finalKeys = (finalSec?.cards || []).map((c) => normalizePhotoKey(c));
+    const finalStrict = verifyStrictTargetMove(
+      finalKeys,
+      targetPhotoKeys,
+      targetIdx,
     );
 
     return {
-      moved: htmlVerify.moved,
-      method: htmlVerify.moved ? 'html5' : 'none',
-      beforeIndex: htmlVerify.beforeIndex,
-      afterIndex: htmlVerify.afterIndex,
-      exactMatch: htmlVerify.exactMatch,
+      ok: finalStrict.exactMatch,
+      moved: anyDomChange,
+      noMove: !anyDomChange,
+      fromIdx: firstFromIdx,
+      actualIndex: finalStrict.actualIndex,
+      firstBrokenPrefixIdx: finalStrict.firstBrokenPrefixIdx,
+      method: lastMethod,
     };
   }
 
@@ -3629,10 +3754,6 @@ export class AgodaSorterService {
       return { sec, card };
     };
 
-    // Khôi phục zoom = 100% tạm thời để thao tác hover/menu/modal chính xác tuyệt đối
-    await this.setPageZoom(page, '').catch(() => undefined);
-    await this.interruptibleSleep(120);
-
     const firstScan = await this.scanLiveAgodaSections(page);
     const { sec: sec0, card: card0 } = findTargetCard(firstScan);
     if (!sec0 || !card0) {
@@ -3652,13 +3773,14 @@ export class AgodaSorterService {
     }
 
     await this.scrollSectionCardIntoSafeViewport(page, card0.box.top);
-    const cardLoc = await this.locateSectionCardViewportState(page, {
+    const cardPair = await this.locateSectionCardPairRects(page, {
       sectionDomIndex: sec0.domSectionIndex,
       expectedCardKeys,
-      cardUrlKey: card0.canonicalUrlKey,
-      cardPhotoId: card0.photoId,
+      srcKey: card0.canonicalUrlKey,
+      srcPhotoId: card0.photoId,
+      dstIdx: card0.currentIndex,
     });
-    if (!cardLoc.found) {
+    if (!cardPair.foundSrc || !cardPair.srcRect) {
       return {
         updated: false,
         alreadyMain: false,
@@ -3666,9 +3788,12 @@ export class AgodaSorterService {
       };
     }
 
-    // Hover vào giữa thẻ ảnh để bật thanh công cụ hover của Agoda
-    const hoverX = cardLoc.safeX;
-    const hoverY = Math.min(cardLoc.vh - 70, Math.max(190, cardLoc.safeY));
+    // Hover vào giữa thẻ ảnh để bật thanh công cụ hover của Agoda (tránh góc trên-trái)
+    const hoverX = cardPair.srcRect.left + cardPair.srcRect.width * 0.55;
+    const hoverY = Math.min(
+      cardPair.vh - 40,
+      Math.max(150, cardPair.srcRect.top + cardPair.srcRect.height * 0.6),
+    );
     await page.mouse.move(hoverX, hoverY, { steps: 6 });
     await this.interruptibleSleep(450);
 
@@ -3900,11 +4025,14 @@ export class AgodaSorterService {
       orderedItems[0]?.sectionKind ||
       (sectionId === 'property_main' ? 'property' : 'room');
 
-    const tailPlan = computeTailSkipBoundary(
-      orderedItems,
-      sectionKind,
-      dto?.tierOrder || this.state.tierOrder,
-      dto?.roomTierOrder,
+    // Nguồn Sự Thật Duy Nhất (Single Source of Truth) từ khung Xem trước trên Frontend
+    const rawKeys =
+      Array.isArray(dto?.targetPhotoKeys) &&
+      dto.targetPhotoKeys.length === orderedItems.length
+        ? dto.targetPhotoKeys
+        : orderedItems.map((p) => normalizePhotoKey(p));
+    const targetPhotoKeys = rawKeys.map((k, idx) =>
+      normalizePhotoKey(k) || normalizePhotoKey(orderedItems[idx]),
     );
 
     this.stopRequested = false;
@@ -3914,37 +4042,40 @@ export class AgodaSorterService {
     this.state.phaseProgressPct = 5;
     this.state.activeSectionId = sectionId;
     this.state.appliedCount = 0;
-    this.state.totalApplySteps = Math.max(1, tailPlan.activeLimit);
-    this.state.skippedTailCount = tailPlan.skippedTailCount;
+    this.state.totalApplySteps = targetPhotoKeys.length;
+    this.state.skippedTailCount = 0;
     this.state.applyMethod = 'none';
     this.state.movedSuccessCount = 0;
     this.state.totalMovesNeeded = 0;
+    this.state.exactMatchesCount = 0;
+    this.state.auditTotalCount = targetPhotoKeys.length;
+    this.state.mainPhotoExactMatch = false;
     this.state.mainPhotoUpdated = false;
     this.state.aiSortLocked = false;
     this.state.applyWarning = undefined;
     this.state.elapsedMs = undefined;
     this.state.photos = orderedItems.map((p, idx) => ({
       ...p,
+      canonicalUrlKey: targetPhotoKeys[idx] || p.canonicalUrlKey,
       targetIndex: idx,
     }));
     this.state.startedAt = Date.now();
     this.state.completedAt = undefined;
     this.state.error = undefined;
-    this.state.step = `⚡ Đang kết nối nhanh [${sectionTitle}] — xử lý ${tailPlan.activeLimit} ảnh đầu (bỏ qua ${tailPlan.skippedTailCount} ảnh cuối)...`;
+    this.state.step = `⚡ Đang nối Chrome Port 9222 để xếp chuẩn ${targetPhotoKeys.length} ảnh trong [${sectionTitle}]...`;
     this.emitState();
     this.addLog(
       'info',
-      `⚡ [Sắp xếp tối ưu] Khung [${sectionTitle}] (${orderedItems.length} ảnh): Chỉ xếp ${tailPlan.activeLimit} vị trí ưu tiên đầu, tự động bỏ qua ${tailPlan.skippedTailCount} ảnh cuối (${tailPlan.tailTierLabel}) vì sẽ tự dồn xuống cuối!`,
+      `🎯 Khóa Nguồn Sự Thật từ bản Xem trước: sắp xếp & đối chiếu chuẩn 100% toàn bộ ${targetPhotoKeys.length} vị trí trong [${sectionTitle}] (zoom=100%, không trộn khung, không xóa ảnh)...`,
     );
 
     void this.runApplyOrder(
       dto,
       orderedItems,
+      targetPhotoKeys,
       sectionId,
       sectionTitle,
       sectionKind,
-      tailPlan.activeLimit,
-      tailPlan.skippedTailCount,
     );
     return this.getState();
   }
@@ -3952,11 +4083,10 @@ export class AgodaSorterService {
   private async runApplyOrder(
     dto: ApplyAgodaOrderDto,
     orderedItems: AgodaPhotoItem[],
+    targetPhotoKeys: string[],
     sectionId: string,
     sectionTitle: string,
     sectionKind: AgodaSectionKind,
-    activeLimit: number,
-    skippedTailCount: number,
   ): Promise<void> {
     let session: AgodaSessionHandle | null = null;
     try {
@@ -3991,29 +4121,59 @@ export class AgodaSorterService {
       );
       this.checkStop();
 
-      // KHÔNG cuộn toàn trang lần 2 — đặt Zoom 35% & đưa về đầu khung cần xếp
-      const zoomScale = 0.35;
-      await this.withSafePage(session, 'Bật zoom 0.35 & cuộn đầu khung', async (page) => {
-        await this.setPageZoom(page, String(zoomScale));
-        if (sectionKind === 'property') {
-          await page.evaluate(() => window.scrollTo(0, 0)).catch(() => undefined);
-        }
-      });
-      await this.interruptibleSleep(180);
+      // Cuộn về đầu khung ở tỷ lệ chuẩn 1:1 và mở Viewport ảo CDP đủ bao phủ toàn khung
+      if (sectionKind === 'property') {
+        await session.page
+          .evaluate(() => window.scrollTo(0, 0))
+          .catch(() => undefined);
+      }
+      await this.interruptibleSleep(120);
 
-      const expectedCardKeysList = orderedItems
-        .map((p) => p.canonicalUrlKey)
-        .filter(Boolean);
-      const expectedCardKeySet = new Set(expectedCardKeysList);
+      const expectedCardKeySet = new Set(targetPhotoKeys.filter(Boolean));
       const sectionMeta = this.state.sections.find(
         (s) => s.sectionId === sectionId,
       );
       const sectionDomIndex = sectionMeta?.domSectionIndex ?? 0;
 
+      const preScanSections = await this.withSafePage(
+        session,
+        'Đo chiều cao khung ảnh',
+        (page) => this.scanLiveAgodaSections(page),
+      );
+      const preSec = this.resolveMatchingLiveSection(
+        preScanSections,
+        sectionId,
+        sectionDomIndex,
+        expectedCardKeySet,
+      );
+
+      // Tự ước lượng chiều cao Viewport ảo CDP (1920 x H) để chứa toàn bộ lưới ở zoom = 1
+      const rowsEst = Math.ceil(targetPhotoKeys.length / 6);
+      const estHeight =
+        preSec && preSec.cards.length > 0
+          ? Math.max(
+              preSec.containerTop + Math.max(2200, rowsEst * 290 + 600),
+              preSec.cards[preSec.cards.length - 1].box.top + 600,
+            )
+          : Math.max(3600, rowsEst * 300 + 600);
+
+      await this.applyVirtualViewportOverride(session, estHeight);
+      if (sectionKind === 'property') {
+        await session.page
+          .evaluate(() => window.scrollTo(0, 0))
+          .catch(() => undefined);
+      } else if (preSec && preSec.containerTop > 0) {
+        const roomTop = Math.max(0, Math.round(preSec.containerTop - 160));
+        await session.page
+          .evaluate((y) => window.scrollTo(0, y), roomTop)
+          .catch(() => undefined);
+      }
+      await this.interruptibleSleep(180);
+
       const initialSections = await this.withSafePage(
         session,
-        'Đọc khung mục tiêu trên DOM',
-        (page) => this.scanLiveAgodaSections(page, { zoomScale }),
+        'Đọc khung mục tiêu trên DOM (Viewport ảo 1:1)',
+        (page) => this.scanLiveAgodaSections(page),
       );
       const initialLiveSec = this.resolveMatchingLiveSection(
         initialSections,
@@ -4027,16 +4187,10 @@ export class AgodaSorterService {
         );
       }
 
-      let totalMovesNeeded = 0;
-      for (let tIdx = 0; tIdx < activeLimit; tIdx++) {
-        const liveMatch = this.findCardInLiveDom(
-          initialLiveSec.cards,
-          orderedItems[tIdx],
-        );
-        if (liveMatch && liveMatch.currentIndex !== tIdx) {
-          totalMovesNeeded += 1;
-        }
-      }
+      const initialKeys = initialLiveSec.cards.map((c) => normalizePhotoKey(c));
+      const initialAudit = auditSectionOrderMatch(initialKeys, targetPhotoKeys);
+      const totalMovesNeeded = initialAudit.mismatchedIndices.length;
+
       this.state.totalMovesNeeded = totalMovesNeeded;
       this.state.phaseProgressPct = 10;
       this.emitState();
@@ -4045,12 +4199,15 @@ export class AgodaSorterService {
       if (hasAiSortBanner) {
         this.addLog(
           'warn',
-          'ℹ️ Phát hiện thông báo chế độ sắp xếp AI trên trang Agoda — sẽ kiểm tra DOM chặt chẽ từng bước và ưu tiên đặt Ảnh chính (#1).',
+          'ℹ️ Phát hiện thông báo chế độ sắp xếp AI trên trang Agoda — sẽ kiểm tra từng vị trí chặt chẽ trên DOM.',
         );
       }
 
-      // Gắn Network Interceptor để phát hiện API Sắp xếp toàn khung (Tầng A)
+      // Theo dõi XHR/fetch ngầm để biết chắc Agoda đã lưu thứ tự xong & phát hiện API Replay (Tầng A)
       const capturedRequests: CapturedJsonRequest[] = [];
+      let inFlightReorderCount = 0;
+      const inFlightSet = new Set<PwRequest>();
+
       const onRequest = (req: PwRequest) => {
         const method = req.method().toUpperCase();
         if (method !== 'PUT' && method !== 'POST' && method !== 'PATCH') {
@@ -4059,6 +4216,9 @@ export class AgodaSorterService {
         const reqUrl = req.url();
         if (!this.isAgodaExtranetUrl(reqUrl)) return;
         if (/delete|remove|trash/i.test(reqUrl)) return;
+        inFlightSet.add(req);
+        inFlightReorderCount = inFlightSet.size;
+
         const postData = req.postData();
         if (!postData) return;
         try {
@@ -4090,304 +4250,335 @@ export class AgodaSorterService {
         }
       };
 
+      const onRequestDone = (req: PwRequest) => {
+        if (inFlightSet.has(req)) {
+          inFlightSet.delete(req);
+          inFlightReorderCount = inFlightSet.size;
+        }
+      };
+
       session.page.on('request', onRequest);
+      session.page.on('requestfinished', onRequestDone);
+      session.page.on('requestfailed', onRequestDone);
 
       try {
         let usedApiReplay = false;
         let movedSuccessCount = 0;
-        let consecutiveFailedSecondary = 0;
-        let mainPhotoUpdated = false;
+        let consecutiveNoMoveSecondary = 0;
         let aiSortLocked = false;
+        let prefixRewindCount = 0;
+        const MAX_PREFIX_REWINDS = 25;
+        const N = targetPhotoKeys.length;
 
-        for (let targetIdx = 0; targetIdx < activeLimit; targetIdx++) {
-          this.checkStop();
-          const desired = orderedItems[targetIdx];
+        const runSequentialPass = async (
+          passLabel: string,
+          startIndex = 0,
+        ): Promise<void> => {
+          for (let targetIdx = startIndex; targetIdx < N; targetIdx++) {
+            this.checkStop();
+            const desiredKey = targetPhotoKeys[targetIdx];
+            const desiredItem = orderedItems[targetIdx];
+            if (!desiredKey || !desiredItem) continue;
 
-          const liveSections = await this.withSafePage(
-            session,
-            `Quét lại vị trí #${targetIdx + 1}`,
-            (page) => this.scanLiveAgodaSections(page, { zoomScale }),
-          );
-          const liveSec = this.resolveMatchingLiveSection(
-            liveSections,
-            sectionId,
-            initialLiveSec.domSectionIndex,
-            expectedCardKeySet,
-          );
-          const liveCards = liveSec?.cards || [];
-
-          const srcCard = this.findCardInLiveDom(liveCards, desired);
-          const dstSlotCard = liveCards[targetIdx];
-
-          if (!srcCard || !dstSlotCard) {
-            this.state.appliedCount = targetIdx + 1;
-            this.state.phaseProgressPct = Math.min(
-              95,
-              10 + Math.round(((targetIdx + 1) / Math.max(1, activeLimit)) * 85),
+            const liveSections = await this.withSafePage(
+              session!,
+              `${passLabel} #${targetIdx + 1}`,
+              (page) => this.scanLiveAgodaSections(page),
             );
-            this.emitState();
-            continue;
-          }
-
-          // Bỏ qua ngay lập tức (0ms) nếu ảnh đã nằm đúng vị trí đích
-          if (srcCard.currentIndex === targetIdx) {
-            if (targetIdx === 0 && srcCard.isMainPhoto) {
-              mainPhotoUpdated = true;
-              this.state.mainPhotoUpdated = true;
-            }
-            this.state.appliedCount = targetIdx + 1;
-            this.state.phaseProgressPct = Math.min(
-              95,
-              10 + Math.round(((targetIdx + 1) / Math.max(1, activeLimit)) * 85),
+            const liveSec = this.resolveMatchingLiveSection(
+              liveSections,
+              sectionId,
+              initialLiveSec.domSectionIndex,
+              expectedCardKeySet,
             );
-            this.state.step = `⚡ Bỏ qua vị trí #${targetIdx + 1}/${activeLimit} (đã khớp đúng vị trí)...`;
-            this.emitState();
-            continue;
-          }
-
-          const tierLabel =
-            desired.sectionKind === 'room' && desired.roomTier
-              ? AGODA_ROOM_TIER_META[desired.roomTier]?.shortLabelVi ||
-                desired.roomTier
-              : AGODA_TIER_META[desired.tier]?.shortLabelVi || desired.tier;
-
-          this.state.step = `🖱️ Đang xếp [${sectionTitle}] vị trí ${targetIdx + 1}/${activeLimit} (${tierLabel})...`;
-          this.emitState();
-
-          const dragRes = await this.withSafePage(
-            session,
-            `Kéo thả vị trí #${targetIdx + 1}`,
-            (page) =>
-              this.smoothDragCardInSection(page, {
-                sectionId,
-                sectionDomIndex: liveSec?.domSectionIndex ?? sectionDomIndex,
-                expectedCardKeys: expectedCardKeysList,
-                srcUrlKey: srcCard.canonicalUrlKey,
-                srcPhotoId: srcCard.photoId,
-                dstUrlKey: dstSlotCard.canonicalUrlKey,
-                dstSlotIdx: targetIdx,
-                zoomScale,
-              }),
-          );
-
-          if (dragRes.moved) {
-            movedSuccessCount += 1;
-            consecutiveFailedSecondary = 0;
-            this.state.movedSuccessCount = movedSuccessCount;
-            this.state.applyMethod = 'drag_drop';
-            this.addLog(
-              'success',
-              `✅ Đã xác minh trên DOM [${sectionTitle}]: Ảnh dịch chuyển #${
-                dragRes.beforeIndex + 1
-              } → #${dragRes.afterIndex + 1} (${dragRes.method}).`,
+            const liveKeys = (liveSec?.cards || []).map((c) =>
+              normalizePhotoKey(c),
             );
-            if (targetIdx === 0) {
-              const afterSections = await this.scanLiveAgodaSections(
-                session.page,
-                { zoomScale },
+
+            // Đã nằm đúng vị trí -> Bỏ qua ngay (0ms)
+            if (liveKeys[targetIdx] === desiredKey) {
+              this.state.appliedCount = targetIdx + 1;
+              this.state.phaseProgressPct = Math.min(
+                92,
+                10 + Math.round(((targetIdx + 1) / Math.max(1, N)) * 82),
               );
-              const afterSec = this.resolveMatchingLiveSection(
-                afterSections,
-                sectionId,
-                sectionDomIndex,
-                expectedCardKeySet,
-              );
-              const firstNow = afterSec
-                ? this.findCardInLiveDom(afterSec.cards, desired)
-                : undefined;
-              if (firstNow && (firstNow.isMainPhoto || firstNow.currentIndex === 0)) {
-                mainPhotoUpdated = true;
-                this.state.mainPhotoUpdated = true;
-              }
-            }
-          } else {
-            this.addLog(
-              'warn',
-              `⚠️ Kéo thả vị trí #${targetIdx + 1} không làm thay đổi thứ tự trên DOM Agoda (Pointer + HTML5).`,
-            );
-            if (targetIdx === 0) {
-              this.state.step =
-                '⭐ Kéo thả vị trí #1 bị chặn — Đang thử bấm trực tiếp "Đặt làm ảnh chính" trên giao diện Agoda...';
+              this.state.step = `⚡ [${passLabel}] Vị trí #${targetIdx + 1}/${N} đã khớp sẵn (bỏ qua 0ms)...`;
               this.emitState();
-              const mainRes = await this.withSafePage(
-                session,
-                'Đặt làm ảnh chính (#1)',
-                (page) =>
-                  this.trySetMainPhotoViaUi(page, {
-                    sectionId,
-                    sectionDomIndex,
-                    expectedCardKeys: expectedCardKeysList,
-                    desiredMainItem: desired,
-                  }),
-              );
-              // Khôi phục zoom 0.35 sau khi trySetMainPhotoViaUi đã trả về 100%
-              await this.setPageZoom(session.page, String(zoomScale)).catch(
-                () => undefined,
-              );
-              if (mainRes.updated) {
-                mainPhotoUpdated = true;
-                this.state.mainPhotoUpdated = true;
-                this.addLog('success', `⭐ ${mainRes.detail}`);
-              } else {
-                this.addLog('warn', `⚠️ ${mainRes.detail}`);
-              }
-            } else {
-              consecutiveFailedSecondary += 1;
-              if (
-                consecutiveFailedSecondary >= 2 ||
-                (consecutiveFailedSecondary >= 1 && hasAiSortBanner)
-              ) {
-                aiSortLocked = true;
-                this.state.aiSortLocked = true;
-                this.addLog(
-                  'warn',
-                  '🔒 Trang Agoda đang bật khóa tự động sắp xếp các ảnh phụ bằng AI (kéo thả từ #2 trở đi không có hiệu lực trên DOM). Dừng kéo thả thừa.',
-                );
-                break;
-              }
+              continue;
             }
-          }
 
-          // Kiểm tra Tầng A chỉ khi bước kéo thả vừa rồi thực sự đổi DOM
-          if (dragRes.moved && movedSuccessCount === 1 && capturedRequests.length > 0) {
-            await this.interruptibleSleep(600);
-            const allHavePhotoId = orderedItems.every((p) => Boolean(p.photoId));
-            if (allHavePhotoId) {
-              const targetIds = orderedItems.map((p) => p.photoId);
-              for (const cap of [...capturedRequests].reverse()) {
-                const matchInfo = analyzeCapturedReorderRequest(
-                  cap.body,
-                  targetIds,
-                );
-                if (!matchInfo) continue;
+            const tierLabel =
+              desiredItem.sectionKind === 'room' && desiredItem.roomTier
+                ? AGODA_ROOM_TIER_META[desiredItem.roomTier]?.shortLabelVi ||
+                  desiredItem.roomTier
+                : AGODA_TIER_META[desiredItem.tier]?.shortLabelVi ||
+                  desiredItem.tier;
 
-                const replayedPayload = rebuildReorderPayload(
-                  cap.body,
-                  matchInfo,
-                  targetIds,
-                );
-                this.addLog(
-                  'info',
-                  `⚡ [Tầng A] Phát hiện API sắp xếp hàng loạt của Agoda (${cap.method} ${cap.url.split('?')[0]}) — Đang tái phát ${targetIds.length} ảnh...`,
-                );
-                const replayRes = await session.page
-                  .evaluate(
-                    async ({ url, method, headers, body }) => {
-                      const resp = await fetch(url, {
-                        method,
-                        headers,
-                        credentials: 'include',
-                        body: JSON.stringify(body),
-                      });
-                      return { ok: resp.ok, status: resp.status };
-                    },
-                    {
-                      url: cap.url,
-                      method: cap.method,
-                      headers: cap.headers,
-                      body: replayedPayload,
-                    },
-                  )
-                  .catch(() => ({ ok: false, status: 0 }));
+            this.state.step = `🖱️ [${passLabel}] Đang xếp [${sectionTitle}] vị trí #${targetIdx + 1}/${N} (${tierLabel})...`;
+            this.emitState();
 
-                if (replayRes.ok) {
-                  usedApiReplay = true;
-                  mainPhotoUpdated = true;
-                  movedSuccessCount = Math.max(movedSuccessCount, totalMovesNeeded);
-                  this.state.applyMethod = 'api_replay';
-                  this.state.appliedCount = activeLimit;
-                  this.state.phaseProgressPct = 98;
-                  this.state.movedSuccessCount = movedSuccessCount;
+            const placeRes = await this.placeCardAtTargetIndex(session!, {
+              sectionId,
+              sectionDomIndex: liveSec?.domSectionIndex ?? sectionDomIndex,
+              expectedCardKeys: targetPhotoKeys,
+              targetPhotoKeys,
+              targetIdx,
+              desiredKey,
+              desiredPhotoId: desiredItem.photoId,
+            });
+
+            if (placeRes.ok) {
+              movedSuccessCount += 1;
+              consecutiveNoMoveSecondary = 0;
+              this.state.movedSuccessCount = movedSuccessCount;
+              this.state.applyMethod = 'drag_drop';
+            } else if (
+              placeRes.firstBrokenPrefixIdx !== -1 &&
+              prefixRewindCount < MAX_PREFIX_REWINDS
+            ) {
+              prefixRewindCount += 1;
+              consecutiveNoMoveSecondary = 0;
+              this.state.movedSuccessCount = movedSuccessCount;
+              targetIdx = Math.max(-1, placeRes.firstBrokenPrefixIdx - 1);
+              continue;
+            } else if (placeRes.noMove) {
+              if (targetIdx === 0) {
+                this.state.step =
+                  '⭐ Kéo thả vị trí #1 bị chặn — Đang bấm trực tiếp "Đặt làm ảnh chính"...';
+                this.emitState();
+                const mainRes = await this.withSafePage(
+                  session!,
+                  'Đặt làm ảnh chính (#1)',
+                  (page) =>
+                    this.trySetMainPhotoViaUi(page, {
+                      sectionId,
+                      sectionDomIndex,
+                      expectedCardKeys: targetPhotoKeys,
+                      desiredMainItem: desiredItem,
+                    }),
+                );
+                if (mainRes.updated) {
                   this.state.mainPhotoUpdated = true;
-                  this.state.step = `⚡ [Tầng A] Đã gửi API sắp xếp toàn bộ ${orderedItems.length} ảnh trong [${sectionTitle}] (HTTP ${replayRes.status})!`;
-                  this.emitState();
-                  await session.page
-                    .reload({ waitUntil: 'domcontentloaded', timeout: 25000 })
-                    .catch(() => undefined);
-                  await this.interruptibleSleep(1200);
+                  this.addLog('success', `⭐ ${mainRes.detail}`);
+                } else {
+                  this.addLog('warn', `⚠️ ${mainRes.detail}`);
+                }
+              } else {
+                consecutiveNoMoveSecondary += 1;
+                if (
+                  consecutiveNoMoveSecondary >= 2 ||
+                  (consecutiveNoMoveSecondary >= 1 && hasAiSortBanner)
+                ) {
+                  aiSortLocked = true;
+                  this.state.aiSortLocked = true;
                   this.addLog(
-                    'success',
-                    `✅ [Tầng A • API Replay] Đã áp dụng toàn bộ thứ tự ${orderedItems.length} ảnh trong [${sectionTitle}] thành công!`,
+                    'warn',
+                    '🔒 Trang Agoda đang bật khóa tự động sắp xếp các ảnh phụ bằng AI (kéo thả từ #2 trở đi không làm đổi DOM). Dừng kéo thả thừa.',
                   );
                   break;
                 }
               }
             }
+
+            // Kiểm tra Tầng A chỉ sau khi có ít nhất 1 lượt dịch chuyển thật thành công
+            if (
+              placeRes.ok &&
+              movedSuccessCount === 1 &&
+              capturedRequests.length > 0
+            ) {
+              await this.interruptibleSleep(500);
+              const allHavePhotoId = orderedItems.every((p) =>
+                Boolean(p.photoId),
+              );
+              if (allHavePhotoId) {
+                const targetIds = orderedItems.map((p) => p.photoId);
+                for (const cap of [...capturedRequests].reverse()) {
+                  const matchInfo = analyzeCapturedReorderRequest(
+                    cap.body,
+                    targetIds,
+                  );
+                  if (!matchInfo) continue;
+
+                  const replayedPayload = rebuildReorderPayload(
+                    cap.body,
+                    matchInfo,
+                    targetIds,
+                  );
+                  this.addLog(
+                    'info',
+                    `⚡ [Tầng A] Phát hiện API sắp xếp hàng loạt (${cap.method} ${cap.url.split('?')[0]}) — Đang tái phát ${targetIds.length} ảnh...`,
+                  );
+                  const replayRes = await session!.page
+                    .evaluate(
+                      async ({ url, method, headers, body }) => {
+                        const resp = await fetch(url, {
+                          method,
+                          headers,
+                          credentials: 'include',
+                          body: JSON.stringify(body),
+                        });
+                        return { ok: resp.ok, status: resp.status };
+                      },
+                      {
+                        url: cap.url,
+                        method: cap.method,
+                        headers: cap.headers,
+                        body: replayedPayload,
+                      },
+                    )
+                    .catch(() => ({ ok: false, status: 0 }));
+
+                  if (replayRes.ok) {
+                    usedApiReplay = true;
+                    this.state.applyMethod = 'api_replay';
+                    this.state.appliedCount = N;
+                    this.state.phaseProgressPct = 95;
+                    this.state.step = `⚡ [Tầng A] Đã gửi API sắp xếp toàn bộ ${N} ảnh trong [${sectionTitle}] (HTTP ${replayRes.status})!`;
+                    this.emitState();
+                    await session!.page
+                      .reload({ waitUntil: 'domcontentloaded', timeout: 25000 })
+                      .catch(() => undefined);
+                    await this.interruptibleSleep(1200);
+                    await this.applyVirtualViewportOverride(
+                      session!,
+                      estHeight,
+                    );
+                    this.addLog(
+                      'success',
+                      `✅ [Tầng A • API Replay] Đã áp dụng API cho ${N} ảnh trong [${sectionTitle}]!`,
+                    );
+                    break;
+                  }
+                }
+              }
+            }
+
+            if (usedApiReplay) break;
+
+            this.state.appliedCount = targetIdx + 1;
+            this.state.phaseProgressPct = Math.min(
+              92,
+              10 + Math.round(((targetIdx + 1) / Math.max(1, N)) * 82),
+            );
+            this.emitState();
           }
+        };
 
-          if (usedApiReplay) break;
+        await runSequentialPass('Xếp tuần tự');
 
-          this.state.appliedCount = targetIdx + 1;
-          this.state.phaseProgressPct = Math.min(
-            95,
-            10 + Math.round(((targetIdx + 1) / Math.max(1, activeLimit)) * 85),
+        // Chờ các XHR/fetch lưu thứ tự ngầm của Agoda hoàn tất (>= 800ms yên tĩnh)
+        const waitServerSaveSettled = async () => {
+          const deadline = Date.now() + 4000;
+          await this.interruptibleSleep(800);
+          while (inFlightReorderCount > 0 && Date.now() < deadline) {
+            this.checkStop();
+            await this.interruptibleSleep(150);
+          }
+        };
+
+        const readCurrentAudit = async () => {
+          const secsNow = await this.withSafePage(
+            session!,
+            'Đối chiếu thứ tự cuối trên DOM',
+            (page) => this.scanLiveAgodaSections(page),
           );
+          const secNow = this.resolveMatchingLiveSection(
+            secsNow,
+            sectionId,
+            initialLiveSec.domSectionIndex,
+            expectedCardKeySet,
+          );
+          const domKeysNow = (secNow?.cards || []).map((c) =>
+            normalizePhotoKey(c),
+          );
+          return auditSectionOrderMatch(domKeysNow, targetPhotoKeys);
+        };
+
+        await waitServerSaveSettled();
+        let audit = await readCurrentAudit();
+
+        // Vòng kiểm tra đối chiếu 100% + tối đa 2 vòng Sửa Bù nếu vẫn còn bất kỳ vị trí nào lệch với bản Xem trước
+        let repairPass = 0;
+        while (
+          audit.exactMatches < audit.total &&
+          !aiSortLocked &&
+          repairPass < 2
+        ) {
+          repairPass += 1;
+          const firstMismatch = audit.mismatchedIndices[0] ?? 0;
+          this.addLog(
+            'warn',
+            `🔧 [Vòng sửa bù ${repairPass}/2] Đối chiếu còn ${audit.mismatchedIndices.length} vị trí lệch (bắt đầu từ #${
+              firstMismatch + 1
+            }) — đang chỉnh khớp 100%...`,
+          );
+          this.state.step = `🔧 [Vòng sửa bù ${repairPass}/2] Đang chỉnh ${audit.mismatchedIndices.length} vị trí còn lệch...`;
           this.emitState();
-          await this.interruptibleSleep(180);
+
+          await runSequentialPass(`Sửa bù ${repairPass}`, firstMismatch);
+          await waitServerSaveSettled();
+          audit = await readCurrentAudit();
         }
 
-        session.page.off('request', onRequest);
-
-        // Đảm bảo Ảnh chính (#1) được cập nhật trước khi kết thúc
-        if (!usedApiReplay && !mainPhotoUpdated && orderedItems.length > 0) {
+        // Nếu Ảnh chính (#1) vẫn chưa khớp -> thử thao tác trực tiếp nút Đặt làm ảnh chính
+        if (!audit.isMainMatched && orderedItems.length > 0 && !aiSortLocked) {
           const mainRes = await this.withSafePage(
             session,
-            'Đặt Ảnh chính (#1) cuối phiên',
+            'Đảm bảo Ảnh chính (#1)',
             (page) =>
               this.trySetMainPhotoViaUi(page, {
                 sectionId,
                 sectionDomIndex,
-                expectedCardKeys: expectedCardKeysList,
+                expectedCardKeys: targetPhotoKeys,
                 desiredMainItem: orderedItems[0],
               }),
           );
           if (mainRes.updated) {
-            mainPhotoUpdated = true;
-            this.state.mainPhotoUpdated = true;
             this.addLog('success', `⭐ ${mainRes.detail}`);
+            await waitServerSaveSettled();
+            audit = await readCurrentAudit();
           }
         }
 
-        if (!usedApiReplay) {
-          await this.setPageZoom(session.page, '').catch(() => undefined);
-          await this.clickSaveButtonIfPresent(session.page);
-        }
+        await this.clickSaveButtonIfPresent(session.page);
 
         this.state.movedSuccessCount = movedSuccessCount;
         this.state.totalMovesNeeded = totalMovesNeeded;
-        this.state.skippedTailCount = skippedTailCount;
-        this.state.mainPhotoUpdated = mainPhotoUpdated;
+        this.state.exactMatchesCount = audit.exactMatches;
+        this.state.auditTotalCount = audit.total;
+        this.state.mainPhotoExactMatch = audit.isMainMatched;
+        this.state.mainPhotoUpdated = audit.isMainMatched;
         this.state.aiSortLocked = aiSortLocked;
         this.state.completedAt = Date.now();
         this.state.elapsedMs = this.state.completedAt - this.state.startedAt;
         const elapsedSec = (this.state.elapsedMs / 1000).toFixed(1);
 
+        const auditLine = `🎯 Đối chiếu thực tế trên Agoda: Khớp ${audit.exactMatches}/${audit.total} vị trí với bản Xem trước (Ảnh chính #1 khớp: ${
+          audit.isMainMatched ? 'CÓ ✅' : 'KHÔNG ❌'
+        }) — Tổng thời gian: ${elapsedSec}s.`;
+
         let applyWarning: string | undefined;
-        if (aiSortLocked && mainPhotoUpdated) {
-          this.state.applyMethod =
-            movedSuccessCount > 0 ? 'drag_drop' : 'main_photo_only';
-          applyWarning =
-            'Đã cập nhật Ảnh chính (#1) — Lưu ý: Trang Agoda này đang bật chế độ khóa tự động sắp xếp các ảnh phụ bằng AI của Agoda nên không cho phép kéo thả thủ công vị trí #2 trở đi.';
-          this.state.step = `⚠️ ${applyWarning} (${elapsedSec}s)`;
-          this.addLog('warn', `${applyWarning} (⏱️ ${elapsedSec}s)`);
-        } else if (
-          !usedApiReplay &&
-          movedSuccessCount === 0 &&
-          totalMovesNeeded > 0
-        ) {
-          this.state.aiSortLocked = true;
-          if (mainPhotoUpdated) {
-            this.state.applyMethod = 'main_photo_only';
-            applyWarning =
-              'Đã cập nhật Ảnh chính (#1) — Lưu ý: Trang Agoda này đang bật chế độ khóa tự động sắp xếp các ảnh phụ bằng AI của Agoda nên không cho phép kéo thả thủ công vị trí #2 trở đi.';
-          } else {
-            applyWarning = `⚠️ Không đổi được vị trí nào trên DOM Agoda (0/${totalMovesNeeded} vị trí). Trang có thể đang bật khóa sắp xếp AI hoặc yêu cầu bấm đặt Ảnh chính trực tiếp trong Chrome.`;
-          }
-          this.state.step = `${applyWarning} (${elapsedSec}s)`;
-          this.addLog('warn', `${applyWarning} (⏱️ ${elapsedSec}s)`);
+        if (aiSortLocked) {
+          this.state.applyMethod = audit.isMainMatched
+            ? movedSuccessCount > 0
+              ? 'drag_drop'
+              : 'main_photo_only'
+            : 'none';
+          applyWarning = audit.isMainMatched
+            ? 'Đã cập nhật Ảnh chính (#1) — Trang Agoda này đang bật chế độ khóa sắp xếp các ảnh phụ bằng AI.'
+            : '⚠️ Trang Agoda đang bật khóa sắp xếp AI hoặc từ chối kéo-thả DOM.';
+          this.state.step = `${applyWarning} | ${auditLine}`;
+          this.addLog('warn', auditLine);
+        } else if (audit.exactMatches < audit.total) {
+          applyWarning = `⚠️ Chỉ khớp ${audit.exactMatches}/${audit.total} vị trí với bản Xem trước (còn lệch vị trí #${audit.mismatchedIndices
+            .slice(0, 6)
+            .map((i) => i + 1)
+            .join(', #')}).`;
+          this.state.step = auditLine;
+          this.addLog('warn', auditLine);
         } else {
-          this.state.step = `✅ Hoàn tất trong ${elapsedSec}s! Xếp [${sectionTitle}] (xử lý ${activeLimit} ảnh đầu • bỏ qua ${skippedTailCount} ảnh cuối • xác minh ${movedSuccessCount}/${totalMovesNeeded} vị trí đổi thực tế trên DOM).`;
-          this.addLog('success', this.state.step);
+          this.state.step = auditLine;
+          this.addLog('success', auditLine);
         }
 
         this.state.applyWarning = applyWarning;
@@ -4403,14 +4594,16 @@ export class AgodaSorterService {
             this.state.hotelTitle ||
             `Agoda #${this.state.propertyId || 'Extranet'}`,
           inputSummary: `${this.state.agodaUrl} [${sectionTitle}]`,
-          statsText: applyWarning
-            ? `${sectionTitle}: Chính #1=${mainPhotoUpdated ? 'OK' : 'Không'} • Đổi DOM=${movedSuccessCount}/${totalMovesNeeded} • Bỏ qua đuôi=${skippedTailCount} (Khóa AI)`
-            : `${sectionTitle}: Xếp ${activeLimit}/${orderedItems.length} ảnh (bỏ qua ${skippedTailCount}) • Đổi DOM=${movedSuccessCount}/${totalMovesNeeded}`,
+          statsText: `${sectionTitle}: Khớp ${audit.exactMatches}/${audit.total} (Chính #1=${
+            audit.isMainMatched ? 'OK' : 'Không'
+          })`,
           durationSec: (this.state.elapsedMs || 0) / 1000,
           status: 'success',
         });
       } finally {
         session.page.off('request', onRequest);
+        session.page.off('requestfinished', onRequestDone);
+        session.page.off('requestfailed', onRequestDone);
       }
     } catch (err) {
       if (
@@ -4440,9 +4633,7 @@ export class AgodaSorterService {
       this.addLog('error', msg);
       this.emitState();
     } finally {
-      if (session?.page) {
-        await this.setPageZoom(session.page, '').catch(() => undefined);
-      }
+      await this.clearVirtualViewportOverride(session).catch(() => undefined);
       if (session?.cdpSession) {
         await session.cdpSession.detach().catch(() => undefined);
       }

@@ -244,6 +244,9 @@ export interface AgodaSorterState {
   photos: AgodaPhotoItem[];
   movedSuccessCount: number;
   totalMovesNeeded: number;
+  exactMatchesCount: number;
+  auditTotalCount: number;
+  mainPhotoExactMatch: boolean;
   mainPhotoUpdated: boolean;
   aiSortLocked: boolean;
   applyWarning?: string;
@@ -280,6 +283,7 @@ export interface ApplyAgodaOrderDto {
   propertyId?: string;
   tierOrder?: AgodaPhotoTierKey[];
   roomTierOrder?: AgodaRoomTierKey[];
+  targetPhotoKeys?: string[];
   orderedItems: AgodaPhotoItem[];
 }
 

@@ -183,6 +183,15 @@ function extractPropertyIdFromUrl(rawUrl: string): string {
   return m?.[1] || '';
 }
 
+function normalizeClientPhotoKey(rawUrl: string): string {
+  const clean = (rawUrl || '').trim().split('?')[0].split('#')[0];
+  return clean
+    .replace(/^https?:\/\//i, '')
+    .replace(/^\/\/+/, '')
+    .replace(/^(?:pix\d+|q-xx)\./i, 'pix.')
+    .toLowerCase();
+}
+
 function computeClientRankedOrder(
   photos: AgodaPhotoItem[],
   tierOrder: AgodaPhotoTierKey[],
@@ -270,6 +279,9 @@ const DEFAULT_STATE: AgodaSorterState = {
   photos: [],
   movedSuccessCount: 0,
   totalMovesNeeded: 0,
+  exactMatchesCount: 0,
+  auditTotalCount: 0,
+  mainPhotoExactMatch: false,
   mainPhotoUpdated: false,
   aiSortLocked: false,
   applyWarning: undefined,
@@ -365,6 +377,9 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
       totalApplySteps: 0,
       movedSuccessCount: 0,
       totalMovesNeeded: 0,
+      exactMatchesCount: 0,
+      auditTotalCount: 0,
+      mainPhotoExactMatch: false,
       mainPhotoUpdated: false,
       aiSortLocked: false,
       applyWarning: undefined,
@@ -485,12 +500,25 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
       ) {
         syncSectionsFromState(nextState);
       } else if (nextState.status === 'completed') {
-        if (nextState.aiSortLocked || nextState.applyWarning) {
+        const isPerfectAudit =
+          !nextState.aiSortLocked &&
+          !nextState.applyWarning &&
+          (nextState.auditTotalCount === 0 ||
+            nextState.exactMatchesCount === nextState.auditTotalCount);
+        if (!isPerfectAudit) {
           onNotify('warning', nextState.applyWarning || nextState.step);
         } else {
+          const totalAudit =
+            nextState.auditTotalCount || nextState.photos.length;
+          const exactAudit =
+            nextState.auditTotalCount > 0
+              ? nextState.exactMatchesCount
+              : totalAudit;
           onNotify(
             'success',
-            `Đã sắp xếp xong ${nextState.photos.length} ảnh (xác minh ${nextState.movedSuccessCount}/${nextState.totalMovesNeeded} vị trí)!`,
+            `Đã đối chiếu khớp ${exactAudit}/${totalAudit} vị trí trên Agoda (Ảnh chính #1: ${
+              nextState.mainPhotoExactMatch ? 'CÓ ✅' : 'KHÔNG ❌'
+            })!`,
           );
         }
       } else if (nextState.status === 'login_required') {
@@ -700,6 +728,9 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
         tierOrder,
         roomTierOrder,
         orderedItems: previewPhotos,
+        targetPhotoKeys: previewPhotos.map((p) =>
+          normalizeClientPhotoKey(p.canonicalUrlKey || p.thumbUrl),
+        ),
       });
       setSorterState(next);
     } catch (err) {
@@ -1406,6 +1437,21 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
                   Khung này: {previewPhotos.length} ảnh • Cần đổi: {movedCount}{' '}
                   ảnh
                 </span>
+                {sorterState.auditTotalCount > 0 && (
+                  <span
+                    className={`rounded-lg border px-2.5 py-1 font-semibold ${
+                      sorterState.exactMatchesCount ===
+                        sorterState.auditTotalCount &&
+                      sorterState.mainPhotoExactMatch
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                        : 'border-amber-200 bg-amber-50 text-amber-900'
+                    }`}
+                  >
+                    🎯 Đối chiếu Agoda: Khớp {sorterState.exactMatchesCount}/
+                    {sorterState.auditTotalCount} (Ảnh #1:{' '}
+                    {sorterState.mainPhotoExactMatch ? 'CÓ ✅' : 'KHÔNG ❌'})
+                  </span>
+                )}
                 {sorterState.cacheHitsCount + sorterState.cacheMissesCount > 0 && (
                   <span className="rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1 font-semibold text-teal-900">
                     💾 Cache: {sorterState.cacheHitsCount} dùng lại •{' '}

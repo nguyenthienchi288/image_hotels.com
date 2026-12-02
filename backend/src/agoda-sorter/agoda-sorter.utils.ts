@@ -23,8 +23,17 @@ const VALID_ROOM_TIERS = new Set<AgodaRoomTierKey>(
 export function normalizeAgodaImageKey(rawUrl: string): string {
   const clean = (rawUrl || '').trim();
   if (!clean) return '';
+  let candidate = clean;
+  if (candidate.startsWith('//')) {
+    candidate = `https:${candidate}`;
+  } else if (
+    !/^[a-z][a-z0-9+.-]*:\/\//i.test(candidate) &&
+    /^[a-z0-9-]+(?:\.[a-z0-9-]+)+\//i.test(candidate)
+  ) {
+    candidate = `https://${candidate}`;
+  }
   try {
-    const parsed = new URL(clean, 'https://portal.agoda.com');
+    const parsed = new URL(candidate, 'https://portal.agoda.com');
     const host = parsed.hostname
       .toLowerCase()
       .replace(/^pix\d+\./, 'pix.')
@@ -33,8 +42,9 @@ export function normalizeAgodaImageKey(rawUrl: string): string {
   } catch {
     return clean
       .replace(/^https?:\/\//i, '')
+      .replace(/^\/\/+/, '')
       .split(/[?#]/)[0]
-      .replace(/^pix\d+\./i, 'pix.')
+      .replace(/^(?:pix\d+|q-xx)\./i, 'pix.')
       .toLowerCase();
   }
 }
@@ -1083,5 +1093,158 @@ export function computeTailSkipBoundary<
     activeLimit,
     skippedTailCount: orderedItems.length - activeLimit,
     tailTierLabel,
+  };
+}
+
+/**
+ * Normalizes either a raw image URL string or an item containing `canonicalUrlKey` /
+ * `thumbUrl` into a single stable 1-to-1 Agoda key (strips protocol, resize query `?s=...`,
+ * hashes, and CDN shard prefix `pix8.` / `q-xx.` -> `pix.`).
+ */
+export function normalizePhotoKey(
+  rawOrItem:
+    | string
+    | { canonicalUrlKey?: string; thumbUrl?: string }
+    | null
+    | undefined,
+): string {
+  if (!rawOrItem) return '';
+  if (typeof rawOrItem === 'string') {
+    return normalizeAgodaImageKey(rawOrItem);
+  }
+  const source = rawOrItem.canonicalUrlKey || rawOrItem.thumbUrl || '';
+  return normalizeAgodaImageKey(source);
+}
+
+export interface StrictTargetVerification {
+  exactMatch: boolean;
+  actualIndex: number;
+  firstBrokenPrefixIdx: number;
+}
+
+/**
+ * Strictly verifies that `targetPhotoKeys[targetIdx]` sits at `afterKeys[targetIdx]`
+ * AND that every previously locked prefix position `0 .. targetIdx - 1` remained intact.
+ */
+export function verifyStrictTargetMove(
+  afterKeys: string[],
+  targetPhotoKeys: string[],
+  targetIdx: number,
+): StrictTargetVerification {
+  const desiredKey = targetPhotoKeys[targetIdx] || '';
+  const actualIndex = desiredKey ? afterKeys.indexOf(desiredKey) : -1;
+
+  let firstBrokenPrefixIdx = -1;
+  for (let k = 0; k < targetIdx; k++) {
+    if ((afterKeys[k] || '') !== (targetPhotoKeys[k] || '')) {
+      firstBrokenPrefixIdx = k;
+      break;
+    }
+  }
+
+  const exactMatch =
+    Boolean(desiredKey) &&
+    actualIndex === targetIdx &&
+    afterKeys[targetIdx] === desiredKey &&
+    firstBrokenPrefixIdx === -1;
+
+  return {
+    exactMatch,
+    actualIndex,
+    firstBrokenPrefixIdx,
+  };
+}
+
+export interface DirectionalDropPoint {
+  startX: number;
+  startY: number;
+  nudgeX: number;
+  nudgeY: number;
+  dropX: number;
+  dropY: number;
+  direction: 'backward' | 'forward';
+}
+
+/**
+ * Computes native 1:1 viewport drag coordinates avoiding the top-left selection checkbox
+ * (`startX = left + 0.55*w, startY = top + 0.60*h`) and picking left-half (`0.28`) when
+ * pulling backward (`fromIdx > targetIdx`) or right-half (`0.72`) when pushing forward (`fromIdx < targetIdx`).
+ */
+export function computeDirectionalDropPoint(
+  srcRect: { left: number; top: number; width: number; height: number },
+  dstRect: { left: number; top: number; width: number; height: number },
+  fromIdx: number,
+  targetIdx: number,
+  attemptIdx = 0,
+): DirectionalDropPoint {
+  const startX = srcRect.left + srcRect.width * 0.55;
+  const startY = srcRect.top + srcRect.height * 0.6;
+
+  const direction: 'backward' | 'forward' =
+    fromIdx > targetIdx ? 'backward' : 'forward';
+
+  const backwardRatios = [0.28, 0.2, 0.36];
+  const forwardRatios = [0.72, 0.8, 0.64];
+  const ratio =
+    direction === 'backward'
+      ? backwardRatios[Math.abs(attemptIdx) % backwardRatios.length]
+      : forwardRatios[Math.abs(attemptIdx) % forwardRatios.length];
+
+  const dropX = dstRect.left + dstRect.width * ratio;
+  const dropY = dstRect.top + dstRect.height * 0.55;
+
+  const dx = dropX - startX;
+  const dy = dropY - startY;
+  const dist = Math.hypot(dx, dy) || 1;
+  const nudgeDist = 10;
+  const nudgeX = startX + (dx / dist) * nudgeDist;
+  const nudgeY = startY + (dy / dist) * nudgeDist;
+
+  return {
+    startX,
+    startY,
+    nudgeX,
+    nudgeY,
+    dropX,
+    dropY,
+    direction,
+  };
+}
+
+export interface SectionOrderAuditResult {
+  exactMatches: number;
+  total: number;
+  isMainMatched: boolean;
+  mismatchedIndices: number[];
+}
+
+export function auditSectionOrderMatch(
+  finalDomKeys: string[],
+  targetPhotoKeys: string[],
+): SectionOrderAuditResult {
+  const total = targetPhotoKeys.length;
+  let exactMatches = 0;
+  const mismatchedIndices: number[] = [];
+
+  for (let i = 0; i < total; i++) {
+    const domKey = normalizePhotoKey(finalDomKeys[i] || '');
+    const expectedKey = normalizePhotoKey(targetPhotoKeys[i] || '');
+    if (domKey && expectedKey && domKey === expectedKey) {
+      exactMatches += 1;
+    } else {
+      mismatchedIndices.push(i);
+    }
+  }
+
+  const isMainMatched =
+    total > 0 &&
+    Boolean(finalDomKeys[0]) &&
+    normalizePhotoKey(finalDomKeys[0]) === normalizePhotoKey(targetPhotoKeys[0]);
+
+  return {
+    exactMatches,
+    total,
+    isMainMatched,
+    mismatchedIndices,
   };
 }
