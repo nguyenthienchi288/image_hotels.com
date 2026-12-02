@@ -2,10 +2,16 @@ import { extractJsonFromGeminiText } from '../image-tools/gemini-client.service'
 import {
   AgodaPhotoItem,
   AgodaPhotoTierKey,
+  AgodaRoomTierKey,
+  AgodaSectionKind,
+  DEFAULT_AGODA_ROOM_TIER_ORDER,
   DEFAULT_AGODA_TIER_ORDER,
 } from './agoda-sorter.types';
 
 const VALID_TIERS = new Set<AgodaPhotoTierKey>(DEFAULT_AGODA_TIER_ORDER);
+const VALID_ROOM_TIERS = new Set<AgodaRoomTierKey>(
+  DEFAULT_AGODA_ROOM_TIER_ORDER,
+);
 
 /**
  * Normalizes an Agoda CDN image URL into a stable canonical path+filename key
@@ -472,4 +478,265 @@ export function rebuildReorderPayload(
   }
   (parent as Record<string, unknown>)[lastKey] = rebuilt;
   return cloned;
+}
+
+export interface ParsedSectionHeading {
+  sectionTitle: string;
+  expectedCount: number | null;
+  kind: AgodaSectionKind;
+  baseName: string;
+}
+
+export function parseSectionHeadingText(
+  rawText: string,
+  domSectionIndex: number,
+): ParsedSectionHeading {
+  const normalized = String(rawText ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const countMatch = normalized.match(/^(.*?)\s*\(\s*(\d+)\s*\)\s*$/);
+  const baseName = (countMatch?.[1] || normalized || '').trim();
+  const expectedCount = countMatch?.[2] ? Number(countMatch[2]) : null;
+
+  const isPropertyMatch =
+    /ảnh cơ sở lưu trú|property photos?|hình ảnh chỗ nghỉ|ảnh khách sạn|hotel photos?|main property|tổng quan/i.test(
+      normalized,
+    );
+
+  const kind: AgodaSectionKind =
+    isPropertyMatch || (!normalized && domSectionIndex === 0)
+      ? 'property'
+      : 'room';
+
+  const fallbackTitle =
+    kind === 'property'
+      ? expectedCount !== null
+        ? `Ảnh cơ sở lưu trú (${expectedCount})`
+        : 'Ảnh cơ sở lưu trú'
+      : `Hạng phòng #${domSectionIndex + 1}`;
+
+  return {
+    sectionTitle: normalized || fallbackTitle,
+    expectedCount: Number.isFinite(expectedCount) ? expectedCount : null,
+    kind,
+    baseName:
+      baseName ||
+      (kind === 'property'
+        ? 'Ảnh cơ sở lưu trú'
+        : `Hạng phòng #${domSectionIndex + 1}`),
+  };
+}
+
+export function buildSectionId(
+  kind: AgodaSectionKind,
+  domSectionIndex: number,
+  baseName: string,
+): string {
+  if (kind === 'property' && domSectionIndex === 0) {
+    return 'property_main';
+  }
+  const slug = String(baseName || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 32);
+  if (kind === 'property') {
+    return `property_${domSectionIndex}_${slug || 'section'}`;
+  }
+  return `room_${domSectionIndex}_${slug || 'type'}`;
+}
+
+export function normalizeRoomTierOrder(
+  rawOrder?: AgodaRoomTierKey[],
+): AgodaRoomTierKey[] {
+  const result: AgodaRoomTierKey[] = [];
+  if (Array.isArray(rawOrder)) {
+    for (const k of rawOrder) {
+      if (VALID_ROOM_TIERS.has(k) && !result.includes(k)) {
+        result.push(k);
+      }
+    }
+  }
+  for (const def of DEFAULT_AGODA_ROOM_TIER_ORDER) {
+    if (!result.includes(def)) {
+      result.push(def);
+    }
+  }
+  return result;
+}
+
+export function buildAgodaRoomBatchRankingPrompt(
+  batchItems: Array<{ batchIndex: number }> | number,
+  roomTitle = 'Guest Room',
+): string {
+  const itemCount =
+    typeof batchItems === 'number' ? batchItems : batchItems.length;
+  return [
+    `Classify all ${itemCount} photos of hotel room "${roomTitle}" indexed [0]..[${itemCount - 1}] into 4 priority tiers for Agoda room gallery ordering (wide main bed shot first, bathroom last).`,
+    'Tiers (`t`):',
+    '- "room_1_bedroom_wide": Wide-angle full overview of the main bed & bedroom (bright, straight lines, clean minimalist room = lowest `s` 5..25 so it becomes Room Main Photo #1).',
+    '- "room_2_living_kitchen": Separate living area, sofa, dining table, kitchenette, or work desk corner inside this room.',
+    '- "room_3_view_balcony": Window view, balcony, terrace, city/ocean view photographed from inside the room.',
+    '- "room_4_bathroom_other": Bathroom, shower, toilet, vanity sink, bathtub, toiletries, or close-up detail shots (always ranked last).',
+    'Output JSON ONLY as a compact array `[{"i":0,"t":"room_1_bedroom_wide","s":10,"n":false,"r":"wide bright bed"}]`:',
+    '- `i`: integer index `[i]`',
+    '- `t`: one of `"room_1_bedroom_wide" | "room_2_living_kitchen" | "room_3_view_balcony" | "room_4_bathroom_other"` (or 1..4)',
+    '- `s`: priority score integer `1..99` WITHIN that tier (SMALLER `s` = placed EARLIER / cleaner wide-angle shot)',
+    '- `n`: boolean (`true` only if dark/night dim room lighting, else `false`)',
+    '- `r`: very short 3-6 word note',
+  ].join('\n');
+}
+
+export interface DecodedAgodaRoomAiRow {
+  roomTier: AgodaRoomTierKey;
+  subScore: number;
+  isNightShot: boolean;
+  reason: string;
+}
+
+function normalizeRoomTierKey(raw: unknown): AgodaRoomTierKey {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const idx = Math.min(4, Math.max(1, Math.round(raw))) - 1;
+    return DEFAULT_AGODA_ROOM_TIER_ORDER[idx];
+  }
+  const s = String(raw ?? '')
+    .trim()
+    .toLowerCase();
+  if (VALID_ROOM_TIERS.has(s as AgodaRoomTierKey)) {
+    return s as AgodaRoomTierKey;
+  }
+  if (/^1|bedroom|bed|main/.test(s)) return 'room_1_bedroom_wide';
+  if (/^2|living|kitchen|sofa|desk|dining/.test(s)) {
+    return 'room_2_living_kitchen';
+  }
+  if (/^3|view|balcony|terrace|window/.test(s)) return 'room_3_view_balcony';
+  return 'room_4_bathroom_other';
+}
+
+export function decodeCompactAgodaRoomAiRows(
+  rawJsonOrText: unknown,
+  batchSize: number,
+): Map<number, DecodedAgodaRoomAiRow> {
+  const result = new Map<number, DecodedAgodaRoomAiRow>();
+  let parsed: unknown = rawJsonOrText;
+  if (typeof parsed === 'string') {
+    try {
+      parsed = extractJsonFromGeminiText(parsed);
+    } catch {
+      return result;
+    }
+  }
+
+  let rows: unknown[] = [];
+  if (Array.isArray(parsed)) {
+    rows = parsed;
+  } else if (parsed && typeof parsed === 'object') {
+    const obj = parsed as Record<string, unknown>;
+    if (Array.isArray(obj.items)) rows = obj.items;
+    else if (Array.isArray(obj.photos)) rows = obj.photos;
+    else if (Array.isArray(obj.results)) rows = obj.results;
+  }
+
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const r = row as Record<string, unknown>;
+    const idx = Number(r.i ?? r.idx ?? r.index);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= batchSize) continue;
+
+    const roomTier = normalizeRoomTierKey(r.t ?? r.roomTier ?? r.tier);
+    const rawScore = Number(r.s ?? r.subScore ?? r.score ?? 50);
+    const subScore = Number.isFinite(rawScore)
+      ? Math.min(99, Math.max(1, Math.round(rawScore)))
+      : 50;
+    const isNightShot = Boolean(
+      r.n === true || r.n === 1 || r.isNightShot === true || r.night === true,
+    );
+    const reason = String(r.r ?? r.reason ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 80);
+
+    result.set(idx, { roomTier, subScore, isNightShot, reason });
+  }
+
+  return result;
+}
+
+export function computeRoomSectionRankedOrder(
+  photos: AgodaPhotoItem[],
+  roomTierOrder?: AgodaRoomTierKey[],
+): AgodaPhotoItem[] {
+  const effectiveOrder = normalizeRoomTierOrder(roomTierOrder);
+  const rankMap = new Map<AgodaRoomTierKey, number>(
+    effectiveOrder.map((k, idx) => [k, idx]),
+  );
+
+  const sorted = [...photos].sort((a, b) => {
+    const pinA = a.manualPinnedMain ? 0 : 1;
+    const pinB = b.manualPinnedMain ? 0 : 1;
+    if (pinA !== pinB) return pinA - pinB;
+
+    const rA = rankMap.get(a.roomTier || 'room_4_bathroom_other') ?? 99;
+    const rB = rankMap.get(b.roomTier || 'room_4_bathroom_other') ?? 99;
+    if (rA !== rB) return rA - rB;
+
+    const nightA = a.isNightShot ? 1 : 0;
+    const nightB = b.isNightShot ? 1 : 0;
+    if (nightA !== nightB) return nightA - nightB;
+
+    const sA = Number.isFinite(a.subScore) ? a.subScore : 50;
+    const sB = Number.isFinite(b.subScore) ? b.subScore : 50;
+    if (sA !== sB) return sA - sB;
+
+    return (a.currentIndex ?? 0) - (b.currentIndex ?? 0);
+  });
+
+  return sorted.map((item, idx) => ({
+    ...item,
+    targetIndex: idx,
+  }));
+}
+
+export interface SectionMoveVerification {
+  moved: boolean;
+  beforeIndex: number;
+  afterIndex: number;
+  exactMatch: boolean;
+}
+
+export function verifySectionMoveSuccess(
+  beforeKeys: string[],
+  afterKeys: string[],
+  movedKey: string,
+  targetIdx: number,
+): SectionMoveVerification {
+  const beforeIndex = beforeKeys.indexOf(movedKey);
+  const afterIndex = afterKeys.indexOf(movedKey);
+  const exactMatch = afterIndex === targetIdx && afterIndex !== -1;
+
+  if (beforeIndex === -1 || afterIndex === -1) {
+    return {
+      moved: false,
+      beforeIndex,
+      afterIndex,
+      exactMatch: false,
+    };
+  }
+
+  const orderChanged = beforeKeys.join('|') !== afterKeys.join('|');
+  const closerToTarget =
+    Math.abs(afterIndex - targetIdx) < Math.abs(beforeIndex - targetIdx);
+  const moved =
+    orderChanged &&
+    (exactMatch || closerToTarget || beforeIndex !== afterIndex);
+
+  return {
+    moved,
+    beforeIndex,
+    afterIndex,
+    exactMatch,
+  };
 }

@@ -1270,6 +1270,14 @@ export interface AgodaTierMeta {
   descriptionVi: string;
 }
 
+export type AgodaSectionKind = 'property' | 'room';
+
+export type AgodaRoomTierKey =
+  | 'room_1_bedroom_wide'
+  | 'room_2_living_kitchen'
+  | 'room_3_view_balcony'
+  | 'room_4_bathroom_other';
+
 export interface AgodaTabInfo {
   id: string;
   title: string;
@@ -1290,16 +1298,30 @@ export interface AgodaCdpStatus {
 export interface AgodaPhotoItem {
   id: string;
   photoId: string;
+  sectionId: string;
+  sectionTitle: string;
+  sectionKind: AgodaSectionKind;
   currentIndex: number;
   targetIndex: number;
   thumbUrl: string;
   canonicalUrlKey: string;
   isMainPhoto: boolean;
   tier: AgodaPhotoTierKey;
+  roomTier?: AgodaRoomTierKey;
   subScore: number;
   isNightShot: boolean;
   aiReason: string;
   manualPinnedMain?: boolean;
+}
+
+export interface AgodaPhotoSection {
+  sectionId: string;
+  sectionTitle: string;
+  kind: AgodaSectionKind;
+  expectedCount: number;
+  domSectionIndex: number;
+  aiRanked: boolean;
+  photos: AgodaPhotoItem[];
 }
 
 export interface AgodaSorterLogEntry {
@@ -1319,7 +1341,11 @@ export type AgodaSorterStatus =
   | 'login_required'
   | 'error';
 
-export type AgodaApplyMethod = 'none' | 'api_replay' | 'drag_drop';
+export type AgodaApplyMethod =
+  | 'none'
+  | 'api_replay'
+  | 'drag_drop'
+  | 'main_photo_only';
 
 export interface AgodaSorterState {
   jobId: string;
@@ -1335,7 +1361,14 @@ export interface AgodaSorterState {
   applyMethod: AgodaApplyMethod;
   modelsUsed: string[];
   tierOrder: AgodaPhotoTierKey[];
+  activeSectionId: string;
+  sections: AgodaPhotoSection[];
   photos: AgodaPhotoItem[];
+  movedSuccessCount: number;
+  totalMovesNeeded: number;
+  mainPhotoUpdated: boolean;
+  aiSortLocked: boolean;
+  applyWarning?: string;
   logs: AgodaSorterLogEntry[];
   startedAt: number;
   completedAt?: number;
@@ -1350,9 +1383,20 @@ export interface ScanAndRankAgodaPayload {
   tierOrder?: AgodaPhotoTierKey[];
 }
 
+export interface RankAgodaSectionPayload {
+  sectionId: string;
+  geminiApiKey?: string;
+  roomTierOrder?: AgodaRoomTierKey[];
+  tierOrder?: AgodaPhotoTierKey[];
+}
+
 export interface ApplyAgodaOrderPayload {
   agodaUrl?: string;
   cdpUrl?: string;
   targetTabId?: string;
+  sectionId: string;
+  sectionTitle?: string;
+  sectionKind?: AgodaSectionKind;
+  propertyId?: string;
   orderedItems: AgodaPhotoItem[];
 }

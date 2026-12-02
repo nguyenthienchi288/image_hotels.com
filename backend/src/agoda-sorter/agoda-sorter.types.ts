@@ -84,6 +84,65 @@ export const AGODA_TIER_META: Record<AgodaPhotoTierKey, AgodaTierMeta> = {
   },
 };
 
+export type AgodaSectionKind = 'property' | 'room';
+
+export type AgodaRoomTierKey =
+  | 'room_1_bedroom_wide'
+  | 'room_2_living_kitchen'
+  | 'room_3_view_balcony'
+  | 'room_4_bathroom_other';
+
+export const DEFAULT_AGODA_ROOM_TIER_ORDER: AgodaRoomTierKey[] = [
+  'room_1_bedroom_wide',
+  'room_2_living_kitchen',
+  'room_3_view_balcony',
+  'room_4_bathroom_other',
+];
+
+export const AGODA_ROOM_TIER_META: Record<
+  AgodaRoomTierKey,
+  {
+    key: AgodaRoomTierKey;
+    orderNumber: number;
+    labelVi: string;
+    shortLabelVi: string;
+    descriptionVi: string;
+  }
+> = {
+  room_1_bedroom_wide: {
+    key: 'room_1_bedroom_wide',
+    orderNumber: 1,
+    labelVi: 'Tầng 1 - Phòng ngủ / Giường rộng (Ảnh chính phòng)',
+    shortLabelVi: '1. Phòng ngủ / Giường rộng',
+    descriptionVi:
+      'Góc rộng toàn cảnh phòng ngủ và giường chính sáng đẹp, thẳng trục — ưu tiên làm Ảnh chính (#1) của hạng phòng.',
+  },
+  room_2_living_kitchen: {
+    key: 'room_2_living_kitchen',
+    orderNumber: 2,
+    labelVi: 'Tầng 2 - Phòng khách / Bếp / Bàn ăn',
+    shortLabelVi: '2. Phòng khách / Bếp',
+    descriptionVi:
+      'Khu vực sofa tiếp khách, bàn làm việc, quầy bếp mini hoặc bàn ăn bên trong phòng.',
+  },
+  room_3_view_balcony: {
+    key: 'room_3_view_balcony',
+    orderNumber: 3,
+    labelVi: 'Tầng 3 - View cửa sổ / Ban công',
+    shortLabelVi: '3. View / Ban công',
+    descriptionVi:
+      'Góc nhìn ra ngoài từ cửa sổ, ban công, sân hiên riêng của phòng.',
+  },
+  room_4_bathroom_other: {
+    key: 'room_4_bathroom_other',
+    orderNumber: 4,
+    labelVi: 'Tầng 4 - Phòng tắm & Chi tiết',
+    shortLabelVi: '4. Phòng tắm & Chi tiết',
+    descriptionVi:
+      'Phòng tắm, vòi sen, bồn rửa mặt, bồn tắm hoặc các góc cận chi tiết (xếp cuối cùng).',
+  },
+};
+
 export interface AgodaTabInfo {
   id: string;
   title: string;
@@ -104,16 +163,30 @@ export interface AgodaCdpStatus {
 export interface AgodaPhotoItem {
   id: string;
   photoId: string;
+  sectionId: string;
+  sectionTitle: string;
+  sectionKind: AgodaSectionKind;
   currentIndex: number;
   targetIndex: number;
   thumbUrl: string;
   canonicalUrlKey: string;
   isMainPhoto: boolean;
   tier: AgodaPhotoTierKey;
+  roomTier?: AgodaRoomTierKey;
   subScore: number;
   isNightShot: boolean;
   aiReason: string;
   manualPinnedMain?: boolean;
+}
+
+export interface AgodaPhotoSection {
+  sectionId: string;
+  sectionTitle: string;
+  kind: AgodaSectionKind;
+  expectedCount: number;
+  domSectionIndex: number;
+  aiRanked: boolean;
+  photos: AgodaPhotoItem[];
 }
 
 export interface AgodaSorterLogEntry {
@@ -133,7 +206,11 @@ export type AgodaSorterStatus =
   | 'login_required'
   | 'error';
 
-export type AgodaApplyMethod = 'none' | 'api_replay' | 'drag_drop';
+export type AgodaApplyMethod =
+  | 'none'
+  | 'api_replay'
+  | 'drag_drop'
+  | 'main_photo_only';
 
 export interface AgodaSorterState {
   jobId: string;
@@ -149,7 +226,14 @@ export interface AgodaSorterState {
   applyMethod: AgodaApplyMethod;
   modelsUsed: string[];
   tierOrder: AgodaPhotoTierKey[];
+  activeSectionId: string;
+  sections: AgodaPhotoSection[];
   photos: AgodaPhotoItem[];
+  movedSuccessCount: number;
+  totalMovesNeeded: number;
+  mainPhotoUpdated: boolean;
+  aiSortLocked: boolean;
+  applyWarning?: string;
   logs: AgodaSorterLogEntry[];
   startedAt: number;
   completedAt?: number;
@@ -164,10 +248,21 @@ export interface ScanAndRankAgodaDto {
   tierOrder?: AgodaPhotoTierKey[];
 }
 
+export interface RankAgodaSectionDto {
+  sectionId: string;
+  geminiApiKey?: string;
+  roomTierOrder?: AgodaRoomTierKey[];
+  tierOrder?: AgodaPhotoTierKey[];
+}
+
 export interface ApplyAgodaOrderDto {
   agodaUrl?: string;
   cdpUrl?: string;
   targetTabId?: string;
+  sectionId: string;
+  sectionTitle?: string;
+  sectionKind?: AgodaSectionKind;
+  propertyId?: string;
   orderedItems: AgodaPhotoItem[];
 }
 

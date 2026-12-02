@@ -1,7 +1,11 @@
 import { Body, Controller, Get, Post, Query, Res } from '@nestjs/common';
 import { Response } from 'express';
 import { AgodaSorterService } from './agoda-sorter.service';
-import { ApplyAgodaOrderDto, ScanAndRankAgodaDto } from './agoda-sorter.types';
+import {
+  ApplyAgodaOrderDto,
+  RankAgodaSectionDto,
+  ScanAndRankAgodaDto,
+} from './agoda-sorter.types';
 
 @Controller('api/agoda-sorter')
 export class AgodaSorterController {
@@ -47,6 +51,11 @@ export class AgodaSorterController {
   @Post('scan-and-rank')
   async startScanAndRank(@Body() body: ScanAndRankAgodaDto) {
     return this.agodaSorterService.startScanAndRank(body || {});
+  }
+
+  @Post('rank-section')
+  async rankSection(@Body() body: RankAgodaSectionDto) {
+    return this.agodaSorterService.startRankSection(body);
   }
 
   @Post('apply-order')

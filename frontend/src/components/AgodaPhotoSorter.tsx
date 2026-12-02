@@ -4,6 +4,8 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUpDown,
+  BedDouble,
+  Building2,
   CheckCircle2,
   Chrome,
   GripVertical,
@@ -14,6 +16,7 @@ import {
   Rocket,
   RotateCcw,
   Search,
+  Sparkles,
   Square,
   Star,
   Terminal,
@@ -25,6 +28,7 @@ import {
   getAgodaSorterStatus,
   getAgodaThumbProxyUrl,
   launchAgodaWorkingChrome,
+  rankAgodaSection,
   startAgodaApplyOrder,
   startAgodaScanAndRank,
   stopAgodaSorterJob,
@@ -32,7 +36,9 @@ import {
 import {
   AgodaCdpStatus,
   AgodaPhotoItem,
+  AgodaPhotoSection,
   AgodaPhotoTierKey,
+  AgodaRoomTierKey,
   AgodaSorterLogEntry,
   AgodaSorterState,
   AgodaTierMeta,
@@ -53,6 +59,13 @@ const DEFAULT_TIER_ORDER: AgodaPhotoTierKey[] = [
   '5_onsite_facilities',
   '6_dining_services',
   '7_rooms_other',
+];
+
+const DEFAULT_ROOM_TIER_ORDER: AgodaRoomTierKey[] = [
+  'room_1_bedroom_wide',
+  'room_2_living_kitchen',
+  'room_3_view_balcony',
+  'room_4_bathroom_other',
 ];
 
 const TIER_META: Record<
@@ -124,6 +137,51 @@ const TIER_META: Record<
   },
 };
 
+const ROOM_TIER_META: Record<
+  AgodaRoomTierKey,
+  {
+    key: AgodaRoomTierKey;
+    shortLabelVi: string;
+    badgeClass: string;
+    chipBg: string;
+  }
+> = {
+  room_1_bedroom_wide: {
+    key: 'room_1_bedroom_wide',
+    shortLabelVi: '1. Phòng ngủ / Giường rộng',
+    badgeClass: 'border-amber-300 bg-amber-100 text-amber-900',
+    chipBg: 'border-amber-200 bg-amber-50/80',
+  },
+  room_2_living_kitchen: {
+    key: 'room_2_living_kitchen',
+    shortLabelVi: '2. Phòng khách / Bếp',
+    badgeClass: 'border-sky-300 bg-sky-100 text-sky-900',
+    chipBg: 'border-sky-200 bg-sky-50/70',
+  },
+  room_3_view_balcony: {
+    key: 'room_3_view_balcony',
+    shortLabelVi: '3. View / Ban công',
+    badgeClass: 'border-emerald-300 bg-emerald-100 text-emerald-900',
+    chipBg: 'border-emerald-200 bg-emerald-50/70',
+  },
+  room_4_bathroom_other: {
+    key: 'room_4_bathroom_other',
+    shortLabelVi: '4. Phòng tắm & Chi tiết',
+    badgeClass: 'border-slate-300 bg-slate-100 text-slate-700',
+    chipBg: 'border-slate-200 bg-slate-50',
+  },
+};
+
+function extractPropertyIdFromUrl(rawUrl: string): string {
+  const clean = (rawUrl || '').trim();
+  if (!clean) return '';
+  const m =
+    clean.match(/\/photos\/(\d+)/i) ||
+    clean.match(/[?&](?:hotelId|propertyId)=(\d+)/i) ||
+    clean.match(/\/(\d{5,})(?:[/?#]|$)/);
+  return m?.[1] || '';
+}
+
 function computeClientRankedOrder(
   photos: AgodaPhotoItem[],
   tierOrder: AgodaPhotoTierKey[],
@@ -145,6 +203,32 @@ function computeClientRankedOrder(
       const nightB = b.isNightShot ? 1 : 0;
       if (nightA !== nightB) return nightA - nightB;
     }
+
+    if (a.subScore !== b.subScore) return a.subScore - b.subScore;
+    return a.currentIndex - b.currentIndex;
+  });
+  return sorted.map((p, idx) => ({ ...p, targetIndex: idx }));
+}
+
+function computeClientRoomRankedOrder(
+  photos: AgodaPhotoItem[],
+  roomTierOrder: AgodaRoomTierKey[],
+): AgodaPhotoItem[] {
+  const rankMap = new Map<AgodaRoomTierKey, number>(
+    roomTierOrder.map((k, idx) => [k, idx]),
+  );
+  const sorted = [...photos].sort((a, b) => {
+    const pinA = a.manualPinnedMain ? 0 : 1;
+    const pinB = b.manualPinnedMain ? 0 : 1;
+    if (pinA !== pinB) return pinA - pinB;
+
+    const rA = rankMap.get(a.roomTier || 'room_4_bathroom_other') ?? 99;
+    const rB = rankMap.get(b.roomTier || 'room_4_bathroom_other') ?? 99;
+    if (rA !== rB) return rA - rB;
+
+    const nightA = a.isNightShot ? 1 : 0;
+    const nightB = b.isNightShot ? 1 : 0;
+    if (nightA !== nightB) return nightA - nightB;
 
     if (a.subScore !== b.subScore) return a.subScore - b.subScore;
     return a.currentIndex - b.currentIndex;
@@ -174,7 +258,14 @@ const DEFAULT_STATE: AgodaSorterState = {
   applyMethod: 'none',
   modelsUsed: [],
   tierOrder: DEFAULT_TIER_ORDER,
+  activeSectionId: '',
+  sections: [],
   photos: [],
+  movedSuccessCount: 0,
+  totalMovesNeeded: 0,
+  mainPhotoUpdated: false,
+  aiSortLocked: false,
+  applyWarning: undefined,
   logs: [],
   startedAt: 0,
 };
@@ -201,17 +292,72 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
   const [sorterState, setSorterState] = useState<AgodaSorterState>(DEFAULT_STATE);
   const [tierOrder, setTierOrder] =
     useState<AgodaPhotoTierKey[]>(DEFAULT_TIER_ORDER);
+  const [roomTierOrder, setRoomTierOrder] = useState<AgodaRoomTierKey[]>(
+    DEFAULT_ROOM_TIER_ORDER,
+  );
+  const [sections, setSections] = useState<AgodaPhotoSection[]>([]);
+  const [activeSectionId, setActiveSectionId] = useState('');
   const [previewPhotos, setPreviewPhotos] = useState<AgodaPhotoItem[]>([]);
   const [filterTier, setFilterTier] = useState<'all' | AgodaPhotoTierKey>('all');
+  const [filterRoomTier, setFilterRoomTier] = useState<
+    'all' | AgodaRoomTierKey
+  >('all');
 
   const [fallbackThumbIds, setFallbackThumbIds] = useState<Record<string, boolean>>(
     {},
   );
   const [draggedTierIdx, setDraggedTierIdx] = useState<number | null>(null);
+  const [draggedRoomTierIdx, setDraggedRoomTierIdx] = useState<number | null>(
+    null,
+  );
   const [draggedPhotoId, setDraggedPhotoId] = useState<string | null>(null);
   const [dragOverPhotoId, setDragOverPhotoId] = useState<string | null>(null);
 
   const hasSyncedInitialRef = useRef(false);
+  const urlPropertyId = useMemo(
+    () => extractPropertyIdFromUrl(agodaUrl),
+    [agodaUrl],
+  );
+  const urlPropIdRef = useRef(urlPropertyId);
+  urlPropIdRef.current = urlPropertyId;
+
+  const activeSection = useMemo(
+    () =>
+      sections.find((s) => s.sectionId === activeSectionId) ||
+      sections[0] ||
+      null,
+    [sections, activeSectionId],
+  );
+  const isRoomSection = activeSection?.kind === 'room';
+
+  const clearLoadedHotelPreview = (nextPropId = '') => {
+    setPreviewPhotos([]);
+    setSections([]);
+    setActiveSectionId('');
+    setFilterTier('all');
+    setFilterRoomTier('all');
+    setFallbackThumbIds({});
+    setDraggedPhotoId(null);
+    setDragOverPhotoId(null);
+    setSorterState((prev) => ({
+      ...prev,
+      status: 'idle',
+      propertyId: nextPropId || '',
+      hotelTitle: '',
+      totalPhotos: 0,
+      rankedPhotos: 0,
+      appliedCount: 0,
+      totalApplySteps: 0,
+      movedSuccessCount: 0,
+      totalMovesNeeded: 0,
+      mainPhotoUpdated: false,
+      aiSortLocked: false,
+      applyWarning: undefined,
+      activeSectionId: '',
+      sections: [],
+      photos: [],
+    }));
+  };
 
   useEffect(() => {
     try {
@@ -222,16 +368,50 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
   }, [agodaUrl]);
 
   useEffect(() => {
+    const syncSectionsFromState = (st: AgodaSorterState) => {
+      const nextSections = Array.isArray(st.sections) ? st.sections : [];
+      setSections(nextSections);
+      if (nextSections.length > 0) {
+        const chosenId =
+          st.activeSectionId &&
+          nextSections.some((s) => s.sectionId === st.activeSectionId)
+            ? st.activeSectionId
+            : nextSections[0].sectionId;
+        setActiveSectionId(chosenId);
+        const secObj =
+          nextSections.find((s) => s.sectionId === chosenId) || nextSections[0];
+        setPreviewPhotos(secObj.photos || st.photos || []);
+      } else {
+        setActiveSectionId('');
+        setPreviewPhotos(st.photos || []);
+      }
+      setFilterTier('all');
+      setFilterRoomTier('all');
+      setFallbackThumbIds({});
+    };
+
     getAgodaSorterStatus()
       .then((res) => {
         if (res.cdp) setCdp(res.cdp);
         if (res.state) {
+          const curUrlProp = urlPropIdRef.current;
+          // Chỉ khôi phục dữ liệu cũ nếu khớp với mã KS trong ô link (hoặc ô link đang trống)
+          if (
+            curUrlProp &&
+            res.state.propertyId &&
+            curUrlProp !== res.state.propertyId
+          ) {
+            return;
+          }
           setSorterState(res.state);
           if (res.state.tierOrder?.length) {
             setTierOrder(res.state.tierOrder);
           }
-          if (res.state.photos?.length > 0 && !hasSyncedInitialRef.current) {
-            setPreviewPhotos(res.state.photos);
+          if (
+            (res.state.sections?.length > 0 || res.state.photos?.length > 0) &&
+            !hasSyncedInitialRef.current
+          ) {
+            syncSectionsFromState(res.state);
             hasSyncedInitialRef.current = true;
           }
           if (res.state.agodaUrl && !agodaUrl) {
@@ -257,9 +437,14 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
       (payload: { state: AgodaSorterState; cdp: AgodaCdpStatus }) => {
         if (payload?.cdp) setCdp(payload.cdp);
         if (payload?.state) {
-          setSorterState(payload.state);
-          if (payload.state.photos?.length > 0) {
-            setPreviewPhotos(payload.state.photos);
+          const st = payload.state;
+          setSorterState(st);
+          if (st.status === 'scanning') {
+            setPreviewPhotos([]);
+            setSections([]);
+            setActiveSectionId('');
+          } else if (st.sections?.length > 0 || st.photos?.length > 0) {
+            syncSectionsFromState(st);
           }
         }
       },
@@ -272,14 +457,27 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
     socket.on('agoda-sorter:state', (nextState: AgodaSorterState) => {
       if (!nextState) return;
       setSorterState(nextState);
-      if (nextState.status === 'ready' && nextState.photos.length > 0) {
-        setPreviewPhotos(nextState.photos);
+      if (nextState.status === 'scanning') {
+        setPreviewPhotos([]);
+        setSections([]);
+        setActiveSectionId('');
+        setFilterTier('all');
+        setFilterRoomTier('all');
         setFallbackThumbIds({});
+      } else if (
+        nextState.status === 'ready' &&
+        (nextState.sections?.length > 0 || nextState.photos.length > 0)
+      ) {
+        syncSectionsFromState(nextState);
       } else if (nextState.status === 'completed') {
-        onNotify(
-          'success',
-          `Đã sắp xếp xong ${nextState.photos.length} ảnh lên Agoda Extranet!`,
-        );
+        if (nextState.aiSortLocked || nextState.applyWarning) {
+          onNotify('warning', nextState.applyWarning || nextState.step);
+        } else {
+          onNotify(
+            'success',
+            `Đã sắp xếp xong ${nextState.photos.length} ảnh (xác minh ${nextState.movedSuccessCount}/${nextState.totalMovesNeeded} vị trí)!`,
+          );
+        }
       } else if (nextState.status === 'login_required') {
         onNotify('warning', nextState.step);
       } else if (nextState.status === 'error' && nextState.error) {
@@ -304,6 +502,28 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
     sorterState.status === 'scanning' ||
     sorterState.status === 'ranking' ||
     sorterState.status === 'applying';
+
+  // Chỉ truyền targetTabId khi tab đó thực sự khớp với propertyId trong URL người dùng nhập
+  const resolveMatchingTabId = (): string | undefined => {
+    if (!cdp.agodaTabs.length) return undefined;
+    if (urlPropertyId) {
+      const exactTab = cdp.agodaTabs.find(
+        (t) => t.propertyId === urlPropertyId,
+      );
+      return exactTab?.id;
+    }
+    return selectedTabId || undefined;
+  };
+
+  const handleUrlInputChange = (nextUrl: string) => {
+    const nextPropId = extractPropertyIdFromUrl(nextUrl);
+    const activeLoadedProp = sorterState.propertyId || urlPropertyId;
+    setAgodaUrl(nextUrl);
+    if (nextPropId && activeLoadedProp && nextPropId !== activeLoadedProp) {
+      setSelectedTabId('');
+      clearLoadedHotelPreview(nextPropId);
+    }
+  };
 
   const handleCheckCdp = async () => {
     setCheckingCdp(true);
@@ -350,6 +570,12 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
     try {
       const res = await getActiveAgodaTab(cdpUrl);
       if (res.found && res.tab) {
+        const capturedPropId =
+          res.tab.propertyId || extractPropertyIdFromUrl(res.tab.url);
+        const curProp = sorterState.propertyId || urlPropertyId;
+        if (capturedPropId && curProp && capturedPropId !== curProp) {
+          clearLoadedHotelPreview(capturedPropId);
+        }
         setAgodaUrl(res.tab.url);
         setSelectedTabId(res.tab.id);
         onNotify('success', `Đã lấy link tab Agoda: ${res.tab.url}`);
@@ -365,11 +591,13 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
   };
 
   const handleScanAndRank = async () => {
+    // BẮT BUỘC xóa sạch ảnh cũ ngay khi bấm Quét để không bao giờ lộ ảnh khách sạn trước
+    clearLoadedHotelPreview(urlPropertyId);
     try {
       const next = await startAgodaScanAndRank({
         agodaUrl: agodaUrl.trim() || undefined,
         cdpUrl,
-        targetTabId: selectedTabId || undefined,
+        targetTabId: resolveMatchingTabId(),
         geminiApiKey: geminiApiKey.trim() || undefined,
         tierOrder,
       });
@@ -382,13 +610,56 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
     }
   };
 
+  const handleSwitchSection = (targetSecId: string) => {
+    if (isBusy || targetSecId === activeSectionId) return;
+    // Lưu tạm các chỉnh sửa thủ công hiện tại vào sections state
+    const updatedSections = sections.map((s) =>
+      s.sectionId === activeSectionId ? { ...s, photos: previewPhotos } : s,
+    );
+    setSections(updatedSections);
+    const nextSec = updatedSections.find((s) => s.sectionId === targetSecId);
+    if (nextSec) {
+      setActiveSectionId(nextSec.sectionId);
+      setPreviewPhotos(nextSec.photos);
+      setFilterTier('all');
+      setFilterRoomTier('all');
+      setDraggedPhotoId(null);
+      setDragOverPhotoId(null);
+    }
+  };
+
+  const handleRankActiveRoomSection = async () => {
+    if (!activeSection || isBusy) return;
+    try {
+      const next = await rankAgodaSection({
+        sectionId: activeSection.sectionId,
+        geminiApiKey: geminiApiKey.trim() || undefined,
+        tierOrder,
+        roomTierOrder,
+      });
+      setSorterState(next);
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error ? err.message : 'Không phân tích AI được khu vực này.',
+      );
+    }
+  };
+
   const handleApplyToAgoda = async () => {
     if (previewPhotos.length === 0) return;
+    const secId = activeSection?.sectionId || 'property_main';
+    const secTitle = activeSection?.sectionTitle || 'Ảnh cơ sở lưu trú';
+    const secKind = activeSection?.kind || 'property';
     try {
       const next = await startAgodaApplyOrder({
         agodaUrl: agodaUrl.trim() || sorterState.agodaUrl || undefined,
         cdpUrl,
-        targetTabId: selectedTabId || undefined,
+        targetTabId: resolveMatchingTabId(),
+        sectionId: secId,
+        sectionTitle: secTitle,
+        sectionKind: secKind,
+        propertyId: sorterState.propertyId || urlPropertyId || undefined,
         orderedItems: previewPhotos,
       });
       setSorterState(next);
@@ -413,10 +684,35 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
     }
   };
 
+  const updatePreviewAndActiveSection = (
+    updater: (prev: AgodaPhotoItem[]) => AgodaPhotoItem[],
+  ) => {
+    setPreviewPhotos((prev) => {
+      const nextList = updater(prev);
+      setSections((secs) =>
+        secs.map((s) =>
+          s.sectionId === activeSectionId ? { ...s, photos: nextList } : s,
+        ),
+      );
+      return nextList;
+    });
+  };
+
   const applyTierOrderUpdate = (nextOrder: AgodaPhotoTierKey[]) => {
     setTierOrder(nextOrder);
-    if (previewPhotos.length > 0) {
-      setPreviewPhotos((prev) => computeClientRankedOrder(prev, nextOrder));
+    if (previewPhotos.length > 0 && !isRoomSection) {
+      updatePreviewAndActiveSection((prev) =>
+        computeClientRankedOrder(prev, nextOrder),
+      );
+    }
+  };
+
+  const applyRoomTierOrderUpdate = (nextOrder: AgodaRoomTierKey[]) => {
+    setRoomTierOrder(nextOrder);
+    if (previewPhotos.length > 0 && isRoomSection) {
+      updatePreviewAndActiveSection((prev) =>
+        computeClientRoomRankedOrder(prev, nextOrder),
+      );
     }
   };
 
@@ -429,11 +725,20 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
     applyTierOrderUpdate(copy);
   };
 
+  const moveRoomTier = (idx: number, dir: -1 | 1) => {
+    const targetIdx = idx + dir;
+    if (targetIdx < 0 || targetIdx >= roomTierOrder.length) return;
+    const copy = [...roomTierOrder];
+    const [moved] = copy.splice(idx, 1);
+    copy.splice(targetIdx, 0, moved);
+    applyRoomTierOrderUpdate(copy);
+  };
+
   const handleChangePhotoTier = (
     photoId: string,
     nextTier: AgodaPhotoTierKey,
   ) => {
-    setPreviewPhotos((prev) => {
+    updatePreviewAndActiveSection((prev) => {
       const updated = prev.map((p) =>
         p.id === photoId
           ? {
@@ -449,13 +754,37 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
     });
   };
 
+  const handleChangeRoomPhotoTier = (
+    photoId: string,
+    nextRoomTier: AgodaRoomTierKey,
+  ) => {
+    updatePreviewAndActiveSection((prev) => {
+      const updated = prev.map((p) =>
+        p.id === photoId
+          ? {
+              ...p,
+              roomTier: nextRoomTier,
+              manualPinnedMain:
+                nextRoomTier === 'room_1_bedroom_wide'
+                  ? p.manualPinnedMain
+                  : false,
+              aiReason: 'Chỉnh tay trên xem trước',
+            }
+          : p,
+      );
+      return computeClientRoomRankedOrder(updated, roomTierOrder);
+    });
+  };
+
   const handlePinAsMainPhoto = (photoId: string) => {
-    setPreviewPhotos((prev) => {
+    updatePreviewAndActiveSection((prev) => {
       const updated = prev.map((p) => ({
         ...p,
         manualPinnedMain: p.id === photoId,
       }));
-      return computeClientRankedOrder(updated, tierOrder);
+      return isRoomSection
+        ? computeClientRoomRankedOrder(updated, roomTierOrder)
+        : computeClientRankedOrder(updated, tierOrder);
     });
     onNotify('success', 'Đã ghim ảnh làm ⭐ Ảnh chính (#1)!');
   };
@@ -466,7 +795,7 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
       setDragOverPhotoId(null);
       return;
     }
-    setPreviewPhotos((prev) => {
+    updatePreviewAndActiveSection((prev) => {
       const srcIdx = prev.findIndex((p) => p.id === draggedPhotoId);
       const dstIdx = prev.findIndex((p) => p.id === targetId);
       if (srcIdx < 0 || dstIdx < 0) return prev;
@@ -503,13 +832,32 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
     return map;
   }, [previewPhotos]);
 
-  const visiblePhotos = useMemo(
-    () =>
-      filterTier === 'all'
+  const roomTierCounts = useMemo(() => {
+    const map: Record<AgodaRoomTierKey, number> = {
+      room_1_bedroom_wide: 0,
+      room_2_living_kitchen: 0,
+      room_3_view_balcony: 0,
+      room_4_bathroom_other: 0,
+    };
+    for (const p of previewPhotos) {
+      const rt = p.roomTier || 'room_4_bathroom_other';
+      map[rt] = (map[rt] || 0) + 1;
+    }
+    return map;
+  }, [previewPhotos]);
+
+  const visiblePhotos = useMemo(() => {
+    if (isRoomSection) {
+      return filterRoomTier === 'all'
         ? previewPhotos
-        : previewPhotos.filter((p) => p.tier === filterTier),
-    [previewPhotos, filterTier],
-  );
+        : previewPhotos.filter(
+            (p) => (p.roomTier || 'room_4_bathroom_other') === filterRoomTier,
+          );
+    }
+    return filterTier === 'all'
+      ? previewPhotos
+      : previewPhotos.filter((p) => p.tier === filterTier);
+  }, [previewPhotos, filterTier, filterRoomTier, isRoomSection]);
 
   const movedCount = useMemo(
     () => previewPhotos.filter((p) => p.currentIndex !== p.targetIndex).length,
@@ -604,7 +952,7 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
               type="url"
               value={agodaUrl}
               disabled={isBusy}
-              onChange={(e) => setAgodaUrl(e.target.value)}
+              onChange={(e) => handleUrlInputChange(e.target.value)}
               placeholder="Dán link trang ảnh Agoda Extranet (VD: https://portal.agoda.com/vi-vn/app/setting/photos/99795917)"
               className="flex-1 rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 font-mono text-xs text-slate-900 focus:border-rose-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-rose-500/20"
             />
@@ -647,6 +995,24 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
             </button>
           </div>
         </div>
+
+        {(urlPropertyId || sorterState.propertyId) && (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1 font-bold text-indigo-900">
+              🏨 Mã khách sạn đang kết nối: #
+              {sorterState.propertyId || urlPropertyId}
+              {sorterState.hotelTitle ? ` — ${sorterState.hotelTitle}` : ''}
+            </span>
+            {urlPropertyId &&
+              sorterState.propertyId &&
+              urlPropertyId !== sorterState.propertyId && (
+                <span className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 font-semibold text-amber-900">
+                  <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
+                  Link vừa đổi sang #{urlPropertyId} — bấm Quét lại để nạp ảnh mới
+                </span>
+              )}
+          </div>
+        )}
 
         {showKeyInput && (
           <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
@@ -696,86 +1062,236 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
         )}
       </section>
 
-      {/* 2. THANH TÙY CHỈNH THỨ TỰ ƯU TIÊN 7 TẦNG (KÉO THẢ HOẶC MŨI TÊN) */}
+      {/* THANH CHUYỂN KHU VỰC (KHÔNG TRỘN LẪN ẢNH CƠ SỞ LƯU TRÚ VÀ HẠNG PHÒNG) */}
+      {sections.length > 0 && (
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-bold text-slate-900">
+              📂 Chọn Khu vực ảnh riêng biệt trên Agoda (TUYỆT ĐỐI không kéo xuyên giữa 2 khung khác nhau)
+            </h3>
+            <span className="text-[11px] font-medium text-slate-500">
+              Tìm thấy {sections.length} khu vực riêng • Tổng{' '}
+              {sections.reduce((acc, s) => acc + s.photos.length, 0)} ảnh trên trang
+            </span>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {sections.map((sec) => {
+              const isActive = sec.sectionId === activeSection?.sectionId;
+              const isProp = sec.kind === 'property';
+              return (
+                <button
+                  key={sec.sectionId}
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => handleSwitchSection(sec.sectionId)}
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition cursor-pointer disabled:opacity-60 ${
+                    isActive
+                      ? 'border-rose-600 bg-rose-600 text-white shadow-xs'
+                      : isProp
+                        ? 'border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {isProp ? (
+                    <Building2 className="h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <BedDouble className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                  <span>
+                    {isProp ? '🏢 Khu vực: ' : ''}
+                    {sec.sectionTitle} ({sec.photos.length} ảnh)
+                  </span>
+                  {!sec.aiRanked && (
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                        isActive
+                          ? 'bg-white/20 text-white'
+                          : 'bg-white text-slate-500 border border-slate-200'
+                      }`}
+                    >
+                      Chưa AI
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {activeSection && isRoomSection && !activeSection.aiRanked && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs">
+              <span className="font-semibold text-indigo-950">
+                Hạng phòng <b>{activeSection.sectionTitle}</b> chưa chạy AI xếp hạng (Phòng ngủ rộng làm Ảnh chính phòng → Phòng khách/Bếp → View → Phòng tắm cuối).
+              </span>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={handleRankActiveRoomSection}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-indigo-700 cursor-pointer disabled:opacity-50"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                🤖 Phân tích AI cho hạng phòng này
+              </button>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* 2. THANH TÙY CHỈNH THỨ TỰ ƯU TIÊN (7 TẦNG CƠ SỞ LƯU TRÚ HOẶC 4 TẦNG HẠNG PHÒNG) */}
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-xs font-bold text-slate-900">
-              🎯 Thứ tự ưu tiên 7 Tầng (kéo thả hoặc bấm mũi tên để đảo vị trí — cập nhật xem trước tức thì)
+              {isRoomSection
+                ? '🛏️ Thứ tự ưu tiên Hạng phòng (4 Tầng: Phòng ngủ rộng làm #1 → Phòng khách/Bếp → View → Phòng tắm cuối)'
+                : '🎯 Thứ tự ưu tiên 7 Tầng Ảnh cơ sở lưu trú (kéo thả hoặc bấm mũi tên để đảo vị trí)'}
             </h3>
           </div>
           <button
             type="button"
             disabled={isBusy}
-            onClick={() => applyTierOrderUpdate([...DEFAULT_TIER_ORDER])}
+            onClick={() =>
+              isRoomSection
+                ? applyRoomTierOrderUpdate([...DEFAULT_ROOM_TIER_ORDER])
+                : applyTierOrderUpdate([...DEFAULT_TIER_ORDER])
+            }
             className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
           >
             <RotateCcw className="h-3 w-3" />
-            ↺ Mặc định 7 tầng
+            {isRoomSection ? '↺ Mặc định 4 tầng phòng' : '↺ Mặc định 7 tầng'}
           </button>
         </div>
 
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-7">
-          {tierOrder.map((tKey, idx) => {
-            const meta = TIER_META[tKey];
-            const count = tierCounts[tKey] || 0;
-            return (
-              <div
-                key={tKey}
-                draggable={!isBusy}
-                onDragStart={() => setDraggedTierIdx(idx)}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={() => {
-                  if (draggedTierIdx === null || draggedTierIdx === idx) {
+        {!isRoomSection ? (
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-7">
+            {tierOrder.map((tKey, idx) => {
+              const meta = TIER_META[tKey];
+              const count = tierCounts[tKey] || 0;
+              return (
+                <div
+                  key={tKey}
+                  draggable={!isBusy}
+                  onDragStart={() => setDraggedTierIdx(idx)}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={() => {
+                    if (draggedTierIdx === null || draggedTierIdx === idx) {
+                      setDraggedTierIdx(null);
+                      return;
+                    }
+                    const copy = [...tierOrder];
+                    const [moved] = copy.splice(draggedTierIdx, 1);
+                    copy.splice(idx, 0, moved);
                     setDraggedTierIdx(null);
-                    return;
-                  }
-                  const copy = [...tierOrder];
-                  const [moved] = copy.splice(draggedTierIdx, 1);
-                  copy.splice(idx, 0, moved);
-                  setDraggedTierIdx(null);
-                  applyTierOrderUpdate(copy);
-                }}
-                className={`flex flex-col justify-between rounded-xl border p-2.5 text-xs transition select-none ${meta.chipBg} ${
-                  draggedTierIdx === idx ? 'opacity-50 ring-2 ring-rose-400' : ''
-                }`}
-              >
-                <div className="flex items-start justify-between gap-1">
-                  <span className="inline-flex items-center gap-1 font-bold text-slate-900">
-                    <GripVertical className="h-3.5 w-3.5 shrink-0 text-slate-400 cursor-grab" />
-                    <span>Ưu tiên #{idx + 1}</span>
-                  </span>
-                  <span className="rounded-full bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-700 border border-slate-200">
-                    {count}
-                  </span>
+                    applyTierOrderUpdate(copy);
+                  }}
+                  className={`flex flex-col justify-between rounded-xl border p-2.5 text-xs transition select-none ${meta.chipBg} ${
+                    draggedTierIdx === idx ? 'opacity-50 ring-2 ring-rose-400' : ''
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-1">
+                    <span className="inline-flex items-center gap-1 font-bold text-slate-900">
+                      <GripVertical className="h-3.5 w-3.5 shrink-0 text-slate-400 cursor-grab" />
+                      <span>Ưu tiên #{idx + 1}</span>
+                    </span>
+                    <span className="rounded-full bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-700 border border-slate-200">
+                      {count}
+                    </span>
+                  </div>
+                  <div className="mt-1 font-semibold text-slate-800 leading-snug">
+                    {meta.shortLabelVi}
+                  </div>
+                  <div className="mt-2 flex items-center justify-between gap-1 border-t border-black/5 pt-1.5">
+                    <button
+                      type="button"
+                      disabled={isBusy || idx === 0}
+                      onClick={() => moveTier(idx, -1)}
+                      className="rounded border border-slate-300 bg-white p-1 text-slate-600 hover:bg-slate-100 cursor-pointer disabled:opacity-30"
+                      title="Ưu tiên sớm hơn"
+                    >
+                      <ArrowLeft className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy || idx === tierOrder.length - 1}
+                      onClick={() => moveTier(idx, 1)}
+                      className="rounded border border-slate-300 bg-white p-1 text-slate-600 hover:bg-slate-100 cursor-pointer disabled:opacity-30"
+                      title="Ưu tiên muộn hơn"
+                    >
+                      <ArrowRight className="h-3 w-3" />
+                    </button>
+                  </div>
                 </div>
-                <div className="mt-1 font-semibold text-slate-800 leading-snug">
-                  {meta.shortLabelVi}
+              );
+            })}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            {roomTierOrder.map((rtKey, idx) => {
+              const meta = ROOM_TIER_META[rtKey];
+              const count = roomTierCounts[rtKey] || 0;
+              return (
+                <div
+                  key={rtKey}
+                  draggable={!isBusy}
+                  onDragStart={() => setDraggedRoomTierIdx(idx)}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={() => {
+                    if (
+                      draggedRoomTierIdx === null ||
+                      draggedRoomTierIdx === idx
+                    ) {
+                      setDraggedRoomTierIdx(null);
+                      return;
+                    }
+                    const copy = [...roomTierOrder];
+                    const [moved] = copy.splice(draggedRoomTierIdx, 1);
+                    copy.splice(idx, 0, moved);
+                    setDraggedRoomTierIdx(null);
+                    applyRoomTierOrderUpdate(copy);
+                  }}
+                  className={`flex flex-col justify-between rounded-xl border p-2.5 text-xs transition select-none ${meta.chipBg} ${
+                    draggedRoomTierIdx === idx
+                      ? 'opacity-50 ring-2 ring-rose-400'
+                      : ''
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-1">
+                    <span className="inline-flex items-center gap-1 font-bold text-slate-900">
+                      <GripVertical className="h-3.5 w-3.5 shrink-0 text-slate-400 cursor-grab" />
+                      <span>Ưu tiên #{idx + 1}</span>
+                    </span>
+                    <span className="rounded-full bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-700 border border-slate-200">
+                      {count}
+                    </span>
+                  </div>
+                  <div className="mt-1 font-semibold text-slate-800 leading-snug">
+                    {meta.shortLabelVi}
+                  </div>
+                  <div className="mt-2 flex items-center justify-between gap-1 border-t border-black/5 pt-1.5">
+                    <button
+                      type="button"
+                      disabled={isBusy || idx === 0}
+                      onClick={() => moveRoomTier(idx, -1)}
+                      className="rounded border border-slate-300 bg-white p-1 text-slate-600 hover:bg-slate-100 cursor-pointer disabled:opacity-30"
+                      title="Ưu tiên sớm hơn"
+                    >
+                      <ArrowLeft className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy || idx === roomTierOrder.length - 1}
+                      onClick={() => moveRoomTier(idx, 1)}
+                      className="rounded border border-slate-300 bg-white p-1 text-slate-600 hover:bg-slate-100 cursor-pointer disabled:opacity-30"
+                      title="Ưu tiên muộn hơn"
+                    >
+                      <ArrowRight className="h-3 w-3" />
+                    </button>
+                  </div>
                 </div>
-                <div className="mt-2 flex items-center justify-between gap-1 border-t border-black/5 pt-1.5">
-                  <button
-                    type="button"
-                    disabled={isBusy || idx === 0}
-                    onClick={() => moveTier(idx, -1)}
-                    className="rounded border border-slate-300 bg-white p-1 text-slate-600 hover:bg-slate-100 cursor-pointer disabled:opacity-30"
-                    title="Ưu tiên sớm hơn"
-                  >
-                    <ArrowLeft className="h-3 w-3" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isBusy || idx === tierOrder.length - 1}
-                    onClick={() => moveTier(idx, 1)}
-                    className="rounded border border-slate-300 bg-white p-1 text-slate-600 hover:bg-slate-100 cursor-pointer disabled:opacity-30"
-                    title="Ưu tiên muộn hơn"
-                  >
-                    <ArrowRight className="h-3 w-3" />
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {/* 3. THANH THỰC THI & TIẾN ĐỘ REAL-TIME */}
@@ -790,7 +1306,11 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
                 className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-emerald-700 cursor-pointer disabled:opacity-50"
               >
                 <Rocket className="h-4 w-4" />
-                🚀 2. Tự động Sắp xếp lên Agoda Extranet ({previewPhotos.length} ảnh)
+                🚀 2. Tự động Sắp xếp{' '}
+                {activeSection
+                  ? `"${activeSection.sectionTitle}"`
+                  : 'lên Agoda Extranet'}{' '}
+                ({previewPhotos.length} ảnh)
               </button>
             ) : (
               <button
@@ -806,7 +1326,8 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
             {previewPhotos.length > 0 && (
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-semibold text-slate-700">
-                  Tổng: {previewPhotos.length} ảnh • Đổi vị trí: {movedCount} ảnh
+                  Khung này: {previewPhotos.length} ảnh • Cần đổi: {movedCount}{' '}
+                  ảnh
                 </span>
                 {sorterState.modelsUsed.length > 0 && (
                   <span className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 font-semibold text-indigo-800">
@@ -817,7 +1338,9 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
                   <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-bold text-emerald-800">
                     {sorterState.applyMethod === 'api_replay'
                       ? '⚡ Tầng A: API Replay'
-                      : '🖱️ Tầng B: Kéo thả cảm biến'}
+                      : sorterState.applyMethod === 'main_photo_only'
+                        ? '⭐ Cập nhật Ảnh chính (#1)'
+                        : '🖱️ Tầng B: Kéo thả cảm biến'}
                   </span>
                 )}
               </div>
@@ -825,13 +1348,38 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
           </div>
         </div>
 
+        {(sorterState.aiSortLocked || sorterState.applyWarning) && (
+          <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <div className="space-y-1">
+              <p className="font-bold">
+                {sorterState.applyWarning || sorterState.step}
+              </p>
+              <p className="text-[11px] text-amber-900">
+                Xác minh thực tế trên DOM: Ảnh chính (#1) ={' '}
+                <b>
+                  {sorterState.mainPhotoUpdated
+                    ? '✅ Đã cập nhật'
+                    : '⚠️ Chưa xác nhận đổi'}
+                </b>{' '}
+                • Số vị trí dịch chuyển được trên DOM ={' '}
+                <b>
+                  {sorterState.movedSuccessCount}/{sorterState.totalMovesNeeded}
+                </b>
+              </p>
+            </div>
+          </div>
+        )}
+
         {/* Status + Progress */}
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-semibold text-slate-800">
-              {sorterState.status === 'completed' && (
-                <CheckCircle2 className="mr-1 inline h-4 w-4 text-emerald-600" />
-              )}
+              {sorterState.status === 'completed' &&
+                !sorterState.aiSortLocked &&
+                !sorterState.applyWarning && (
+                  <CheckCircle2 className="mr-1 inline h-4 w-4 text-emerald-600" />
+                )}
               {sorterState.step}
             </span>
             <span className="font-mono font-bold text-slate-600">
@@ -842,7 +1390,9 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
             <div
               className={`h-full transition-all duration-300 ${
                 sorterState.status === 'completed'
-                  ? 'bg-emerald-500'
+                  ? sorterState.aiSortLocked || sorterState.applyWarning
+                    ? 'bg-amber-500'
+                    : 'bg-emerald-500'
                   : sorterState.status === 'error'
                     ? 'bg-rose-500'
                     : 'bg-rose-600'
@@ -887,45 +1437,70 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
             <div>
               <h3 className="text-sm font-bold text-slate-900">
-                🖼️ Xem trước Thứ tự Mới ({previewPhotos.length} ảnh — kéo thả thẻ để tinh chỉnh vị trí)
+                🖼️ Xem trước Thứ tự Mới —{' '}
+                {activeSection?.sectionTitle || 'Ảnh cơ sở lưu trú'} (
+                {previewPhotos.length} ảnh — kéo thả thẻ để tinh chỉnh vị trí)
               </h3>
               <p className="text-xs text-slate-500">
-                Thẻ đầu tiên (#1) sẽ tự động là <b>⭐ Ảnh chính</b> trên Agoda Extranet.
+                Thẻ đầu tiên (#1) trong khung này sẽ tự động là <b>⭐ Ảnh chính</b>{' '}
+                trên Agoda Extranet.
               </p>
             </div>
 
             <div className="flex flex-wrap gap-1.5 text-[11px]">
               <button
                 type="button"
-                onClick={() => setFilterTier('all')}
+                onClick={() =>
+                  isRoomSection
+                    ? setFilterRoomTier('all')
+                    : setFilterTier('all')
+                }
                 className={`rounded-full border px-2.5 py-1 font-semibold cursor-pointer ${
-                  filterTier === 'all'
+                  (isRoomSection ? filterRoomTier : filterTier) === 'all'
                     ? 'border-slate-900 bg-slate-900 text-white'
                     : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
                 }`}
               >
                 Tất cả ({previewPhotos.length})
               </button>
-              {tierOrder.map((tKey) => (
-                <button
-                  key={tKey}
-                  type="button"
-                  onClick={() => setFilterTier(tKey)}
-                  className={`rounded-full border px-2.5 py-1 font-semibold cursor-pointer ${
-                    filterTier === tKey
-                      ? 'border-rose-600 bg-rose-600 text-white'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  {TIER_META[tKey].shortLabelVi} ({tierCounts[tKey] || 0})
-                </button>
-              ))}
+              {!isRoomSection
+                ? tierOrder.map((tKey) => (
+                    <button
+                      key={tKey}
+                      type="button"
+                      onClick={() => setFilterTier(tKey)}
+                      className={`rounded-full border px-2.5 py-1 font-semibold cursor-pointer ${
+                        filterTier === tKey
+                          ? 'border-rose-600 bg-rose-600 text-white'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {TIER_META[tKey].shortLabelVi} ({tierCounts[tKey] || 0})
+                    </button>
+                  ))
+                : roomTierOrder.map((rtKey) => (
+                    <button
+                      key={rtKey}
+                      type="button"
+                      onClick={() => setFilterRoomTier(rtKey)}
+                      className={`rounded-full border px-2.5 py-1 font-semibold cursor-pointer ${
+                        filterRoomTier === rtKey
+                          ? 'border-rose-600 bg-rose-600 text-white'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {ROOM_TIER_META[rtKey].shortLabelVi} (
+                      {roomTierCounts[rtKey] || 0})
+                    </button>
+                  ))}
             </div>
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
             {visiblePhotos.map((photo) => {
-              const meta = TIER_META[photo.tier];
+              const roomMeta =
+                ROOM_TIER_META[photo.roomTier || 'room_4_bathroom_other'];
+              const meta = isRoomSection ? roomMeta : TIER_META[photo.tier];
               const isNewMain = photo.targetIndex === 0;
               const movedDiff = photo.currentIndex - photo.targetIndex;
               const imgSrc = fallbackThumbIds[photo.id]
@@ -1018,23 +1593,43 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
                     </div>
 
                     <div className="space-y-1.5 border-t border-slate-100 pt-1.5">
-                      <select
-                        disabled={isBusy}
-                        value={photo.tier}
-                        onChange={(e) =>
-                          handleChangePhotoTier(
-                            photo.id,
-                            e.target.value as AgodaPhotoTierKey,
-                          )
-                        }
-                        className="w-full rounded-lg border border-slate-300 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-800"
-                      >
-                        {DEFAULT_TIER_ORDER.map((tKey) => (
-                          <option key={tKey} value={tKey}>
-                            {TIER_META[tKey].shortLabelVi}
-                          </option>
-                        ))}
-                      </select>
+                      {!isRoomSection ? (
+                        <select
+                          disabled={isBusy}
+                          value={photo.tier}
+                          onChange={(e) =>
+                            handleChangePhotoTier(
+                              photo.id,
+                              e.target.value as AgodaPhotoTierKey,
+                            )
+                          }
+                          className="w-full rounded-lg border border-slate-300 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-800"
+                        >
+                          {DEFAULT_TIER_ORDER.map((tKey) => (
+                            <option key={tKey} value={tKey}>
+                              {TIER_META[tKey].shortLabelVi}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <select
+                          disabled={isBusy}
+                          value={photo.roomTier || 'room_4_bathroom_other'}
+                          onChange={(e) =>
+                            handleChangeRoomPhotoTier(
+                              photo.id,
+                              e.target.value as AgodaRoomTierKey,
+                            )
+                          }
+                          className="w-full rounded-lg border border-slate-300 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-800"
+                        >
+                          {DEFAULT_ROOM_TIER_ORDER.map((rtKey) => (
+                            <option key={rtKey} value={rtKey}>
+                              {ROOM_TIER_META[rtKey].shortLabelVi}
+                            </option>
+                          ))}
+                        </select>
+                      )}
 
                       {!isNewMain && (
                         <button

@@ -38,6 +38,7 @@ import {
   PinterestSearchResponse,
   PromptLibraryListResponse,
   PromptTemplateItem,
+  RankAgodaSectionPayload,
   ReplyResolutionFallbackPayload,
   SavedFolderLinkEntry,
   ScanDuplicatesResponse,
@@ -1601,6 +1602,22 @@ export async function startAgodaScanAndRank(
   if (!res.ok) {
     throw new Error(
       await parseHttpErrorDetail(res, 'Không bắt đầu được quét ảnh Agoda.'),
+    );
+  }
+  return res.json();
+}
+
+export async function rankAgodaSection(
+  payload: RankAgodaSectionPayload,
+): Promise<AgodaSorterState> {
+  const res = await fetch('/api/agoda-sorter/rank-section', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không phân tích AI được khu vực này.'),
     );
   }
   return res.json();
