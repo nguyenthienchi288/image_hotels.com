@@ -32,6 +32,10 @@ import {
   SceneClassifyApplyRequest,
   SceneClassifyScanRequest,
 } from './scene-classifier.types';
+import {
+  StorageCleanupTarget,
+  StorageMaintenanceService,
+} from './storage-maintenance.service';
 
 @Controller('api/image-tools')
 export class ImageToolsController {
@@ -41,6 +45,7 @@ export class ImageToolsController {
     private readonly imageDeduplicatorService: ImageDeduplicatorService,
     private readonly sceneClassifierService: SceneClassifierService,
     private readonly geminiClientService: GeminiClientService,
+    private readonly storageMaintenanceService: StorageMaintenanceService,
   ) {}
 
   @Post('convert-to-jpg')
@@ -120,6 +125,51 @@ export class ImageToolsController {
     return this.imageDeduplicatorService.cleanDuplicatesOnDisk(body);
   }
 
+  @Get('thumb')
+  async serveLightThumbnail(
+    @Query('path') imgPath: string | undefined,
+    @Query('url') downloadsUrl: string | undefined,
+    @Query('w') widthRaw: string | undefined,
+    @Res() res: Response,
+  ) {
+    const cleanUrl = (downloadsUrl || '').trim();
+    const resolved = cleanUrl
+      ? this.imageToolsService.resolveDownloadsRelativeFile(cleanUrl)
+      : this.imageToolsService.resolveLocalPreviewFile(imgPath || '');
+
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    const parsedW = widthRaw ? Number(widthRaw) : 280;
+    const safeW =
+      Number.isFinite(parsedW) && parsedW > 0
+        ? Math.min(800, Math.max(80, Math.round(parsedW)))
+        : 280;
+
+    try {
+      const thumbBuffer = await sharp(resolved)
+        .rotate()
+        .resize(safeW, safeW, { fit: 'inside', withoutEnlargement: true })
+        .jpeg({ quality: 72 })
+        .toBuffer();
+      res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader('Content-Length', String(thumbBuffer.length));
+      return res.send(thumbBuffer);
+    } catch {
+      return res.sendFile(resolved);
+    }
+  }
+
+  @Get('storage-stats')
+  async getStorageStats() {
+    return this.storageMaintenanceService.getStorageStats();
+  }
+
+  @Post('storage-cleanup')
+  async runStorageCleanup(
+    @Body() body?: { targets?: StorageCleanupTarget[] },
+  ) {
+    return this.storageMaintenanceService.cleanupStorage(body?.targets);
+  }
+
   @Get('preview')
   async previewThumbnail(
     @Query('path') imgPath: string,
@@ -136,11 +186,12 @@ export class ImageToolsController {
     }
 
     const safeW = Math.min(1200, Math.max(80, Math.round(width)));
+    const q = safeW <= 360 ? 72 : 80;
     try {
       const thumbBuffer = await sharp(resolved)
         .rotate()
         .resize(safeW, safeW, { fit: 'inside', withoutEnlargement: true })
-        .jpeg({ quality: 80 })
+        .jpeg({ quality: q })
         .toBuffer();
       res.setHeader('Content-Type', 'image/jpeg');
       res.setHeader('Content-Length', String(thumbBuffer.length));

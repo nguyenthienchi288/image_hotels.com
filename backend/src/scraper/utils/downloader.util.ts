@@ -3,26 +3,41 @@ import * as fs from 'fs';
 import * as path from 'path';
 import sharp from 'sharp';
 import { pipeline } from 'stream/promises';
+import { runWithConcurrencyPool } from '../../common/concurrency.util';
 
 export async function runWithConcurrency<T, R>(
   items: T[],
   limit: number,
   worker: (item: T, index: number) => Promise<R>,
 ): Promise<R[]> {
-  const results: R[] = new Array(items.length);
-  let nextIndex = 0;
-  const workerCount = Math.max(1, Math.min(limit, items.length));
+  return runWithConcurrencyPool(items, limit, worker);
+}
 
-  const workers = Array.from({ length: workerCount }, async () => {
-    while (true) {
-      const current = nextIndex++;
-      if (current >= items.length) break;
-      results[current] = await worker(items[current], current);
+function createCombinedTimeoutSignal(
+  timeoutMs: number,
+  outerSignal?: AbortSignal,
+): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('ETIMEDOUT')), timeoutMs);
+  const onOuterAbort = () => controller.abort(outerSignal?.reason);
+
+  if (outerSignal) {
+    if (outerSignal.aborted) {
+      controller.abort(outerSignal.reason);
+    } else {
+      outerSignal.addEventListener('abort', onOuterAbort, { once: true });
     }
-  });
+  }
 
-  await Promise.all(workers);
-  return results;
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      if (outerSignal) {
+        outerSignal.removeEventListener('abort', onOuterAbort);
+      }
+    },
+  };
 }
 
 export function normalizeImageUrl(rawUrl: string): string {
@@ -75,6 +90,7 @@ export async function downloadImageFile(
       throw new Error('Đã hủy tiến trình tải');
     }
 
+    const reqTimeout = createCombinedTimeoutSignal(25000, signal);
     try {
       const headers = {
         'User-Agent':
@@ -89,7 +105,7 @@ export async function downloadImageFile(
         const response = await axios.get<ArrayBuffer>(url, {
           responseType: 'arraybuffer',
           timeout: 25000,
-          signal,
+          signal: reqTimeout.signal,
           headers,
           maxRedirects: 5,
         });
@@ -121,7 +137,7 @@ export async function downloadImageFile(
       const response = await axios.get(url, {
         responseType: 'stream',
         timeout: 25000,
-        signal,
+        signal: reqTimeout.signal,
         headers,
         maxRedirects: 5,
       });
@@ -148,8 +164,10 @@ export async function downloadImageFile(
       lastError = err;
       await fs.promises.unlink(destPath).catch(() => undefined);
       if (attempt < maxRetries && !signal?.aborted) {
-        await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+        await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
       }
+    } finally {
+      reqTimeout.cleanup();
     }
   }
 

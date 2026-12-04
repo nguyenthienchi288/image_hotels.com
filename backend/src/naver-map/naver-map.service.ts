@@ -12,6 +12,10 @@ import * as path from 'path';
 import { Browser, chromium, Frame, Page, Response as PwResponse } from 'playwright';
 import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
+import {
+  CHROME_CACHE_CAP_ARGS,
+  resolveAppProfileDir,
+} from '../common/chrome-profile.util';
 import { NaverMapGateway } from './naver-map.gateway';
 import {
   AddCustomPinterestPlaceDto,
@@ -214,8 +218,7 @@ export class NaverMapService {
   private readonly logger = new Logger(NaverMapService.name);
   readonly downloadsRoot = path.resolve(process.cwd(), 'downloads');
   readonly naverOutputRoot = path.resolve(this.downloadsRoot, 'naver-map');
-  private readonly workingProfileDir = path.resolve(
-    process.cwd(),
+  private readonly workingProfileDir = resolveAppProfileDir(
     'google-flow-chrome-profile',
   );
   private readonly translationCachePath = path.resolve(
@@ -683,6 +686,7 @@ export class NaverMapService {
       [
         `--remote-debugging-port=${port}`,
         `--user-data-dir=${this.workingProfileDir}`,
+        ...CHROME_CACHE_CAP_ARGS,
         '--start-maximized',
         '--no-first-run',
         '--no-default-browser-check',
@@ -4004,28 +4008,33 @@ export class NaverMapService {
     }
 
     for (const targetUrl of candidates) {
-      try {
-        const resp = await axios.get<ArrayBuffer>(targetUrl, {
-          responseType: 'arraybuffer',
-          timeout: 12000,
-          headers: reqHeaders,
-          maxRedirects: 5,
-        });
-        const contentType = String(
-          resp.headers['content-type'] || '',
-        ).toLowerCase();
-        if (
-          contentType &&
-          !contentType.includes('image') &&
-          !contentType.includes('octet-stream')
-        ) {
-          continue;
+      for (let retry = 0; retry < 3; retry++) {
+        try {
+          const resp = await axios.get<ArrayBuffer>(targetUrl, {
+            responseType: 'arraybuffer',
+            timeout: 25000,
+            signal: AbortSignal.timeout(25000),
+            headers: reqHeaders,
+            maxRedirects: 5,
+          });
+          const contentType = String(
+            resp.headers['content-type'] || '',
+          ).toLowerCase();
+          if (
+            contentType &&
+            !contentType.includes('image') &&
+            !contentType.includes('octet-stream')
+          ) {
+            break;
+          }
+          const buf = Buffer.from(resp.data);
+          if (buf.length < 4096) break;
+          return { buffer: buf, resolvedUrl: targetUrl };
+        } catch {
+          if (retry < 2) {
+            await new Promise((r) => setTimeout(r, 1000));
+          }
         }
-        const buf = Buffer.from(resp.data);
-        if (buf.length < 4096) continue;
-        return { buffer: buf, resolvedUrl: targetUrl };
-      } catch {
-        // try next
       }
     }
     return null;

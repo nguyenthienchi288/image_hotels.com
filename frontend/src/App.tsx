@@ -29,6 +29,7 @@ import { NaverMapScraper } from './components/NaverMapScraper';
 import { ProgressPanel } from './components/ProgressPanel';
 import { SceneClassifier } from './components/SceneClassifier';
 import { StayBatchDownloader } from './components/StayBatchDownloader';
+import { StorageCleanupModal } from './components/StorageCleanupModal';
 import { ToastContainer } from './components/ToastContainer';
 import { YanoljaDownloader } from './components/YanoljaDownloader';
 import {
@@ -78,6 +79,7 @@ export function App() {
     useState<ProcessSubTab>('converter');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [cleanupOpen, setCleanupOpen] = useState(false);
   const [step3Tab, setStep3Tab] = useState<'api-studio' | 'chrome-flow'>(
     'chrome-flow',
   );
@@ -438,6 +440,14 @@ export function App() {
             </div>
 
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setCleanupOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800 shadow-xs transition hover:border-amber-300 hover:bg-amber-100 cursor-pointer"
+                title="Quét dung lượng và dọn dẹp Cache Chrome / file tạm an toàn"
+              >
+                🧹 Dọn rác
+              </button>
               <button
                 type="button"
                 onClick={() => setHistoryOpen(true)}
@@ -850,6 +860,12 @@ export function App() {
           onNotify={pushToast}
         />
       )}
+
+      <StorageCleanupModal
+        open={cleanupOpen}
+        onClose={() => setCleanupOpen(false)}
+        onNotify={pushToast}
+      />
 
       <ToastContainer
         toasts={toasts}

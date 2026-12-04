@@ -27,10 +27,12 @@ import {
   cleanDuplicatesOnDisk,
   fetchHotelFilesForRenamer,
   fetchLocalFolderFilesForRenamer,
+  getLightThumbUrl,
   listDownloadedHotels,
   scanDuplicatesOnDisk,
   translateFolderNames,
 } from '../services/api';
+import { ListPaginationBar } from './ListPaginationBar';
 import {
   AutoRenameConfig,
   DeduplicateScope,
@@ -182,7 +184,7 @@ const LazyThumb: React.FC<{
       };
     }
     if (item.remoteUrl) {
-      setSrc(item.remoteUrl);
+      setSrc(getLightThumbUrl(item.remoteUrl, 280));
     }
     return undefined;
   }, [item]);
@@ -196,6 +198,7 @@ const LazyThumb: React.FC<{
       src={src}
       alt={alt}
       loading="lazy"
+      decoding="async"
       className="h-10 w-14 shrink-0 rounded border border-slate-200 bg-slate-100 object-cover"
     />
   );
@@ -264,6 +267,15 @@ export const BatchImageRenamer: React.FC<BatchImageRenamerProps> = ({
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(
     {},
   );
+  const [visibleGroupCount, setVisibleGroupCount] = useState(25);
+  const [entryLimitsByGroup, setEntryLimitsByGroup] = useState<
+    Record<string, number>
+  >({});
+
+  useEffect(() => {
+    setVisibleGroupCount(25);
+    setEntryLimitsByGroup({});
+  }, [rawFiles, searchQuery]);
   const [isExporting, setIsExporting] = useState(false);
   const [exportPct, setExportPct] = useState(0);
   const [isApplyingDisk, setIsApplyingDisk] = useState(false);
@@ -900,16 +912,18 @@ export const BatchImageRenamer: React.FC<BatchImageRenamerProps> = ({
         autoDedupEnabled &&
         dedupClustering.recommendedRemovePaths.size > 0
       ) {
-        const cleanRes = await cleanDuplicatesOnDisk({
-          hotelFolder: sourceLocalPath ? undefined : sourceHotelFolder,
-          localFolderPath: sourceLocalPath,
-          action: 'backup',
-          duplicateRelativePaths: Array.from(
-            dedupClustering.recommendedRemovePaths,
-          ),
-          renumberAiFiles: false,
-        });
-        backedUpCount = cleanRes.processedCount;
+        const dedupPaths = Array.from(dedupClustering.recommendedRemovePaths);
+        const CHUNK_SIZE = 200;
+        for (let i = 0; i < dedupPaths.length; i += CHUNK_SIZE) {
+          const cleanRes = await cleanDuplicatesOnDisk({
+            hotelFolder: sourceLocalPath ? undefined : sourceHotelFolder,
+            localFolderPath: sourceLocalPath,
+            action: 'backup',
+            duplicateRelativePaths: dedupPaths.slice(i, i + CHUNK_SIZE),
+            renumberAiFiles: false,
+          });
+          backedUpCount += cleanRes.processedCount;
+        }
       }
 
       const stripLeadingRoot = (relPath: string, prefixToStrip: string) => {
@@ -1697,8 +1711,9 @@ export const BatchImageRenamer: React.FC<BatchImageRenamerProps> = ({
             </div>
           ) : (
             <div className="space-y-3">
-              {visibleGroups.map((group) => {
+              {visibleGroups.slice(0, visibleGroupCount).map((group) => {
                 const isOpen = Boolean(expandedGroups[group.groupKey]);
+                const entryLimit = entryLimitsByGroup[group.groupKey] ?? 60;
                 const isEditingThis = editingGroupKey === group.groupKey;
                 const currentEditVal =
                   manualFolderOverrides[group.groupKey] ??
@@ -1817,7 +1832,7 @@ export const BatchImageRenamer: React.FC<BatchImageRenamerProps> = ({
 
                     {isOpen && (
                       <div className="divide-y divide-slate-100 border-t border-slate-200 bg-slate-50/50">
-                        {group.entries.map((entry) => (
+                        {group.entries.slice(0, entryLimit).map((entry) => (
                           <div
                             key={entry.item.id}
                             className="flex flex-wrap items-center gap-3 px-4 py-2 text-xs"
@@ -1839,11 +1854,56 @@ export const BatchImageRenamer: React.FC<BatchImageRenamerProps> = ({
                             </div>
                           </div>
                         ))}
+                        {group.entries.length > entryLimit && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 bg-white px-4 py-2 text-xs text-slate-600">
+                            <span>
+                              Đang hiển thị {entryLimit}/{group.entries.length}{' '}
+                              ảnh trong thư mục này
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEntryLimitsByGroup((prev) => ({
+                                    ...prev,
+                                    [group.groupKey]: entryLimit + 60,
+                                  }))
+                                }
+                                className="rounded-lg bg-indigo-600 px-2.5 py-1 font-medium text-white hover:bg-indigo-500 cursor-pointer"
+                              >
+                                + Xem thêm{' '}
+                                {Math.min(60, group.entries.length - entryLimit)}{' '}
+                                ảnh
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEntryLimitsByGroup((prev) => ({
+                                    ...prev,
+                                    [group.groupKey]: group.entries.length,
+                                  }))
+                                }
+                                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                              >
+                                Hiện tất cả ({group.entries.length})
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
                 );
               })}
+              <ListPaginationBar
+                shownCount={visibleGroupCount}
+                totalCount={visibleGroups.length}
+                step={25}
+                itemLabel="nhóm thư mục"
+                onShowMore={() => setVisibleGroupCount((c) => c + 25)}
+                onShowAll={() => setVisibleGroupCount(visibleGroups.length)}
+                onCollapse={() => setVisibleGroupCount(25)}
+              />
             </div>
           )}
         </section>

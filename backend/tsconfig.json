@@ -17,5 +17,17 @@
     "strictBindCallApply": false,
     "forceConsistentCasingInFileNames": false,
     "noFallthroughCasesInSwitch": false
-  }
+  },
+  "exclude": [
+    "node_modules",
+    "dist",
+    "downloads",
+    "data",
+    ".models-cache",
+    "chrome-profile",
+    "google-flow-chrome-profile",
+    "yanolja-chrome-profile",
+    "*chrome-profile*",
+    "_raw_backup"
+  ]
 }

@@ -16,6 +16,8 @@ import {
   cors: {
     origin: '*',
   },
+  maxHttpBufferSize: 5e7,
+  pingTimeout: 60000,
 })
 export class StayBatchGateway implements OnGatewayConnection {
   @WebSocketServer()

@@ -16,6 +16,10 @@ import {
   Request as PwRequest,
 } from 'playwright';
 import { ActivityLogService } from '../activity-log/activity-log.service';
+import {
+  CHROME_CACHE_CAP_ARGS,
+  resolveAppProfileDir,
+} from '../common/chrome-profile.util';
 import { GeminiClientService } from '../image-tools/gemini-client.service';
 import {
   AgodaSorterCacheService,
@@ -158,8 +162,7 @@ interface AgodaSessionHandle {
 @Injectable()
 export class AgodaSorterService {
   private readonly logger = new Logger(AgodaSorterService.name);
-  private readonly workingProfileDir = path.resolve(
-    process.cwd(),
+  private readonly workingProfileDir = resolveAppProfileDir(
     'google-flow-chrome-profile',
   );
 
@@ -452,6 +455,7 @@ export class AgodaSorterService {
       [
         `--remote-debugging-port=${port}`,
         `--user-data-dir=${this.workingProfileDir}`,
+        ...CHROME_CACHE_CAP_ARGS,
         '--start-maximized',
         '--no-first-run',
         '--no-default-browser-check',
@@ -5417,6 +5421,9 @@ export class AgodaSorterService {
         const totalQueue = lisPlan.keysToMove.length;
         for (let moveIdx = 0; moveIdx < totalQueue; moveIdx++) {
           this.checkStop();
+          if (moveIdx > 0 && moveIdx % 15 === 0) {
+            await this.interruptibleSleep(120);
+          }
           if (usedApiReplay || aiSortLocked) break;
 
           const moveKey = lisPlan.keysToMove[moveIdx];

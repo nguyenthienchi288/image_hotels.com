@@ -917,6 +917,7 @@ function computePairSimilarityDetail(
   a: PreparedFp,
   b: PreparedFp,
   minRequiredPct: number,
+  isLargeScale = false,
 ): { similarity: number; pHashSim: number; znccSim: number } {
   if (a.fp.sha256 === b.fp.sha256) {
     return { similarity: 100, pHashSim: 1, znccSim: 1 };
@@ -945,6 +946,10 @@ function computePairSimilarityDetail(
 
   const hamming =
     popcount32(a.pHashHi ^ b.pHashHi) + popcount32(a.pHashLo ^ b.pHashLo);
+  // Khi N > 300 ảnh: lọc phễu bitwise pHash Hamming ngay trước khi tính HSV / Sobel / ZNCC
+  if (isLargeScale && hamming > 22) {
+    return { similarity: 0, pHashSim: (64 - hamming) / 64, znccSim: 0 };
+  }
   const pHashSim = (64 - hamming) / 64;
 
   const gridSim = computeHsvGridSimilarity(a.fp.hsvGrid, b.fp.hsvGrid);
@@ -981,23 +986,70 @@ export function buildSparseSimilarityEdges(
   if (existing) return existing;
 
   const prepared = fingerprints.map((fp) => getPreparedFp(fp));
-  const edges: SimilarityEdge[] = [];
   const n = prepared.length;
+  const isLargeScale = n > 300;
+  const MAX_EDGES_PER_NODE = 25;
+
+  const topByNode: Array<
+    Array<{ otherIdx: number; similarity: number; pHashSim: number; znccSim: number }>
+  > = Array.from({ length: n }, () => []);
+
+  const pushTop = (
+    nodeIdx: number,
+    entry: { otherIdx: number; similarity: number; pHashSim: number; znccSim: number },
+  ) => {
+    const arr = topByNode[nodeIdx];
+    if (arr.length < MAX_EDGES_PER_NODE) {
+      arr.push(entry);
+      return;
+    }
+    let minPos = 0;
+    for (let k = 1; k < arr.length; k++) {
+      if (arr[k].similarity < arr[minPos].similarity) minPos = k;
+    }
+    if (entry.similarity > arr[minPos].similarity) {
+      arr[minPos] = entry;
+    }
+  };
 
   for (let i = 0; i < n; i++) {
     const a = prepared[i];
     for (let j = i + 1; j < n; j++) {
       const b = prepared[j];
-      const res = computePairSimilarityDetail(a, b, 55);
+      const res = computePairSimilarityDetail(a, b, 55, isLargeScale);
       if (res.similarity >= 55) {
-        edges.push({
-          a: a.fp.id,
-          b: b.fp.id,
+        pushTop(i, {
+          otherIdx: j,
+          similarity: res.similarity,
+          pHashSim: res.pHashSim,
+          znccSim: res.znccSim,
+        });
+        pushTop(j, {
+          otherIdx: i,
           similarity: res.similarity,
           pHashSim: res.pHashSim,
           znccSim: res.znccSim,
         });
       }
+    }
+  }
+
+  const seenPairs = new Set<string>();
+  const edges: SimilarityEdge[] = [];
+  for (let i = 0; i < n; i++) {
+    for (const item of topByNode[i]) {
+      const lo = i < item.otherIdx ? i : item.otherIdx;
+      const hi = i < item.otherIdx ? item.otherIdx : i;
+      const pairKey = `${lo}:${hi}`;
+      if (seenPairs.has(pairKey)) continue;
+      seenPairs.add(pairKey);
+      edges.push({
+        a: prepared[lo].fp.id,
+        b: prepared[hi].fp.id,
+        similarity: item.similarity,
+        pHashSim: item.pHashSim,
+        znccSim: item.znccSim,
+      });
     }
   }
 

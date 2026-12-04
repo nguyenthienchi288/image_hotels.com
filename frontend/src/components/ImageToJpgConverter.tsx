@@ -118,7 +118,14 @@ export const ImageToJpgConverter: React.FC<ImageToJpgConverterProps> = ({
   const [processedCount, setProcessedCount] = useState(0);
   const [totalToProcess, setTotalToProcess] = useState(0);
   const [logs, setLogs] = useState<ConverterLog[]>([]);
+  const [visibleLogCount, setVisibleLogCount] = useState(60);
   const [outputs, setOutputs] = useState<ProcessedOutputItem[]>([]);
+
+  useEffect(() => {
+    if (logs.length === 0) {
+      setVisibleLogCount(60);
+    }
+  }, [logs.length]);
   const [isZipping, setIsZipping] = useState(false);
 
   const extStats = useMemo(() => {
@@ -641,31 +648,54 @@ export const ImageToJpgConverter: React.FC<ImageToJpgConverterProps> = ({
               Chọn thư mục và nhấn &quot;Bắt đầu chuyển sang .JPG&quot; để theo dõi nhật ký...
             </div>
           ) : (
-            logs.map((entry, idx) => (
-              <div key={idx} className="mb-1 flex items-start gap-2 break-words">
-                <span
-                  className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
-                    entry.tag === 'OK'
-                      ? 'bg-emerald-500'
-                      : entry.tag === 'GIỮ NGUYÊN'
-                        ? 'bg-blue-500'
-                        : 'bg-rose-500'
-                  }`}
-                />
-                <span
-                  className={`shrink-0 font-semibold ${
-                    entry.tag === 'OK'
-                      ? 'text-emerald-700'
-                      : entry.tag === 'GIỮ NGUYÊN'
-                        ? 'text-blue-700'
-                        : 'text-rose-700'
-                  }`}
-                >
-                  [{entry.tag}]
-                </span>
-                <span className="text-slate-700">{entry.message}</span>
-              </div>
-            ))
+            <>
+              {logs.slice(0, visibleLogCount).map((entry, idx) => (
+                <div key={idx} className="mb-1 flex items-start gap-2 break-words">
+                  <span
+                    className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
+                      entry.tag === 'OK'
+                        ? 'bg-emerald-500'
+                        : entry.tag === 'GIỮ NGUYÊN'
+                          ? 'bg-blue-500'
+                          : 'bg-rose-500'
+                    }`}
+                  />
+                  <span
+                    className={`shrink-0 font-semibold ${
+                      entry.tag === 'OK'
+                        ? 'text-emerald-700'
+                        : entry.tag === 'GIỮ NGUYÊN'
+                          ? 'text-blue-700'
+                          : 'text-rose-700'
+                    }`}
+                  >
+                    [{entry.tag}]
+                  </span>
+                  <span className="text-slate-700">{entry.message}</span>
+                </div>
+              ))}
+              {logs.length > visibleLogCount && (
+                <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-200 pt-2 text-[11px] text-slate-500">
+                  <span>
+                    Đang hiện {visibleLogCount}/{logs.length} dòng nhật ký.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLogCount((c) => c + 120)}
+                    className="rounded border border-slate-300 bg-white px-2 py-0.5 font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    + Xem thêm 120 dòng
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLogCount(logs.length)}
+                    className="rounded border border-slate-300 bg-white px-2 py-0.5 font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    Hiện tất cả ({logs.length})
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
       </section>

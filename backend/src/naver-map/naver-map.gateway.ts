@@ -15,6 +15,8 @@ import {
 @WebSocketGateway({
   namespace: '/naver-map',
   cors: { origin: '*' },
+  maxHttpBufferSize: 5e7,
+  pingTimeout: 60000,
 })
 export class NaverMapGateway implements OnGatewayConnection {
   @WebSocketServer()

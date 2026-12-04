@@ -45,6 +45,7 @@ import {
   AgodaTierMeta,
   ToastMessage,
 } from '../types';
+import { ListPaginationBar } from './ListPaginationBar';
 
 interface AgodaPhotoSorterProps {
   onNotify: (type: ToastMessage['type'], text: string) => void;
@@ -346,6 +347,11 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
   );
   const [draggedPhotoId, setDraggedPhotoId] = useState<string | null>(null);
   const [dragOverPhotoId, setDragOverPhotoId] = useState<string | null>(null);
+  const [visiblePhotoCount, setVisiblePhotoCount] = useState(60);
+
+  useEffect(() => {
+    setVisiblePhotoCount(60);
+  }, [activeSectionId, filterTier, filterRoomTier, sorterState.propertyId]);
 
   const hasSyncedInitialRef = useRef(false);
   const urlPropertyId = useMemo(
@@ -1650,7 +1656,7 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-            {visiblePhotos.map((photo) => {
+            {visiblePhotos.slice(0, visiblePhotoCount).map((photo) => {
               const roomMeta =
                 ROOM_TIER_META[photo.roomTier || 'room_4_bathroom_other'];
               const meta = isRoomSection ? roomMeta : TIER_META[photo.tier];
@@ -1691,6 +1697,7 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
                       alt={`Agoda #${photo.targetIndex + 1}`}
                       referrerPolicy="no-referrer"
                       loading="lazy"
+                      decoding="async"
                       onError={() => {
                         if (!fallbackThumbIds[photo.id]) {
                           setFallbackThumbIds((prev) => ({
@@ -1801,6 +1808,15 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
               );
             })}
           </div>
+          <ListPaginationBar
+            shownCount={visiblePhotoCount}
+            totalCount={visiblePhotos.length}
+            step={60}
+            itemLabel="ảnh Agoda"
+            onShowMore={() => setVisiblePhotoCount((c) => c + 60)}
+            onShowAll={() => setVisiblePhotoCount(visiblePhotos.length)}
+            onCollapse={() => setVisiblePhotoCount(60)}
+          />
         </section>
       )}
     </div>

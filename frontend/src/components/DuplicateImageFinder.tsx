@@ -25,10 +25,12 @@ import {
 } from 'lucide-react';
 import {
   cleanDuplicatesOnDisk,
+  getLightThumbUrl,
   listDownloadedHotels,
   recordActivityLog,
   scanDuplicatesOnDisk,
 } from '../services/api';
+import { ListPaginationBar } from './ListPaginationBar';
 import {
   ClusterSortOrder,
   DeduplicateScope,
@@ -79,7 +81,8 @@ const FingerThumb: React.FC<{
   fp: ImageFingerprint;
   fileObj?: File;
   className?: string;
-}> = ({ fp, fileObj, className }) => {
+  fullRes?: boolean;
+}> = ({ fp, fileObj, className, fullRes = false }) => {
   const [src, setSrc] = useState<string>('');
 
   useEffect(() => {
@@ -89,10 +92,10 @@ const FingerThumb: React.FC<{
       return () => URL.revokeObjectURL(objUrl);
     }
     if (fp.localUrl) {
-      setSrc(fp.localUrl);
+      setSrc(fullRes ? fp.localUrl : getLightThumbUrl(fp.localUrl, 280));
     }
     return undefined;
-  }, [fileObj, fp.localUrl]);
+  }, [fileObj, fp.localUrl, fullRes]);
 
   if (!src) {
     return (
@@ -112,6 +115,7 @@ const FingerThumb: React.FC<{
       src={src}
       alt={fp.fileName}
       loading="lazy"
+      decoding="async"
       className={
         className ||
         'h-36 w-full rounded-lg border border-slate-200 bg-slate-100 object-cover'
@@ -182,6 +186,11 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
   );
   const [renumberAiFiles, setRenumberAiFiles] = useState(false);
   const [isCleaningDisk, setIsCleaningDisk] = useState(false);
+  const [visibleClusterCount, setVisibleClusterCount] = useState(25);
+
+  useEffect(() => {
+    setVisibleClusterCount(25);
+  }, [fingerprints, clusterSortOrder, scope, similarityThreshold]);
 
   const refreshDownloadsList = useCallback(async () => {
     setIsLoadingDownloadsList(true);
@@ -597,28 +606,42 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
 
     setIsCleaningDisk(true);
     try {
-      const res = await cleanDuplicatesOnDisk({
-        hotelFolder: sourceLocalPath ? undefined : sourceHotelFolder,
-        localFolderPath: sourceLocalPath,
-        action: diskCleanAction,
-        duplicateRelativePaths: dupPaths,
-        renumberAiFiles,
-        similarityThreshold,
-        totalScanned: fingerprints.length,
-        keeperMode,
-      });
+      const CHUNK_SIZE = 200;
+      let totalProcessed = 0;
+      let totalFreed = 0;
+      let totalRenumbered = 0;
+      let finalAction = diskCleanAction;
+
+      for (let i = 0; i < dupPaths.length; i += CHUNK_SIZE) {
+        const chunk = dupPaths.slice(i, i + CHUNK_SIZE);
+        const isLastChunk = i + CHUNK_SIZE >= dupPaths.length;
+        const res = await cleanDuplicatesOnDisk({
+          hotelFolder: sourceLocalPath ? undefined : sourceHotelFolder,
+          localFolderPath: sourceLocalPath,
+          action: diskCleanAction,
+          duplicateRelativePaths: chunk,
+          renumberAiFiles: isLastChunk ? renumberAiFiles : false,
+          similarityThreshold,
+          totalScanned: fingerprints.length,
+          keeperMode,
+        });
+        totalProcessed += res.processedCount;
+        totalFreed += res.freedBytes;
+        totalRenumbered += res.renumberedCount;
+        finalAction = res.action;
+      }
 
       const actionDesc =
-        res.action === 'backup'
-          ? `Đã chuyển ${res.processedCount} ảnh trùng sang _Duplicates_Backup/`
-          : `Đã xóa ${res.processedCount} ảnh trùng`;
+        finalAction === 'backup'
+          ? `Đã chuyển ${totalProcessed} ảnh trùng sang _Duplicates_Backup/`
+          : `Đã xóa ${totalProcessed} ảnh trùng`;
       const renumDesc =
-        res.renumberedCount > 0
-          ? ` • Đánh số lại ${res.renumberedCount} file _ai.jpg`
+        totalRenumbered > 0
+          ? ` • Đánh số lại ${totalRenumbered} file _ai.jpg`
           : '';
       onNotify(
         'success',
-        `${actionDesc} (tiết kiệm ${formatBytes(res.freedBytes)})${renumDesc}.`,
+        `${actionDesc} (tiết kiệm ${formatBytes(totalFreed)})${renumDesc}.`,
       );
 
       refreshDownloadsList();
@@ -1260,7 +1283,7 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
                 </label>
               </div>
 
-              {sortedClusters.map((cluster, cIdx) => {
+              {sortedClusters.slice(0, visibleClusterCount).map((cluster, cIdx) => {
                 const displayItems = [...cluster.items].sort((a, b) => {
                   const aKept = !removedIds.has(a.fingerprintId);
                   const bKept = !removedIds.has(b.fingerprintId);
@@ -1458,6 +1481,15 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
                 </div>
                 );
               })}
+              <ListPaginationBar
+                shownCount={visibleClusterCount}
+                totalCount={sortedClusters.length}
+                step={25}
+                itemLabel="cụm ảnh trùng"
+                onShowMore={() => setVisibleClusterCount((c) => c + 25)}
+                onShowAll={() => setVisibleClusterCount(sortedClusters.length)}
+                onCollapse={() => setVisibleClusterCount(25)}
+              />
             </section>
           )}
         </>
@@ -1508,6 +1540,7 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
               <FingerThumb
                 fp={lightboxFp}
                 fileObj={browserFilesById.get(lightboxFp.id)?.file}
+                fullRes
                 className="max-h-[68vh] max-w-full object-contain"
               />
             </div>

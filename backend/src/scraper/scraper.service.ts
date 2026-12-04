@@ -8,6 +8,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { BrowserContext, chromium, Page } from 'playwright';
 import { ActivityLogService } from '../activity-log/activity-log.service';
+import {
+  CHROME_CACHE_CAP_ARGS,
+  resolveAppProfileDir,
+} from '../common/chrome-profile.util';
 import { FolderTranslatorService } from '../image-tools/folder-translator.service';
 import { ScraperGateway } from './scraper.gateway';
 import {
@@ -46,10 +50,7 @@ import {
 export class ScraperService {
   private readonly logger = new Logger(ScraperService.name);
   readonly downloadsRoot = path.resolve(process.cwd(), 'downloads');
-  private readonly chromeProfileDir = path.resolve(
-    process.cwd(),
-    'chrome-profile',
-  );
+  private readonly chromeProfileDir = resolveAppProfileDir('chrome-profile');
 
   private currentJob: JobState | null = null;
   private jobHistory = new Map<string, JobState>();
@@ -325,6 +326,7 @@ export class ScraperService {
     const launchArgs = [
       '--start-maximized',
       '--disable-blink-features=AutomationControlled',
+      ...CHROME_CACHE_CAP_ARGS,
     ];
     const slowMo = headless ? 40 : 150;
 

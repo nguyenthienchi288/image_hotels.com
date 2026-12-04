@@ -7,6 +7,7 @@ import { ImageToolsController } from './image-tools.controller';
 import { ImageToolsService } from './image-tools.service';
 import { SceneClassifierGateway } from './scene-classifier.gateway';
 import { SceneClassifierService } from './scene-classifier.service';
+import { StorageMaintenanceService } from './storage-maintenance.service';
 
 @Module({
   controllers: [ImageToolsController],
@@ -18,6 +19,7 @@ import { SceneClassifierService } from './scene-classifier.service';
     GeminiClientService,
     SceneClassifierService,
     SceneClassifierGateway,
+    StorageMaintenanceService,
   ],
   exports: [
     ImageToolsService,
@@ -26,6 +28,7 @@ import { SceneClassifierService } from './scene-classifier.service';
     GeminiModelRouter,
     GeminiClientService,
     SceneClassifierService,
+    StorageMaintenanceService,
   ],
 })
 export class ImageToolsModule {}

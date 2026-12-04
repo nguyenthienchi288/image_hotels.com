@@ -10,6 +10,8 @@ import { JobState, LogEntry, TabProgress } from './scraper.types';
   cors: {
     origin: '*',
   },
+  maxHttpBufferSize: 5e7,
+  pingTimeout: 60000,
 })
 export class ScraperGateway implements OnGatewayConnection {
   @WebSocketServer()

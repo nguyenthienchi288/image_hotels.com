@@ -9,8 +9,9 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { getZipUrl, openLocalFolder } from '../services/api';
+import { getLightThumbUrl, getZipUrl, openLocalFolder } from '../services/api';
 import { DownloadedImage, JobState } from '../types';
+import { ListPaginationBar } from './ListPaginationBar';
 
 interface GalleryPreviewProps {
   job: JobState;
@@ -30,8 +31,13 @@ export const GalleryPreview: React.FC<GalleryPreviewProps> = ({
   getZipUrlOverride,
 }) => {
   const [activeTabIdx, setActiveTabIdx] = useState(0);
+  const [visibleCount, setVisibleCount] = useState(60);
   const [lightboxImg, setLightboxImg] = useState<DownloadedImage | null>(null);
   const [openNotice, setOpenNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setVisibleCount(60);
+  }, [activeTabIdx, job.jobId]);
 
   useEffect(() => {
     if (activeTabIdx >= job.tabs.length) {
@@ -188,41 +194,53 @@ export const GalleryPreview: React.FC<GalleryPreviewProps> = ({
 
       {/* Images Grid */}
       {activeTab && activeTab.images.length > 0 ? (
-        <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-          {activeTab.images.map((img) => (
-            <div
-              key={`${activeTab.folderName}-${img.fileName}`}
-              onClick={() => setLightboxImg(img)}
-              className="group cursor-pointer overflow-hidden rounded-xl border border-slate-200 bg-white transition hover:border-blue-400 hover:shadow-sm"
-            >
-              <div className="relative aspect-[4/3] overflow-hidden bg-slate-100">
-                <img
-                  src={img.localUrl}
-                  alt={img.description || img.fileName}
-                  loading="lazy"
-                  className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
-                />
-                <div className="absolute right-2 top-2 rounded-md bg-white/90 p-1 text-slate-700 opacity-0 shadow transition group-hover:opacity-100">
-                  <Maximize2 className="h-3.5 w-3.5" />
+        <>
+          <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+            {activeTab.images.slice(0, visibleCount).map((img) => (
+              <div
+                key={`${activeTab.folderName}-${img.fileName}`}
+                onClick={() => setLightboxImg(img)}
+                className="group cursor-pointer overflow-hidden rounded-xl border border-slate-200 bg-white transition hover:border-blue-400 hover:shadow-sm"
+              >
+                <div className="relative aspect-[4/3] overflow-hidden bg-slate-100">
+                  <img
+                    src={getLightThumbUrl(img.localUrl, 280)}
+                    alt={img.description || img.fileName}
+                    loading="lazy"
+                    decoding="async"
+                    className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                  />
+                  <div className="absolute right-2 top-2 rounded-md bg-white/90 p-1 text-slate-700 opacity-0 shadow transition group-hover:opacity-100">
+                    <Maximize2 className="h-3.5 w-3.5" />
+                  </div>
+                </div>
+                <div className="p-2.5">
+                  <p
+                    className="truncate text-xs font-medium text-slate-800"
+                    title={img.description || img.fileName}
+                  >
+                    {img.description || img.fileName}
+                  </p>
+                  <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400">
+                    <span className="truncate">{img.fileName}</span>
+                    <span className="shrink-0">
+                      {(img.sizeBytes / 1024).toFixed(1)} KB
+                    </span>
+                  </div>
                 </div>
               </div>
-              <div className="p-2.5">
-                <p
-                  className="truncate text-xs font-medium text-slate-800"
-                  title={img.description || img.fileName}
-                >
-                  {img.description || img.fileName}
-                </p>
-                <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400">
-                  <span className="truncate">{img.fileName}</span>
-                  <span className="shrink-0">
-                    {(img.sizeBytes / 1024).toFixed(1)} KB
-                  </span>
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+          <ListPaginationBar
+            shownCount={visibleCount}
+            totalCount={activeTab.images.length}
+            step={60}
+            itemLabel="ảnh"
+            onShowMore={() => setVisibleCount((c) => c + 60)}
+            onShowAll={() => setVisibleCount(activeTab.images.length)}
+            onCollapse={() => setVisibleCount(60)}
+          />
+        </>
       ) : (
         <div className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-400">
           Chưa có ảnh nào được tải xong trong tab này...

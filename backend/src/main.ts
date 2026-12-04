@@ -1,7 +1,9 @@
 import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
+import { json, urlencoded } from 'express';
 import * as fs from 'fs';
 import * as path from 'path';
+import sharp from 'sharp';
 import { AppModule } from './app.module';
 
 function loadEnvFiles(): void {
@@ -65,8 +67,13 @@ function loadEnvFiles(): void {
 
 async function bootstrap() {
   loadEnvFiles();
+  sharp.cache({ memory: 64, files: 0, items: 100 });
+  sharp.concurrency(2);
+
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
   app.enableCors({ origin: '*' });
+  app.use(json({ limit: '50mb' }));
+  app.use(urlencoded({ limit: '50mb', extended: true }));
 
   const downloadsDir = path.resolve(process.cwd(), 'downloads');
   fs.mkdirSync(downloadsDir, { recursive: true });
@@ -77,6 +84,10 @@ async function bootstrap() {
 
   const port = Number(process.env.PORT) || 3001;
   await app.listen(port, '0.0.0.0');
+  const httpServer = app.getHttpServer();
+  httpServer.setTimeout(0);
+  httpServer.keepAliveTimeout = 650000;
+  httpServer.headersTimeout = 660000;
   console.log(`NestJS Backend is listening on http://localhost:${port}`);
 }
 

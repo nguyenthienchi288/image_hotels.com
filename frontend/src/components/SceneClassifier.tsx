@@ -35,6 +35,7 @@ import {
   cancelSceneClassification,
   createSceneClassifierSocket,
   getGeminiConfig,
+  getLightThumbUrl,
   getScenePreviewUrl,
   openImageToolsLocalFolder,
   scanSceneClassification,
@@ -56,6 +57,7 @@ import {
   SceneStructureMode,
   ToastMessage,
 } from '../types';
+import { ListPaginationBar } from './ListPaginationBar';
 
 export const SCENE_CATEGORIES: SceneCategoryMeta[] = [
   {
@@ -287,6 +289,11 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
   const [enableGemini, setEnableGemini] = useState(false);
   const [geminiApiKey, setGeminiApiKey] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(60);
+  const [applyProgress, setApplyProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
 
   const [scanning, setScanning] = useState(false);
   const [progress, setProgress] = useState<SceneClassifyProgressEvent | null>(
@@ -827,6 +834,10 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
   const activeLightboxItem =
     lightboxIdx !== null ? filteredItems[lightboxIdx] || null : null;
 
+  useEffect(() => {
+    setVisibleCount(60);
+  }, [activeFilter, scanResult, autoFilterEnabled]);
+
   const toggleSelectItem = (id: string) => {
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
@@ -849,26 +860,58 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
     }
 
     setApplying(true);
+    const CHUNK_SIZE = 200;
+    const totalItems = exportableItems.length;
+    setApplyProgress({ done: 0, total: totalItems });
     try {
-      const res = await applySceneClassification({
-        rootDirPath: scanResult.rootDirPath,
-        structureMode,
-        operationMode,
-        keepRoomFolderPrefix,
-        filteredOutStats: rejectReasonStats,
-        items: exportableItems.map((it) => ({
-          id: it.id,
-          filePath: it.filePath,
-          sourceFolder: it.sourceFolder,
-          category: it.category,
-        })),
-      });
-      setApplyResult(res);
-      onDiskUpdated?.();
-      onNotify(
-        'success',
-        `Đã xuất ${res.totalProcessed} ảnh vào "${res.outputDir}"!`,
-      );
+      let lastRes: SceneClassifyApplyResponse | null = null;
+      let totalProcessed = 0;
+      let skippedMissing = 0;
+      const mergedFolderCounts: Record<string, number> = {};
+
+      for (let i = 0; i < totalItems; i += CHUNK_SIZE) {
+        const chunk = exportableItems.slice(i, i + CHUNK_SIZE);
+        const isLast = i + CHUNK_SIZE >= totalItems;
+        const res = await applySceneClassification({
+          rootDirPath: scanResult.rootDirPath,
+          outputDirPath: lastRes?.outputDir,
+          structureMode,
+          operationMode,
+          keepRoomFolderPrefix,
+          filteredOutStats: isLast ? rejectReasonStats : undefined,
+          items: chunk.map((it) => ({
+            id: it.id,
+            filePath: it.filePath,
+            sourceFolder: it.sourceFolder,
+            category: it.category,
+          })),
+        });
+        lastRes = res;
+        totalProcessed += res.totalProcessed;
+        skippedMissing += res.skippedMissing;
+        for (const [k, v] of Object.entries(res.folderCounts || {})) {
+          mergedFolderCounts[k] = (mergedFolderCounts[k] || 0) + v;
+        }
+        setApplyProgress({
+          done: Math.min(totalItems, i + chunk.length),
+          total: totalItems,
+        });
+      }
+
+      if (lastRes) {
+        const aggregated: SceneClassifyApplyResponse = {
+          ...lastRes,
+          totalProcessed,
+          skippedMissing,
+          folderCounts: mergedFolderCounts,
+        };
+        setApplyResult(aggregated);
+        onDiskUpdated?.();
+        onNotify(
+          'success',
+          `Đã xuất ${aggregated.totalProcessed} ảnh vào "${aggregated.outputDir}"!`,
+        );
+      }
     } catch (err) {
       onNotify(
         'error',
@@ -876,6 +919,7 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
       );
     } finally {
       setApplying(false);
+      setApplyProgress(null);
     }
   };
 
@@ -1532,8 +1576,9 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
 
           {/* Lưới thẻ ảnh phân loại */}
           {filteredItems.length > 0 ? (
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-              {filteredItems.map((item, idx) => {
+            <>
+              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+                {filteredItems.slice(0, visibleCount).map((item, idx) => {
                 const isSelected = selectedIdSet.has(item.id);
                 const isExcluded = isItemExcluded(item);
                 const rejectMeta =
@@ -1563,9 +1608,10 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                       className="relative aspect-[4/3] cursor-pointer overflow-hidden bg-slate-100"
                     >
                       <img
-                        src={item.previewUrl}
+                        src={getLightThumbUrl(item.previewUrl, 280)}
                         alt={item.fileName}
                         loading="lazy"
+                        decoding="async"
                         className="h-full w-full object-cover transition duration-200 group-hover:scale-105"
                       />
 
@@ -1701,7 +1747,17 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                   </div>
                 );
               })}
-            </div>
+              </div>
+              <ListPaginationBar
+                shownCount={visibleCount}
+                totalCount={filteredItems.length}
+                step={60}
+                itemLabel="ảnh"
+                onShowMore={() => setVisibleCount((c) => c + 60)}
+                onShowAll={() => setVisibleCount(filteredItems.length)}
+                onCollapse={() => setVisibleCount(60)}
+              />
+            </>
           ) : (
             <div className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-xs text-slate-500">
               Không có ảnh nào trong bộ lọc hiện tại.
@@ -1813,7 +1869,9 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                   <CheckCircle2 className="h-4 w-4" />
                 )}
                 {applying
-                  ? 'Đang xuất thư mục...'
+                  ? applyProgress
+                    ? `Đang xuất (${applyProgress.done}/${applyProgress.total})...`
+                    : 'Đang xuất thư mục...'
                   : `✅ Áp dụng & Xuất thư mục đã phân loại (${exportableItems.length} ảnh sạch${
                       rejectReasonStats.total > 0
                         ? `, đã lọc bỏ ${rejectReasonStats.total} ảnh rác`

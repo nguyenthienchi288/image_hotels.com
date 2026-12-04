@@ -1447,3 +1447,37 @@ export interface AgodaCacheClearResponse {
   removedCount: number;
   message: string;
 }
+
+export type StorageCleanupTarget =
+  | 'chrome_cache'
+  | 'temp_files'
+  | 'agoda_cache';
+
+export interface StorageCategoryStat {
+  id: string;
+  label: string;
+  description: string;
+  cleanable: boolean;
+  targetKey?: StorageCleanupTarget;
+  fileCount: number;
+  sizeBytes: number;
+}
+
+export interface StorageStatsResponse {
+  totalCleanableBytes: number;
+  totalCleanableFiles: number;
+  totalProjectDataBytes: number;
+  categories: StorageCategoryStat[];
+}
+
+export interface StorageCleanupResult {
+  freedBytes: number;
+  removedFiles: number;
+  skippedLockedFiles: number;
+  details: Array<{
+    target: StorageCleanupTarget;
+    freedBytes: number;
+    removedFiles: number;
+    skippedLockedFiles: number;
+  }>;
+}

@@ -8,6 +8,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
+import { runInBatches } from '../common/concurrency.util';
 import { GeminiClientService } from './gemini-client.service';
 import { SceneClassifierGateway } from './scene-classifier.gateway';
 import {
@@ -1373,7 +1374,7 @@ export class SceneClassifierService {
           isRejected: Boolean(decision.isRejected),
           rejectReason: decision.rejectReason,
           engine: 'local',
-          previewUrl: `/api/image-tools/preview?path=${encodeURIComponent(filePath)}&w=360`,
+          previewUrl: `/api/image-tools/thumb?path=${encodeURIComponent(filePath)}&w=280`,
         });
 
         const elapsedSec = Math.max(0.1, (Date.now() - scanLoopStart) / 1000);
@@ -1723,7 +1724,7 @@ export class SceneClassifierService {
             isRejected: geminiHit.isRejected,
             rejectReason: geminiHit.rejectReason,
             engine: 'gemini_turbo',
-            previewUrl: `/api/image-tools/preview?path=${encodeURIComponent(entry.filePath)}&w=360`,
+            previewUrl: `/api/image-tools/thumb?path=${encodeURIComponent(entry.filePath)}&w=280`,
           };
         } else {
           // Fallback riêng ảnh chưa có kết quả về Local SigLIP/CLIP
@@ -1787,7 +1788,7 @@ export class SceneClassifierService {
             isRejected: Boolean(decision.isRejected),
             rejectReason: decision.rejectReason,
             engine: 'local',
-            previewUrl: `/api/image-tools/preview?path=${encodeURIComponent(entry.filePath)}&w=360`,
+            previewUrl: `/api/image-tools/thumb?path=${encodeURIComponent(entry.filePath)}&w=280`,
           };
         }
 
@@ -2104,7 +2105,13 @@ export class SceneClassifierService {
     const rootFolderName = path.basename(resolvedRoot);
     const seqBySubDir = new Map<string, number>();
     const reservedBySubDir = new Map<string, Set<string>>();
+    const createdDirs = new Set<string>();
     const folderCounts: Record<string, number> = {};
+    const copyJobs: Array<{
+      resolvedSrc: string;
+      destPath: string;
+      relSubFolder: string;
+    }> = [];
 
     let totalProcessed = 0;
     let skippedMissing = 0;
@@ -2127,7 +2134,10 @@ export class SceneClassifierService {
           : catMeta.otaFolderPath;
 
       const targetSubDir = path.join(outputDir, ...relSubFolder.split('/'));
-      await fs.promises.mkdir(targetSubDir, { recursive: true });
+      if (!createdDirs.has(targetSubDir)) {
+        await fs.promises.mkdir(targetSubDir, { recursive: true });
+        createdDirs.add(targetSubDir);
+      }
 
       if (!seqBySubDir.has(relSubFolder)) {
         seqBySubDir.set(relSubFolder, this.getNextSequenceInDir(targetSubDir));
@@ -2163,21 +2173,25 @@ export class SceneClassifierService {
       seqBySubDir.set(relSubFolder, seq + 1);
 
       const destPath = path.join(targetSubDir, fileName);
+      copyJobs.push({ resolvedSrc, destPath, relSubFolder });
+    }
 
+    await runInBatches(copyJobs, 50, 6, async (job) => {
       if (operationMode === 'move') {
         try {
-          await fs.promises.rename(resolvedSrc, destPath);
+          await fs.promises.rename(job.resolvedSrc, job.destPath);
         } catch {
-          await fs.promises.copyFile(resolvedSrc, destPath);
-          await fs.promises.unlink(resolvedSrc);
+          await fs.promises.copyFile(job.resolvedSrc, job.destPath);
+          await fs.promises.unlink(job.resolvedSrc);
         }
       } else {
-        await fs.promises.copyFile(resolvedSrc, destPath);
+        await fs.promises.copyFile(job.resolvedSrc, job.destPath);
       }
 
       totalProcessed += 1;
-      folderCounts[relSubFolder] = (folderCounts[relSubFolder] || 0) + 1;
-    }
+      folderCounts[job.relSubFolder] =
+        (folderCounts[job.relSubFolder] || 0) + 1;
+    });
 
     if (totalProcessed === 0) {
       throw new BadRequestException(

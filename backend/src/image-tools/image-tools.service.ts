@@ -8,6 +8,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
+import {
+  runInBatches,
+  runWithConcurrencyPool,
+} from '../common/concurrency.util';
 
 export interface DownloadedHotelSummary {
   hotelFolder: string;
@@ -150,34 +154,37 @@ export class ImageToolsService {
   }> {
     const hotelDir = this.resolveHotelDir(hotelFolder);
     const allFilePaths = await this.walkFiles(hotelDir);
+    const imagePaths = allFilePaths.filter((fullPath) =>
+      this.imageExtensions.has(path.extname(fullPath).toLowerCase()),
+    );
 
-    const files: HotelImageFileItem[] = [];
-    for (const fullPath of allFilePaths) {
-      const ext = path.extname(fullPath).toLowerCase();
-      if (!this.imageExtensions.has(ext)) continue;
+    const files = await runWithConcurrencyPool(
+      imagePaths,
+      8,
+      async (fullPath): Promise<HotelImageFileItem> => {
+        const relFromHotel = path
+          .relative(hotelDir, fullPath)
+          .split(path.sep)
+          .join('/');
+        const parts = relFromHotel.split('/');
+        const fileName = parts[parts.length - 1];
+        const subFolder =
+          parts.length > 1 ? parts[parts.length - 2] : hotelFolder;
+        const stat = await fs.promises.stat(fullPath).catch(() => null);
 
-      const relFromHotel = path
-        .relative(hotelDir, fullPath)
-        .split(path.sep)
-        .join('/');
-      const parts = relFromHotel.split('/');
-      const fileName = parts[parts.length - 1];
-      const subFolder =
-        parts.length > 1 ? parts[parts.length - 2] : hotelFolder;
-      const stat = await fs.promises.stat(fullPath);
+        const encodedSegments = [hotelFolder, ...parts]
+          .map((seg) => encodeURIComponent(seg))
+          .join('/');
 
-      const encodedSegments = [hotelFolder, ...parts]
-        .map((seg) => encodeURIComponent(seg))
-        .join('/');
-
-      files.push({
-        relativePath: `${hotelFolder}/${relFromHotel}`,
-        subFolder,
-        fileName,
-        sizeBytes: stat.size,
-        localUrl: `/downloads/${encodedSegments}`,
-      });
-    }
+        return {
+          relativePath: `${hotelFolder}/${relFromHotel}`,
+          subFolder,
+          fileName,
+          sizeBytes: stat?.size || 0,
+          localUrl: `/downloads/${encodedSegments}`,
+        };
+      },
+    );
 
     return {
       hotelFolder,
@@ -197,36 +204,39 @@ export class ImageToolsService {
     const rootFolderName = path.basename(resolvedDir);
     const isInsideDownloads = this.isDirectlyInsideDownloads(resolvedDir);
     const allFilePaths = await this.walkFiles(resolvedDir);
+    const imagePaths = allFilePaths.filter((fullPath) =>
+      this.imageExtensions.has(path.extname(fullPath).toLowerCase()),
+    );
 
-    const files: HotelImageFileItem[] = [];
-    for (const fullPath of allFilePaths) {
-      const ext = path.extname(fullPath).toLowerCase();
-      if (!this.imageExtensions.has(ext)) continue;
+    const files = await runWithConcurrencyPool(
+      imagePaths,
+      8,
+      async (fullPath): Promise<HotelImageFileItem> => {
+        const relFromRoot = path
+          .relative(resolvedDir, fullPath)
+          .split(path.sep)
+          .join('/');
+        const parts = relFromRoot.split('/');
+        const fileName = parts[parts.length - 1];
+        const subFolder =
+          parts.length > 1 ? parts[parts.length - 2] : rootFolderName;
+        const stat = await fs.promises.stat(fullPath).catch(() => null);
 
-      const relFromRoot = path
-        .relative(resolvedDir, fullPath)
-        .split(path.sep)
-        .join('/');
-      const parts = relFromRoot.split('/');
-      const fileName = parts[parts.length - 1];
-      const subFolder =
-        parts.length > 1 ? parts[parts.length - 2] : rootFolderName;
-      const stat = await fs.promises.stat(fullPath);
+        const localUrl = isInsideDownloads
+          ? `/downloads/${[rootFolderName, ...parts]
+              .map((seg) => encodeURIComponent(seg))
+              .join('/')}`
+          : `/api/image-tools/local-preview?filePath=${encodeURIComponent(fullPath)}`;
 
-      const localUrl = isInsideDownloads
-        ? `/downloads/${[rootFolderName, ...parts]
-            .map((seg) => encodeURIComponent(seg))
-            .join('/')}`
-        : `/api/image-tools/local-preview?filePath=${encodeURIComponent(fullPath)}`;
-
-      files.push({
-        relativePath: `${rootFolderName}/${relFromRoot}`,
-        subFolder,
-        fileName,
-        sizeBytes: stat.size,
-        localUrl,
-      });
-    }
+        return {
+          relativePath: `${rootFolderName}/${relFromRoot}`,
+          subFolder,
+          fileName,
+          sizeBytes: stat?.size || 0,
+          localUrl,
+        };
+      },
+    );
 
     return {
       rootFolderName,
@@ -235,6 +245,39 @@ export class ImageToolsService {
       hotelFolder: isInsideDownloads ? rootFolderName : undefined,
       files,
     };
+  }
+
+  resolveDownloadsRelativeFile(downloadsUrlPath: string): string {
+    const cleanRaw = (downloadsUrlPath || '').trim().split('?')[0];
+    if (!cleanRaw) {
+      throw new BadRequestException('Thiếu đường dẫn URL ảnh.');
+    }
+    const withoutPrefix = cleanRaw.replace(/^\/+downloads\//i, '');
+    const segments = withoutPrefix
+      .split('/')
+      .filter(Boolean)
+      .map((seg) => {
+        try {
+          return decodeURIComponent(seg);
+        } catch {
+          return seg;
+        }
+      });
+    if (segments.length === 0 || segments.some((s) => s === '..' || s.includes('..'))) {
+      throw new BadRequestException('Đường dẫn ảnh tải xuống không hợp lệ.');
+    }
+    const resolved = path.resolve(this.downloadsRoot, ...segments);
+    if (!resolved.startsWith(this.downloadsRoot + path.sep)) {
+      throw new BadRequestException('Đường dẫn ảnh vượt ngoài thư mục downloads.');
+    }
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+      throw new NotFoundException(`Không tìm thấy file ảnh: ${cleanRaw}`);
+    }
+    const ext = path.extname(resolved).toLowerCase();
+    if (!this.imageExtensions.has(ext)) {
+      throw new BadRequestException('Chỉ hỗ trợ xem trước tệp hình ảnh.');
+    }
+    return resolved;
   }
 
   resolveLocalPreviewFile(filePath: string): string {
@@ -325,25 +368,25 @@ export class ImageToolsService {
       validOps.push({ oldPath, newPath, tmpPath });
     }
 
-    // Pha 1: đổi toàn bộ sang tên tạm để tránh ghi đè chéo
+    // Pha 1: đổi toàn bộ sang tên tạm theo từng lô 50 ảnh để tránh nghẽn I/O
     const movedToTemp: Array<{
       tmpPath: string;
       newPath: string;
       oldPath: string;
     }> = [];
     try {
-      for (const item of validOps) {
+      await runInBatches(validOps, 50, 6, async (item) => {
         await fs.promises.rename(item.oldPath, item.tmpPath);
         movedToTemp.push(item);
-      }
+      });
 
-      // Pha 2: đổi từ tên tạm sang tên đích
-      for (const item of movedToTemp) {
+      // Pha 2: đổi từ tên tạm sang tên đích (concurrency = 6, lô 50 ảnh)
+      await runInBatches(movedToTemp, 50, 6, async (item) => {
         await fs.promises.mkdir(path.dirname(item.newPath), {
           recursive: true,
         });
         await fs.promises.rename(item.tmpPath, item.newPath);
-      }
+      });
     } catch (err) {
       // Khôi phục tên cũ nếu có lỗi giữa chừng
       for (const item of movedToTemp) {

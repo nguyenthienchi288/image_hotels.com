@@ -11,6 +11,10 @@ import * as os from 'os';
 import * as path from 'path';
 import { Browser, chromium, Locator, Page } from 'playwright';
 import { ActivityLogService } from '../activity-log/activity-log.service';
+import {
+  CHROME_CACHE_CAP_ARGS,
+  resolveAppProfileDir,
+} from '../common/chrome-profile.util';
 import { FlowFallbackStoreService } from './flow-fallback-store.service';
 import { GoogleFlowGateway } from './google-flow.gateway';
 import {
@@ -114,8 +118,7 @@ const DEFAULT_TASK_STATE = (): FlowTaskState => ({
 @Injectable()
 export class GoogleFlowService {
   private readonly logger = new Logger(GoogleFlowService.name);
-  private readonly workingProfileDir = path.resolve(
-    process.cwd(),
+  private readonly workingProfileDir = resolveAppProfileDir(
     'google-flow-chrome-profile',
   );
 
@@ -443,6 +446,7 @@ export class GoogleFlowService {
       [
         `--remote-debugging-port=${port}`,
         `--user-data-dir=${this.workingProfileDir}`,
+        ...CHROME_CACHE_CAP_ARGS,
         '--start-maximized',
         '--no-first-run',
         '--no-default-browser-check',
@@ -4966,8 +4970,13 @@ export class GoogleFlowService {
       let skippedAtTailCount = 0;
       let consecutiveEditedCount = 0;
 
+      let phaseBTicks = 0;
       while (true) {
         await this.checkPauseOrStop(this.task1Ctrl);
+        phaseBTicks += 1;
+        if (phaseBTicks % 15 === 0) {
+          await this.interruptibleSleep(this.task1Ctrl, 120);
+        }
 
         const recB = await this.ensureInEditPageOrRecover(
           page,

@@ -10,6 +10,10 @@ import * as os from 'os';
 import * as path from 'path';
 import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
+import {
+  runInBatches,
+  runWithConcurrencyPool,
+} from '../common/concurrency.util';
 import { ImageToolsService } from './image-tools.service';
 
 export type DeduplicateScope = 'all' | 'per_folder';
@@ -1152,8 +1156,8 @@ export class ImageDeduplicatorService {
       this.imageToolsService.isDirectlyInsideDownloads(baseDir);
 
     const allFiles = await this.imageToolsService.walkImageFiles(baseDir);
-    const stats = await Promise.all(
-      allFiles.map((f) => fs.promises.stat(f).catch(() => null)),
+    const stats = await runWithConcurrencyPool(allFiles, 8, (f) =>
+      fs.promises.stat(f).catch(() => null),
     );
     let totalSize = 0;
     for (const s of stats) {
@@ -1171,30 +1175,19 @@ export class ImageDeduplicatorService {
       edges = cached.edges;
     } else {
       const totalFiles = allFiles.length;
-      fingerprints = new Array(totalFiles);
-
-      const concurrency = Math.min(8, Math.max(2, os.cpus().length));
-      let cursor = 0;
-
-      const worker = async () => {
-        while (true) {
-          const idx = cursor++;
-          if (idx >= totalFiles) break;
-          fingerprints[idx] = await this.fingerprintFile(
-            allFiles[idx],
+      const concurrency = Math.min(6, Math.max(2, os.cpus().length));
+      fingerprints = await runInBatches(
+        allFiles,
+        50,
+        concurrency,
+        (filePath, idx) =>
+          this.fingerprintFile(
+            filePath,
             baseDir,
             rootFolderName,
             isInsideDownloads,
             idx,
-          );
-        }
-      };
-
-      await Promise.all(
-        Array.from(
-          { length: Math.min(concurrency, Math.max(1, totalFiles)) },
-          () => worker(),
-        ),
+          ),
       );
 
       const prepared = fingerprints.map((fp) => prepareFingerprint(fp));
@@ -1420,6 +1413,7 @@ export class ImageDeduplicatorService {
     a: PreparedFp,
     b: PreparedFp,
     minRequiredPct: number,
+    isLargeScale = false,
   ): { similarity: number; pHashSim: number; znccSim: number } {
     if (a.fp.sha256 === b.fp.sha256) {
       return { similarity: 100, pHashSim: 1, znccSim: 1 };
@@ -1448,6 +1442,10 @@ export class ImageDeduplicatorService {
 
     const hamming =
       popcount32(a.pHashHi ^ b.pHashHi) + popcount32(a.pHashLo ^ b.pHashLo);
+    // Khi N > 300 ảnh: lọc phễu bitwise pHash Hamming trước khi tính HSV / Sobel / ZNCC
+    if (isLargeScale && hamming > 22) {
+      return { similarity: 0, pHashSim: (64 - hamming) / 64, znccSim: 0 };
+    }
     const pHashSim = (64 - hamming) / 64;
 
     const gridSim = computeHsvGridSimilarity(a.fp.hsvGrid, b.fp.hsvGrid);
@@ -1479,22 +1477,70 @@ export class ImageDeduplicatorService {
   }
 
   private buildSparseSimilarityEdges(prepared: PreparedFp[]): SimilarityEdgeDto[] {
-    const edges: SimilarityEdgeDto[] = [];
     const n = prepared.length;
+    const isLargeScale = n > 300;
+    const MAX_EDGES_PER_NODE = 25;
+
+    const topByNode: Array<
+      Array<{ otherIdx: number; similarity: number; pHashSim: number; znccSim: number }>
+    > = Array.from({ length: n }, () => []);
+
+    const pushTop = (
+      nodeIdx: number,
+      entry: { otherIdx: number; similarity: number; pHashSim: number; znccSim: number },
+    ) => {
+      const arr = topByNode[nodeIdx];
+      if (arr.length < MAX_EDGES_PER_NODE) {
+        arr.push(entry);
+        return;
+      }
+      let minPos = 0;
+      for (let k = 1; k < arr.length; k++) {
+        if (arr[k].similarity < arr[minPos].similarity) minPos = k;
+      }
+      if (entry.similarity > arr[minPos].similarity) {
+        arr[minPos] = entry;
+      }
+    };
+
     for (let i = 0; i < n; i++) {
       const a = prepared[i];
       for (let j = i + 1; j < n; j++) {
         const b = prepared[j];
-        const res = this.computePairSimilarityDetail(a, b, 55);
+        const res = this.computePairSimilarityDetail(a, b, 55, isLargeScale);
         if (res.similarity >= 55) {
-          edges.push({
-            a: a.fp.id,
-            b: b.fp.id,
+          pushTop(i, {
+            otherIdx: j,
+            similarity: res.similarity,
+            pHashSim: res.pHashSim,
+            znccSim: res.znccSim,
+          });
+          pushTop(j, {
+            otherIdx: i,
             similarity: res.similarity,
             pHashSim: res.pHashSim,
             znccSim: res.znccSim,
           });
         }
+      }
+    }
+
+    const seenPairs = new Set<string>();
+    const edges: SimilarityEdgeDto[] = [];
+    for (let i = 0; i < n; i++) {
+      for (const item of topByNode[i]) {
+        const lo = i < item.otherIdx ? i : item.otherIdx;
+        const hi = i < item.otherIdx ? item.otherIdx : i;
+        const pairKey = `${lo}:${hi}`;
+        if (seenPairs.has(pairKey)) continue;
+        seenPairs.add(pairKey);
+        edges.push({
+          a: prepared[lo].fp.id,
+          b: prepared[hi].fp.id,
+          similarity: item.similarity,
+          pHashSim: item.pHashSim,
+          znccSim: item.znccSim,
+        });
       }
     }
     return edges;
@@ -1523,7 +1569,7 @@ export class ImageDeduplicatorService {
     let skippedCount = 0;
     let freedBytes = 0;
 
-    for (const rawRel of relList) {
+    await runInBatches(relList, 50, 6, async (rawRel) => {
       const normalized = rawRel.replace(/\\/g, '/').replace(/^\/+/, '');
       const stripped = normalized.startsWith(`${rootName}/`)
         ? normalized.slice(rootName.length + 1)
@@ -1532,13 +1578,13 @@ export class ImageDeduplicatorService {
       const srcPath = this.imageToolsService.resolveInside(baseDir, stripped);
       if (!fs.existsSync(srcPath)) {
         skippedCount += 1;
-        continue;
+        return;
       }
 
-      const stat = await fs.promises.stat(srcPath);
-      if (!stat.isFile()) {
+      const stat = await fs.promises.stat(srcPath).catch(() => null);
+      if (!stat || !stat.isFile()) {
         skippedCount += 1;
-        continue;
+        return;
       }
 
       if (action === 'backup') {
@@ -1557,7 +1603,7 @@ export class ImageDeduplicatorService {
 
       processedCount += 1;
       freedBytes += stat.size;
-    }
+    });
 
     let renumberedCount = 0;
     if (req?.renumberAiFiles) {

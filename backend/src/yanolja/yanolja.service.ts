@@ -10,6 +10,10 @@ import * as path from 'path';
 import { BrowserContext, chromium, Page } from 'playwright';
 import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
+import {
+  CHROME_CACHE_CAP_ARGS,
+  resolveAppProfileDir,
+} from '../common/chrome-profile.util';
 import { FolderTranslatorService } from '../image-tools/folder-translator.service';
 import {
   getNextSequenceStartInDir,
@@ -55,8 +59,7 @@ interface CollectedGroupTemp {
 export class YanoljaService {
   private readonly logger = new Logger(YanoljaService.name);
   readonly downloadsRoot = path.resolve(process.cwd(), 'downloads');
-  private readonly chromeProfileDir = path.resolve(
-    process.cwd(),
+  private readonly chromeProfileDir = resolveAppProfileDir(
     'yanolja-chrome-profile',
   );
 
@@ -503,6 +506,7 @@ export class YanoljaService {
         '--no-first-run',
         '--no-default-browser-check',
         '--lang=ko-KR',
+        ...CHROME_CACHE_CAP_ARGS,
       ],
     };
 

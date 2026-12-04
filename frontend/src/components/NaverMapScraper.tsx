@@ -53,6 +53,7 @@ import {
   checkNaverMapCdp,
   clearNaverMapSession,
   createNaverMapSocket,
+  getLightThumbUrl,
   finalizeNaverMapImages,
   getNaverMapSession,
   getNaverMapZipUrl,
@@ -187,6 +188,8 @@ function parseNaverInputPreview(raw: string): {
   }
 }
 
+import { ListPaginationBar } from './ListPaginationBar';
+
 const REF_BUILDING_STORAGE_KEY = 'naver_map_ref_building';
 const CURATE_STATE_STORAGE_PREFIX = 'naver_map_curate_';
 const MAX_UNDO_STEPS = 50;
@@ -286,6 +289,11 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
   const [editingPlaceId, setEditingPlaceId] = useState<string | null>(null);
   const [editingNameValue, setEditingNameValue] = useState('');
   const [savingRename, setSavingRename] = useState(false);
+  const [visiblePlaceCount, setVisiblePlaceCount] = useState(25);
+
+  useEffect(() => {
+    setVisiblePlaceCount(25);
+  }, [activeCategoryFilter, searchText, sortBy, maxRadiusKm, job.jobId]);
 
   // Map Modal state
   const [mapModal, setMapModal] = useState<{
@@ -2325,7 +2333,7 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
 
           {/* Danh sách Thẻ Địa điểm Chi tiết */}
           <div className="space-y-4">
-            {filteredPlaces.map((place, displayIdx) => {
+            {filteredPlaces.slice(0, visiblePlaceCount).map((place, displayIdx) => {
               const isSelected = place.selected !== false;
               const isEditing = editingPlaceId === place.placeId;
               return (
@@ -2601,9 +2609,13 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
                         >
                           <div className="aspect-[4/3] w-full overflow-hidden bg-slate-100">
                             <img
-                              src={photo.previewUrl || photo.localUrl}
+                              src={getLightThumbUrl(
+                                photo.previewUrl || photo.localUrl,
+                                280,
+                              )}
                               alt={`${place.nameEn} ${pIdx + 1}`}
                               loading="lazy"
+                              decoding="async"
                               className="h-full w-full object-cover transition duration-200 group-hover:scale-105"
                             />
                           </div>
@@ -2647,6 +2659,16 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
                 </article>
               );
             })}
+
+            <ListPaginationBar
+              shownCount={visiblePlaceCount}
+              totalCount={filteredPlaces.length}
+              step={25}
+              itemLabel="địa điểm"
+              onShowMore={() => setVisiblePlaceCount((c) => c + 25)}
+              onShowAll={() => setVisiblePlaceCount(filteredPlaces.length)}
+              onCollapse={() => setVisiblePlaceCount(25)}
+            />
 
             {filteredPlaces.length === 0 && (
               <div className="flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 px-4 py-8 text-center text-xs text-slate-500">

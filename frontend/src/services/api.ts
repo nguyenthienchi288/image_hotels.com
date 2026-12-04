@@ -54,6 +54,9 @@ import {
   StartNaverMapPayload,
   StartStayBatchPayload,
   StayBatchJobState,
+  StorageCleanupResult,
+  StorageCleanupTarget,
+  StorageStatsResponse,
   StudioAspectRatio,
   StudioGenerationConfig,
   StudioOutputResolution,
@@ -1648,6 +1651,72 @@ export async function stopAgodaSorterJob(): Promise<AgodaSorterState> {
   if (!res.ok) {
     throw new Error(
       await parseHttpErrorDetail(res, 'Không dừng được tiến trình Agoda Sorter.'),
+    );
+  }
+  return res.json();
+}
+
+export function getLightThumbUrl(rawUrlOrPath: string, width = 280): string {
+  const value = (rawUrlOrPath || '').trim();
+  if (!value) return '';
+  if (
+    value.startsWith('blob:') ||
+    value.startsWith('data:') ||
+    value.startsWith('http://') ||
+    value.startsWith('https://') ||
+    value.startsWith('/api/image-tools/thumb')
+  ) {
+    return value;
+  }
+  if (
+    value.startsWith('/api/image-tools/preview') ||
+    value.startsWith('/api/image-tools/local-preview')
+  ) {
+    try {
+      const parsed = new URL(value, 'http://localhost');
+      if (parsed.searchParams.get('full') === '1') {
+        return value;
+      }
+      const p =
+        parsed.searchParams.get('path') ||
+        parsed.searchParams.get('filePath');
+      if (p) {
+        return `/api/image-tools/thumb?path=${encodeURIComponent(p)}&w=${width}`;
+      }
+    } catch {
+      return value;
+    }
+  }
+  if (value.startsWith('/downloads/')) {
+    return `/api/image-tools/thumb?url=${encodeURIComponent(value)}&w=${width}`;
+  }
+  if (!value.startsWith('/api/')) {
+    return `/api/image-tools/thumb?path=${encodeURIComponent(value)}&w=${width}`;
+  }
+  return value;
+}
+
+export async function getStorageStats(): Promise<StorageStatsResponse> {
+  const res = await fetch('/api/image-tools/storage-stats');
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không kiểm tra được dung lượng lưu trữ.'),
+    );
+  }
+  return res.json();
+}
+
+export async function runStorageCleanup(
+  targets?: StorageCleanupTarget[],
+): Promise<StorageCleanupResult> {
+  const res = await fetch('/api/image-tools/storage-cleanup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(targets ? { targets } : {}),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không dọn được bộ nhớ đệm / file tạm.'),
     );
   }
   return res.json();
