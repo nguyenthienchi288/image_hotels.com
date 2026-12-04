@@ -298,3 +298,5 @@ export interface AgodaSorterSyncPayload {
   state: AgodaSorterState;
   cdp: AgodaCdpStatus;
 }
+
+export * from './bedding-auditor.types';
