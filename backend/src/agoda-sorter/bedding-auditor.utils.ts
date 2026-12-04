@@ -14,7 +14,60 @@ const ALLOWED_DEFECT_ZONES = new Set<BeddingDefectZone>([
 ]);
 
 const ROOM_SECTION_KEYWORD_RE =
-  /room|suite|deluxe|standard|superior|studio|villa|family|twin|double|king|queen|phòng|apartment|condo|loft|dorm|bungalow/i;
+  /room|suite|deluxe|standard|superior|studio|villa|family|twin|double|king|queen|phòng|ảnh phòng|apartment|condo|loft|dorm|bungalow/i;
+
+/**
+ * Extracts an invariant unique photo key from an Agoda/Booking CDN URL based strictly
+ * on its full pathname & filename hash (never query params, never CDN shard hostnames,
+ * and never collapsing multiple photos onto a parent folder prefix or empty ID).
+ *
+ * Returns `''` if the URL is non-photo/data/logo or shorter than 20 characters.
+ */
+export function extractUniquePhotoKey(rawUrl: string): string {
+  const clean = String(rawUrl || '').trim();
+  if (!clean || clean.startsWith('data:') || clean.startsWith('blob:')) {
+    return '';
+  }
+  if (/(logo|avatar|icon|sprite|flag|placeholder|\.svg($|\?))/i.test(clean)) {
+    return '';
+  }
+
+  try {
+    const parsed = new URL(clean, 'https://portal.agoda.com');
+    const host = parsed.hostname.toLowerCase();
+    let pathname = parsed.pathname.toLowerCase().replace(/\/+$/, '');
+
+    if (host.includes('bstatic.com')) {
+      pathname = pathname.replace(
+        /\/(?:max\d+(?:x\d+)?|square\d+)\//i,
+        '/img/',
+      );
+    }
+
+    const segments = pathname.split('/').filter(Boolean);
+    const lastSegment = segments[segments.length - 1] || '';
+
+    // Require an explicit file/hash segment (not just a directory like /hotelimages/99832304/)
+    const hasExtension = /\.(?:jpe?g|png|webp|avif|bmp|heic)$/i.test(
+      lastSegment,
+    );
+    const hasLongHash = /[a-z0-9_-]{8,}/i.test(lastSegment) && !/^\d+$/.test(lastSegment);
+    if (!lastSegment || (!hasExtension && !hasLongHash)) {
+      return '';
+    }
+
+    if (pathname.length < 20) {
+      return '';
+    }
+
+    return pathname;
+  } catch {
+    const noQuery = clean.split(/[?#]/)[0].trim().toLowerCase().replace(/\/+$/, '');
+    const lastSeg = noQuery.split('/').filter(Boolean).pop() || '';
+    if (!lastSeg || noQuery.length < 20) return '';
+    return noQuery;
+  }
+}
 
 /**
  * Parses an HTML `srcset` attribute and selects the highest-resolution non-data URL.
@@ -163,49 +216,88 @@ export function buildBeddingAuditPrompt(
     )
     .join('\n');
 
-  return `Bạn là Chuyên gia Kiểm định Chất lượng Hình ảnh Khách sạn 5 sao (QA Bedding Flatness Inspector).
-Tôi gửi kèm ${batchMeta.length} ảnh phòng khách sạn đánh số tuần tự theo thứ tự idx (0..${batchMeta.length - 1}):
+  return `Bạn là Chuyên gia Kiểm định Chất lượng Hình ảnh Khách sạn / Căn hộ OTA thực tế (Practical Commercial OTA Bedding Inspector).
+Tôi gửi kèm ${batchMeta.length} ảnh đánh số tuần tự idx (0..${batchMeta.length - 1}):
 ${listDesc}
 
-NHIỆM VỤ KIỂM TRA TỪNG ẢNH (THEO ĐÚNG 2 BƯỚC):
+NHIỆM VỤ KIỂM TRA TỪNG ẢNH THEO ĐÚNG 2 BƯỚC:
 
-BƯỚC 1 — NHẬN DIỆN GIƯỜNG NGỦ (hasBed):
-- Xác định ảnh có nhìn thấy giường ngủ / nệm / ga trải giường / chăn đắp / gối ngủ hay không.
-- Nếu đây là ảnh phòng tắm, bồn rửa, nhà bếp, bàn ăn riêng, ban công không thấy giường, hành lang, hồ bơi hoặc view bên ngoài → trả về:
-  hasBed = false, status = "not_bedroom", flatnessScore = 100, zones = [], issueVi = "Không thấy giường ngủ".
+BƯỚC 1 — PHÂN LOẠI KHÔNG GIAN RÕ RÀNG (hasBed):
+- Xác định ảnh có nhìn thấy rõ BỀ MẶT GIƯỜNG NGỦ / nệm / ga trải giường / chăn đắp / gối ngủ hay không.
+- MỌI ảnh chụp nhà bếp, kệ bếp, tủ lạnh, máy giặt, bàn ăn, phòng khách/sofa KHÔNG thấy rõ mặt giường, phòng tắm, ban công, hành lang, hồ bơi hoặc view bên ngoài → BẮT BUỘC trả về:
+  hasBed = false, status = "not_bedroom", flatnessScore = 100, zones = [], issueVi = "Không thấy giường ngủ (không gian khác)".
 
-BƯỚC 2 — NẾU CÓ GIƯỜNG NGỦ (hasBed = true), SOI KỸ ĐỘ PHẲNG TRÊN 3 VÙNG:
-  1. Mặt phẳng ga giường & chăn phủ ("sheet", "duvet")
-  2. Vỏ gối & form gối ngủ ("pillow")
-  3. Mép chăn/ga rủ xuống thành giường & chân giường ("edge")
+BƯỚC 2 — NẾU CÓ GIƯỜNG NGỦ (hasBed = true), CHẤM ĐỘ PHẲNG CHUẨN THƯƠNG MẠI OTA THỰC TẾ:
+CẤM TRỪ ĐIỂM CÁC YẾU TỐ HỢP LỆ SAU (TUYỆT ĐỐI KHÔNG BẮT LỖI NHẦM):
+1. Ánh sáng vàng ấm, vùng chuyển sáng - tối (lighting/shadow gradients) từ đèn cây đứng cạnh giường, đèn đầu giường, đèn hắt trần hoặc ánh sáng cửa sổ chiếu lên mặt chăn/ga trắng.
+2. Độ phồng căng 3D tự nhiên của ruột gối bông êm ái, đường viền may vỏ gối, và nếp gấp vuông góc tiêu chuẩn ở góc nệm (neat hospital corners).
+3. Họa tiết sọc dệt vải tự nhiên (satin/jacquard), đường may chần bông hoặc độ nén hạt nhẹ JPEG từ CDN.
 
-QUY TẮC CHỐNG BÁO LỖI GIẢ (BẮT BUỘC TUÂN THỦ):
-- TUYỆT ĐỐI KHÔNG đánh dấu nhầm các vệt bóng nắng chiếu qua rèm/khung cửa sổ lên mặt giường thành nếp nhăn!
-- TUYỆT ĐỐI KHÔNG đánh dấu nhầm họa tiết sọc dệt thẳng tự nhiên của vải satin/jacquard, đường may chần bông thẳng, hoặc bề mặt dệt len của tấm trang trí (bed runner) thành nếp nhăn!
-- CHỈ bắt lỗi biến dạng vật lý thật sự của bề mặt vải: vết nhăn gãy, nếp gấp chân chim, mặt chăn bùng nhùng, gợn sóng lồi lõm, phồng khí trũng giữa, hoặc gối bị nhăn nhúm/móp méo.
+CHUẨN PHÂN LOẠI 3 CẤP ĐỘ THỰC TẾ:
+1. "pass_flat" (flatnessScore 85..100 — Đạt chuẩn phẳng): Giường đã được dọn gọn gàng, phẳng phiu, sạch đẹp theo tiêu chuẩn đăng bán OTA thực tế. Nếu tổng thể mặt ga/chăn phẳng căng tươm tất → MẶC ĐỊNH CHẤM >= 88 ("pass_flat")!
+2. "warn_wavy" (flatnessScore 62..84 — Hơi gợn sóng): Mặt chăn/ga bị chùng võng hoặc lượn nhiều sóng lớn nhìn thấy rõ ràng ngay từ xa (không bắt lỗi gợn nhẹ tự nhiên dưới gối hoặc ánh đèn).
+3. "fail_wrinkled" (flatnessScore 0..61 — Nhăn rõ): CHỈ đánh dấu khi mặt ga/chăn hoặc gối bị nhàu nát rõ rệt, có nhiều đường nếp gấp gãy rối mắt như giường chưa dọn sau khi có người nằm/ngồi, hoặc ga xô lệch đùn cục.
 
-PHÂN LOẠI ĐÚNG 1 TRONG 3 CẤP ĐỘ:
-1. "pass_flat" (flatnessScore 88..100): Ga giường, mặt chăn và gối phẳng căng mịn màng, form gọn sắc nét, không nhăn, không gợn sóng.
-2. "warn_wavy" (flatnessScore 65..87): Không có nếp gấp gắt nhưng bề mặt chăn/ga bị phồng lượn sóng nhẹ (undulations/ripples), hơi trũng lún, chưa căng hoàn toàn, hoặc vỏ gối hơi nhăn nhẹ.
-3. "fail_wrinkled" (flatnessScore 0..64): Có vết nhăn chân chim, nếp gấp vải rõ (creases/wrinkles), ga bị xô lệch, chăn đùn cục, mép rủ xộc xệch hoặc gối nhăn nhúm méo mó.
-
-TRẢ VỀ JSON HỢP LỆ THEO ĐÚNG CẤU TRÚC SAU (KHÔNG THÊM MARKDOWN HAY GIẢI THÍCH NGOÀI JSON):
+TRẢ VỀ JSON HỢP LỆ DUY NHẤT (KHÔNG MARKDOWN, KHÔNG GIẢI THÍCH THÊM):
 {
   "results": [
     {
       "idx": 0,
       "hasBed": true,
-      "status": "fail_wrinkled",
-      "flatnessScore": 45,
-      "zones": ["duvet", "pillow"],
-      "issueVi": "Mặt chăn giữa giường gợn sóng, gối trái nhăn mép"
+      "status": "pass_flat",
+      "flatnessScore": 94,
+      "zones": [],
+      "issueVi": "Giường phẳng gọn đạt chuẩn thương mại OTA"
     }
   ]
 }
 Yêu cầu:
 - Trả đủ chính xác ${batchMeta.length} phần tử ứng với idx 0..${batchMeta.length - 1}.
-- "zones" chỉ gồm các giá trị hợp lệ trong ["sheet", "duvet", "pillow", "edge"] (rỗng nếu pass_flat hoặc not_bedroom).
-- "issueVi" viết Tiếng Việt súc tích tối đa 12 từ mô tả đúng vùng lỗi (hoặc "Ga chăn gối phẳng căng đạt chuẩn" nếu pass_flat).`;
+- "zones" chỉ gồm các giá trị trong ["sheet", "duvet", "pillow", "edge"] (để rỗng [] nếu pass_flat hoặc not_bedroom).
+- "issueVi" viết Tiếng Việt tối đa 12 từ.`;
+}
+
+export function buildSecondPassVerificationPrompt(
+  batchMeta: Array<{
+    idx: number;
+    roomTitle: string;
+    indexInRoom: number;
+    pass1Status: string;
+    pass1Score: number;
+    pass1IssueVi: string;
+  }>,
+): string {
+  const listDesc = batchMeta
+    .map(
+      (m) =>
+        `- idx ${m.idx}: Hạng phòng "${m.roomTitle}" • Ảnh #${m.indexInRoom} (Vòng 1 nghi ngờ: ${m.pass1Status}, ${m.pass1Score}/100 — "${m.pass1IssueVi}")`,
+    )
+    .join('\n');
+
+  return `Bạn là Chuyên gia Thẩm định Độc lập Vòng 2 (Strict False-Positive Reviewer) kiểm tra lại ở độ phân giải 1024px các ảnh vừa bị đánh dấu nghi ngờ:
+${listDesc}
+
+HÃY TRẢ LỜI ĐỐI CHỨNG TRỰC DIỆN CHO TỪNG ẢNH:
+"Kiểm tra kỹ xem bức ảnh giường khách sạn này có thực sự bị nhăn nhúm/lộn xộn không, HAY đây là một chiếc giường đã được trải phẳng đẹp nhưng vòng trước đã nhận nhầm bóng đổ ánh đèn vàng / độ phồng tự nhiên của gối thành vết nhăn? Nếu giường thực tế đã phẳng gọn, sạch đẹp đạt chuẩn thương mại OTA, hãy trả về ngay \`pass_flat\` với điểm >= 90."
+
+QUY TẮC BỔ SUNG:
+- Nếu thật ra ảnh này KHÔNG thấy rõ giường ngủ (chỉ là sofa/phòng khách/bếp/tắm) → trả về \`hasBed: false, status: "not_bedroom", flatnessScore: 100, zones: [], issueVi: "Không thấy giường ngủ"\`.
+- Nếu đúng là ga/chăn phẳng tươm tất, chỉ có ánh đèn vàng hắt hoặc gối phồng 3D tự nhiên → trả về \`status: "pass_flat"\` với \`flatnessScore >= 90\`, \`zones: []\`, \`issueVi: "Giường phẳng đẹp (đã loại trừ bóng đèn/độ phồng gối)"\`.
+- Chỉ giữ \`warn_wavy\` (62..84) nếu mặt ga/chăn thực sự lượn nhiều sóng lớn nhìn rõ từ xa, hoặc giữ \`fail_wrinkled\` (0..61) nếu ga/gối thực sự nhàu nát rối mắt như giường chưa dọn.
+
+TRẢ VỀ ĐÚNG JSON:
+{
+  "results": [
+    {
+      "idx": 0,
+      "hasBed": true,
+      "status": "pass_flat",
+      "flatnessScore": 92,
+      "zones": [],
+      "issueVi": "Giường phẳng gọn đạt chuẩn thương mại OTA"
+    }
+  ]
+}`;
 }
 
 export interface DecodedBeddingAuditRow {
@@ -234,8 +326,8 @@ function normalizeBeddingStatus(
   if (s === 'fail_wrinkled' || s === 'fail' || s === 'wrinkled') {
     return 'fail_wrinkled';
   }
-  if (flatnessScore >= 88) return 'pass_flat';
-  if (flatnessScore >= 65) return 'warn_wavy';
+  if (flatnessScore >= 85) return 'pass_flat';
+  if (flatnessScore >= 62) return 'warn_wavy';
   return 'fail_wrinkled';
 }
 
@@ -297,26 +389,24 @@ export function decodeBeddingAuditBatchResponse(
       .trim()
       .toLowerCase();
     const hasBed =
-      rawHasBed === false || rawStatusStr === 'not_bedroom'
-        ? false
-        : true;
+      rawHasBed === false || rawStatusStr === 'not_bedroom' ? false : true;
 
     const parsedScore = Number(rec.flatnessScore ?? rec.score);
     let score = Number.isFinite(parsedScore)
       ? Math.min(100, Math.max(0, Math.round(parsedScore)))
       : hasBed
-        ? 75
+        ? 88
         : 100;
 
     const status = normalizeBeddingStatus(rec.status, hasBed, score);
     if (status === 'not_bedroom') {
       score = 100;
-    } else if (status === 'pass_flat' && score < 88) {
-      score = Math.max(88, score);
-    } else if (status === 'warn_wavy' && (score < 65 || score > 87)) {
-      score = Math.min(87, Math.max(65, score));
-    } else if (status === 'fail_wrinkled' && score > 64) {
-      score = Math.min(64, score);
+    } else if (status === 'pass_flat' && score < 85) {
+      score = Math.max(85, score);
+    } else if (status === 'warn_wavy' && (score < 62 || score > 84)) {
+      score = Math.min(84, Math.max(62, score));
+    } else if (status === 'fail_wrinkled' && score > 61) {
+      score = Math.min(61, score);
     }
 
     const rawZones = Array.isArray(rec.zones) ? rec.zones : [];
@@ -326,16 +416,19 @@ export function decodeBeddingAuditBatchResponse(
         : Array.from(
             new Set(
               rawZones
-                .map((z) => String(z || '').trim().toLowerCase() as BeddingDefectZone)
+                .map(
+                  (z) =>
+                    String(z || '').trim().toLowerCase() as BeddingDefectZone,
+                )
                 .filter((z) => ALLOWED_DEFECT_ZONES.has(z)),
             ),
           );
 
     const defaultIssue =
       status === 'not_bedroom'
-        ? 'Không thấy giường ngủ'
+        ? 'Không thấy giường ngủ (không gian khác)'
         : status === 'pass_flat'
-          ? 'Ga chăn gối phẳng căng đạt chuẩn'
+          ? 'Giường phẳng gọn đạt chuẩn thương mại OTA'
           : status === 'warn_wavy'
             ? 'Mặt ga chăn hơi gợn sóng nhẹ'
             : 'Ga giường hoặc gối bị nhăn rõ';
@@ -365,6 +458,7 @@ export function decodeBeddingAuditBatchResponse(
 
 export function computeRoomSectionSummaries(
   items: BeddingAuditPhotoItem[],
+  expectedCountsBySection?: Map<string, number>,
 ): BeddingRoomSectionSummary[] {
   const bySection = new Map<string, BeddingRoomSectionSummary>();
 
@@ -376,6 +470,7 @@ export function computeRoomSectionSummaries(
         sectionTitle: item.roomSectionTitle,
         baseName: item.roomBaseName,
         domSectionIndex: item.domSectionIndex,
+        expectedCount: expectedCountsBySection?.get(item.roomSectionId),
         totalPhotos: 0,
         bedroomPhotos: 0,
         failCount: 0,

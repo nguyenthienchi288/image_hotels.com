@@ -9,6 +9,7 @@ import {
 } from './agoda-sorter.types';
 import {
   ExportWrinkledDto,
+  MarkBeddingPhotoPassDto,
   SelectWrinkledOnAgodaDto,
   StartBeddingAuditDto,
 } from './bedding-auditor.types';
@@ -113,5 +114,10 @@ export class AgodaSorterController {
   @Post('bedding-audit/open-folder')
   openBeddingExportFolder(@Body() body?: { folderPath?: string }) {
     return this.beddingAuditorService.openExportFolder(body?.folderPath);
+  }
+
+  @Post('bedding-audit/mark-pass')
+  markBeddingPhotoAsPass(@Body() body: MarkBeddingPhotoPassDto) {
+    return this.beddingAuditorService.markPhotoAsPass(body?.photoId);
   }
 }

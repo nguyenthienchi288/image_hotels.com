@@ -26,6 +26,7 @@ import {
   exportWrinkledPhotos,
   getAgodaThumbProxyUrl,
   getBeddingAuditStatus,
+  markBeddingPhotoAsPass,
   openBeddingExportFolder,
   selectWrinkledOnAgoda,
   startBeddingAuditScan,
@@ -127,6 +128,7 @@ export const AgodaBeddingAuditorPanel: React.FC<
   const lastAutoSelectedJobRef = useRef<string>('');
 
   const [selectingOnAgoda, setSelectingOnAgoda] = useState(false);
+  const [markingPassId, setMarkingPassId] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [exportResult, setExportResult] =
     useState<ExportWrinkledResponse | null>(null);
@@ -338,7 +340,13 @@ export const AgodaBeddingAuditorPanel: React.FC<
         targetTabId: selectedTabId || undefined,
         photoIds: selectedPhotoIds,
       });
-      onNotify('success', res.message);
+      if (res.rolledBack) {
+        onNotify('warning', res.message);
+      } else if (!res.ok) {
+        onNotify('warning', res.message);
+      } else {
+        onNotify('success', res.message);
+      }
     } catch (err) {
       onNotify(
         'error',
@@ -348,6 +356,36 @@ export const AgodaBeddingAuditorPanel: React.FC<
       );
     } finally {
       setSelectingOnAgoda(false);
+    }
+  };
+
+  const handleMarkAsPass = async (item: BeddingAuditPhotoItem) => {
+    setMarkingPassId(item.id);
+    try {
+      const nextState = await markBeddingPhotoAsPass(item.id);
+      setAuditState(nextState);
+      setSelectedPhotoIds((prev) => prev.filter((id) => id !== item.id));
+      if (inspectIdx !== null) {
+        const nextLen = filteredItems.length - 1;
+        if (nextLen <= 0) {
+          setInspectIdx(null);
+        } else if (inspectIdx >= nextLen) {
+          setInspectIdx(nextLen - 1);
+        }
+      }
+      onNotify(
+        'success',
+        `Đã đánh dấu Đạt chuẩn phẳng cho ${item.roomBaseName} • Ảnh #${item.indexInRoom}.`,
+      );
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error
+          ? err.message
+          : 'Không đánh dấu Đạt chuẩn được cho ảnh này.',
+      );
+    } finally {
+      setMarkingPassId(null);
     }
   };
 
@@ -732,7 +770,8 @@ export const AgodaBeddingAuditorPanel: React.FC<
                   const errCnt = sec.failCount + sec.warnCount;
                   return (
                     <option key={sec.sectionId} value={sec.sectionId}>
-                      {sec.baseName} ({errCnt} lỗi / {sec.bedroomPhotos} giường)
+                      {sec.baseName} ({errCnt} lỗi / {sec.bedroomPhotos} giường
+                      {sec.expectedCount ? ` / ${sec.expectedCount} ảnh` : ''})
                     </option>
                   );
                 })}
@@ -905,7 +944,22 @@ export const AgodaBeddingAuditorPanel: React.FC<
 
                       <div className="flex flex-1 flex-col justify-between space-y-2 p-2.5 text-xs">
                         <div className="space-y-1.5">
-                          <div>{renderSeverityBadge(item)}</div>
+                          <div className="flex flex-wrap items-center gap-1">
+                            {renderSeverityBadge(item)}
+                            {item.verifiedSecondPass && !item.manualOverridePass && (
+                              <span
+                                title="Đã kiểm chứng lại ở độ phân giải 1024px"
+                                className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700"
+                              >
+                                V2
+                              </span>
+                            )}
+                            {item.manualOverridePass && (
+                              <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                                Duyệt tay
+                              </span>
+                            )}
+                          </div>
                           <p className="text-[11px] font-medium leading-snug text-slate-800">
                             {item.issueVi}
                           </p>
@@ -923,18 +977,37 @@ export const AgodaBeddingAuditorPanel: React.FC<
                           )}
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setFallbackModalUrl(false);
-                            setZoomPct(150);
-                            setInspectIdx(idx);
-                          }}
-                          className="inline-flex w-full items-center justify-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1.5 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
-                        >
-                          <ZoomIn className="h-3.5 w-3.5" />
-                          🔍 Phóng to soi kỹ bề mặt ga
-                        </button>
+                        <div className="space-y-1.5">
+                          {(item.status === 'fail_wrinkled' ||
+                            item.status === 'warn_wavy') && (
+                            <button
+                              type="button"
+                              disabled={markingPassId === item.id || isBusy}
+                              onClick={() => handleMarkAsPass(item)}
+                              className="inline-flex w-full items-center justify-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2 py-1.5 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100 cursor-pointer disabled:opacity-50"
+                            >
+                              {markingPassId === item.id ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Check className="h-3.5 w-3.5" />
+                              )}
+                              ✅ Đánh dấu Đạt chuẩn (Bỏ lỗi)
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFallbackModalUrl(false);
+                              setZoomPct(150);
+                              setInspectIdx(idx);
+                            }}
+                            className="inline-flex w-full items-center justify-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1.5 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
+                          >
+                            <ZoomIn className="h-3.5 w-3.5" />
+                            🔍 Phóng to soi kỹ bề mặt ga
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );
@@ -1038,19 +1111,33 @@ export const AgodaBeddingAuditorPanel: React.FC<
                 Ảnh trước ({(inspectIdx ?? 0) + 1}/{filteredItems.length})
               </button>
 
-              <button
-                type="button"
-                onClick={() => toggleSelectPhoto(inspectItem.id)}
-                className={`rounded-lg px-4 py-1.5 font-bold text-white cursor-pointer ${
-                  selectedSet.has(inspectItem.id)
-                    ? 'bg-rose-600 hover:bg-rose-700'
-                    : 'bg-indigo-600 hover:bg-indigo-700'
-                }`}
-              >
-                {selectedSet.has(inspectItem.id)
-                  ? '✓ Đang chọn xử lý — Bấm để bỏ chọn'
-                  : '+ Đánh dấu chọn xử lý ảnh này'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {(inspectItem.status === 'fail_wrinkled' ||
+                  inspectItem.status === 'warn_wavy') && (
+                  <button
+                    type="button"
+                    disabled={markingPassId === inspectItem.id || isBusy}
+                    onClick={() => handleMarkAsPass(inspectItem)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3.5 py-1.5 font-bold text-white hover:bg-emerald-700 cursor-pointer disabled:opacity-50"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    ✅ Đánh dấu Đạt chuẩn (Bỏ lỗi)
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => toggleSelectPhoto(inspectItem.id)}
+                  className={`rounded-lg px-4 py-1.5 font-bold text-white cursor-pointer ${
+                    selectedSet.has(inspectItem.id)
+                      ? 'bg-rose-600 hover:bg-rose-700'
+                      : 'bg-indigo-600 hover:bg-indigo-700'
+                  }`}
+                >
+                  {selectedSet.has(inspectItem.id)
+                    ? '✓ Đang chọn xử lý — Bấm để bỏ chọn'
+                    : '+ Đánh dấu chọn xử lý ảnh này'}
+                </button>
+              </div>
 
               <button
                 type="button"

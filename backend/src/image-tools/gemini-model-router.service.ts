@@ -302,7 +302,7 @@ export class GeminiModelRouter {
    */
   async acquireBestModel(
     keyHash: string,
-    opts?: { excludeIds?: Set<string>; signal?: AbortSignal },
+    opts?: { excludeIds?: Set<string>; signal?: AbortSignal; preferTier?: 1 | 2 },
   ): Promise<ModelRuntimeState | null> {
     const pool = this.getOrCreatePool(keyHash);
     const excludeIds = opts?.excludeIds;
@@ -325,8 +325,11 @@ export class GeminiModelRouter {
       }
 
       const selected =
-        this.pickLeastLoadedInTier(pool.models, 1, excludeIds, now) ??
-        this.pickLeastLoadedInTier(pool.models, 2, excludeIds, now);
+        opts?.preferTier === 2
+          ? this.pickLeastLoadedInTier(pool.models, 2, excludeIds, now) ??
+            this.pickLeastLoadedInTier(pool.models, 1, excludeIds, now)
+          : this.pickLeastLoadedInTier(pool.models, 1, excludeIds, now) ??
+            this.pickLeastLoadedInTier(pool.models, 2, excludeIds, now);
 
       if (selected) {
         selected.inFlight += 1;

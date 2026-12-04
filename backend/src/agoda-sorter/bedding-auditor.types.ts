@@ -22,6 +22,7 @@ export type BeddingAuditJobStatus =
 
 export interface BeddingAuditPhotoItem {
   id: string;
+  uniquePhotoKey: string;
   photoId: string;
   canonicalUrlKey: string;
   roomSectionId: string;
@@ -39,6 +40,8 @@ export interface BeddingAuditPhotoItem {
   zones: BeddingDefectZone[];
   issueVi: string;
   modelUsed?: string;
+  verifiedSecondPass?: boolean;
+  manualOverridePass?: boolean;
 }
 
 export interface BeddingRoomSectionSummary {
@@ -46,6 +49,7 @@ export interface BeddingRoomSectionSummary {
   sectionTitle: string;
   baseName: string;
   domSectionIndex: number;
+  expectedCount?: number;
   totalPhotos: number;
   bedroomPhotos: number;
   failCount: number;
@@ -99,11 +103,18 @@ export interface SelectWrinkledOnAgodaDto {
 }
 
 export interface SelectWrinkledOnAgodaResponse {
+  ok: boolean;
+  rolledBack?: boolean;
+  actualBeforeRollback?: number;
   selectedCount: number;
   uncheckedCount: number;
   notFoundCount: number;
   totalRequested: number;
   message: string;
+}
+
+export interface MarkBeddingPhotoPassDto {
+  photoId: string;
 }
 
 export interface ExportWrinkledDto {

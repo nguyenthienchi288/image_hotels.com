@@ -33,8 +33,10 @@ import {
 } from './bedding-auditor.types';
 import {
   buildBeddingAuditPrompt,
+  buildSecondPassVerificationPrompt,
   computeRoomSectionSummaries,
   decodeBeddingAuditBatchResponse,
+  extractUniquePhotoKey,
   filterRoomSectionsOnly,
   pickBestUrlFromSrcset,
   sanitizeRoomFolderName,
@@ -954,6 +956,7 @@ export class BeddingAuditorService {
 
         items.push({
           id,
+          uniquePhotoKey: extractUniquePhotoKey(bestCandidate),
           photoId: pid,
           canonicalUrlKey: cKey,
           roomSectionId: sec.sectionId,
@@ -1007,6 +1010,7 @@ export class BeddingAuditorService {
   private async downloadAndNormalizeHighResJpeg(
     item: BeddingAuditPhotoItem,
     signal: AbortSignal,
+    maxEdge = 960,
   ): Promise<Buffer | null> {
     const urls = Array.from(
       new Set([item.highResUrl, item.rawUrl].filter(Boolean)),
@@ -1040,8 +1044,8 @@ export class BeddingAuditorService {
     try {
       return await sharp(rawBuf)
         .rotate()
-        .resize(960, 960, { fit: 'inside', withoutEnlargement: true })
-        .jpeg({ quality: 84 })
+        .resize(maxEdge, maxEdge, { fit: 'inside', withoutEnlargement: true })
+        .jpeg({ quality: maxEdge >= 1024 ? 88 : 84 })
         .toBuffer();
     } catch {
       return null;
@@ -1212,6 +1216,114 @@ export class BeddingAuditorService {
       this.state.step = `🛏️ Đã soi ${donePhotos}/${items.length} ảnh phòng (Lô ${doneBatches}/${totalBatches} • Nhăn rõ: ${this.state.failCount} | Gợn sóng: ${this.state.warnCount})...`;
       this.emitState();
     });
+
+    await this.verifySuspiciousBeddingWithSecondPass(apiKey, signal);
+  }
+
+  private async verifySuspiciousBeddingWithSecondPass(
+    apiKey: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const suspicious = this.state.items.filter(
+      (item) =>
+        item.status === 'fail_wrinkled' || item.status === 'warn_wavy',
+    );
+    if (suspicious.length === 0 || this.stopRequested) return;
+
+    this.addLog(
+      'info',
+      `🔎 Vòng 2: kiểm tra lại ${suspicious.length} ảnh nghi ngờ ở độ phân giải 1024px để loại bỏ báo lỗi giả.`,
+    );
+    const modelSet = new Set<string>(this.state.modelsUsed);
+    const downloadLimit = pLimit(5);
+    const batchSize = 4;
+
+    for (let start = 0; start < suspicious.length; start += batchSize) {
+      this.checkStop();
+      const batch = suspicious.slice(start, start + batchSize);
+      const buffers = await Promise.all(
+        batch.map((item) =>
+          downloadLimit(() =>
+            this.downloadAndNormalizeHighResJpeg(item, signal, 1024),
+          ),
+        ),
+      );
+
+      const validEntries: Array<{
+        localIdx: number;
+        item: BeddingAuditPhotoItem;
+        buffer: Buffer;
+      }> = [];
+      buffers.forEach((buffer, idx) => {
+        if (buffer) validEntries.push({ localIdx: idx, item: batch[idx], buffer });
+      });
+      if (validEntries.length === 0) continue;
+
+      const parts: unknown[] = [];
+      for (const entry of validEntries) {
+        parts.push({
+          text: `Ảnh idx ${entry.localIdx} — Hạng phòng "${entry.item.roomBaseName}" • Ảnh #${entry.item.indexInRoom}:`,
+        });
+        parts.push({
+          inlineData: {
+            mimeType: 'image/jpeg',
+            data: entry.buffer.toString('base64'),
+          },
+        });
+      }
+      parts.push({
+        text: buildSecondPassVerificationPrompt(
+          validEntries.map((entry) => ({
+            idx: entry.localIdx,
+            roomTitle: entry.item.roomBaseName,
+            indexInRoom: entry.item.indexInRoom,
+            pass1Status: entry.item.status,
+            pass1Score: entry.item.flatnessScore,
+            pass1IssueVi: entry.item.issueVi,
+          })),
+        ),
+      });
+
+      try {
+        const resp = await this.geminiClient.generateJsonContent(parts, {
+          apiKey,
+          timeoutMs: 30_000,
+          circuitBreakerCooldownMs: 10 * 60_000,
+          maxAttempts: 8,
+          temperature: 0,
+          maxOutputTokens: 1400,
+          disableThinking: true,
+          preferTier: 2,
+          signal,
+        });
+        const modelLabel = resp.shortLabel || resp.model;
+        modelSet.add(modelLabel);
+        const decoded = decodeBeddingAuditBatchResponse(
+          resp.json,
+          validEntries.length,
+        );
+        for (const entry of validEntries) {
+          const ai = decoded.get(entry.localIdx);
+          if (!ai) continue;
+          entry.item.hasBed = ai.hasBed;
+          entry.item.status = ai.status;
+          entry.item.severityLevel = ai.severityLevel;
+          entry.item.flatnessScore = ai.flatnessScore;
+          entry.item.zones = ai.zones;
+          entry.item.issueVi = ai.issueVi;
+          entry.item.modelUsed = modelLabel;
+          entry.item.verifiedSecondPass = true;
+        }
+        this.recomputeSummaryMetrics();
+        this.emitState();
+      } catch (err) {
+        if (this.stopRequested) throw new Error('__STOPPED__');
+        const msg = err instanceof Error ? err.message : String(err);
+        this.addLog('warn', `⚠️ Vòng 2 kiểm tra lô nghi ngờ thất bại: ${msg}`);
+      }
+    }
+
+    this.state.modelsUsed = Array.from(modelSet);
   }
 
   async startBeddingAuditScan(
@@ -1912,6 +2024,7 @@ export class BeddingAuditorService {
       this.emitState();
 
       return {
+        ok: true,
         selectedCount,
         uncheckedCount,
         notFoundCount,
@@ -1919,15 +2032,8 @@ export class BeddingAuditorService {
         message,
       };
     } catch (err) {
-      if (this.stopRequested) {
-        this.state.status = 'stopped';
-        this.state.step =
-          'Đã dừng tiến trình tích chọn ảnh ga giường trên Agoda.';
-        this.emitState();
-      } else {
-        this.state.status = 'ready';
-        this.emitState();
-      }
+      this.state.status = 'ready';
+      this.emitState();
       throw err;
     } finally {
       if (session) {
@@ -1935,6 +2041,34 @@ export class BeddingAuditorService {
         await session.browser.close().catch(() => undefined);
       }
     }
+  }
+
+  markPhotoAsPass(photoId: string): BeddingAuditState {
+    const cleanId = String(photoId || '').trim();
+    if (!cleanId) {
+      throw new BadRequestException('Thiếu mã ảnh cần đánh dấu đạt chuẩn.');
+    }
+    const target = this.state.items.find(
+      (item) =>
+        item.id === cleanId ||
+        item.photoId === cleanId ||
+        item.uniquePhotoKey === cleanId,
+    );
+    if (!target) {
+      throw new BadRequestException(
+        'Không tìm thấy ảnh trong kết quả kiểm tra hiện tại.',
+      );
+    }
+
+    target.status = 'pass_flat';
+    target.severityLevel = 0;
+    target.flatnessScore = Math.max(90, target.flatnessScore);
+    target.zones = [];
+    target.issueVi = 'Giường phẳng gọn đạt chuẩn thương mại OTA';
+    target.manualOverridePass = true;
+    this.recomputeSummaryMetrics();
+    this.emitState();
+    return this.getState();
   }
 
   /**
@@ -2028,10 +2162,6 @@ export class BeddingAuditorService {
         }
       });
 
-      if (this.stopRequested) {
-        throw new Error('__STOPPED__');
-      }
-
       const message = `Đã xuất ${exportedCount} ảnh cần làm phẳng (${Object.keys(
         roomFolders,
       ).length} hạng phòng) vào "${outputDir}"${
@@ -2053,13 +2183,7 @@ export class BeddingAuditorService {
         message,
       };
     } catch (err) {
-      if (this.stopRequested) {
-        this.state.status = 'stopped';
-        this.state.step =
-          'Đã dừng tiến trình xuất ảnh ga giường theo yêu cầu.';
-      } else {
-        this.state.status = 'ready';
-      }
+      this.state.status = 'ready';
       this.emitState();
       throw err;
     }

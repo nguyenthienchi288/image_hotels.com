@@ -28,6 +28,7 @@ export interface GenerateGeminiJsonOptions {
   temperature?: number;
   maxOutputTokens?: number;
   disableThinking?: boolean;
+  preferTier?: 1 | 2;
   maxAttempts?: number;
   circuitBreakerCooldownMs?: number;
   signal?: AbortSignal;
@@ -342,6 +343,7 @@ export class GeminiClientService {
       const state = await this.modelRouter.acquireBestModel(cacheHash, {
         excludeIds: triedModelIds,
         signal: options?.signal,
+        preferTier: options?.preferTier,
       });
       if (!state) {
         break;

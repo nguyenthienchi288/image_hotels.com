@@ -1846,3 +1846,22 @@ export async function openBeddingExportFolder(
   }
   return res.json();
 }
+
+export async function markBeddingPhotoAsPass(
+  photoId: string,
+): Promise<BeddingAuditState> {
+  const res = await fetch('/api/agoda-sorter/bedding-audit/mark-pass', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ photoId }),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(
+        res,
+        'Không đánh dấu đạt chuẩn được cho ảnh này.',
+      ),
+    );
+  }
+  return res.json();
+}
