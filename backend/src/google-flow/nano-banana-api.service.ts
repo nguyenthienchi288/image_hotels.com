@@ -9,11 +9,16 @@ import * as fs from 'fs';
 import * as path from 'path';
 import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
+import { AiHubService } from '../ai-hub/ai-hub.service';
 import {
   GeminiClientService,
   GeminiProviderType,
 } from '../image-tools/gemini-client.service';
-import { SCENE_CATEGORY_MAP } from '../image-tools/scene-classifier.types';
+import {
+  SCENE_CATEGORIES,
+  SCENE_CATEGORY_MAP,
+  SceneCategoryKey,
+} from '../image-tools/scene-classifier.types';
 import { GoogleFlowGateway } from './google-flow.gateway';
 import {
   BananaManifestRecord,
@@ -123,8 +128,60 @@ export class NanoBananaApiService {
     private readonly gateway: GoogleFlowGateway,
     private readonly promptLibrary: PromptLibraryService,
     @Optional() private readonly activityLog?: ActivityLogService,
+    @Optional() private readonly aiHub?: AiHubService,
   ) {
     this.gateway.registerApiStudioStateProvider(() => this.getState());
+  }
+
+  private async inferUnlabeledFolderCategoryWithAi(
+    imagePaths: string[],
+  ): Promise<SceneCategoryKey> {
+    if (
+      imagePaths.length === 0 ||
+      !this.aiHub?.isWorkflowEnabled('step3_flow_smart_match')
+    ) {
+      return 'other';
+    }
+    try {
+      const validKeys = new Set<SceneCategoryKey>(
+        SCENE_CATEGORIES.map((c) => c.key),
+      );
+      const parts: unknown[] = [
+        {
+          text:
+            `Classify this hotel photo folder into ONE key from: ${Array.from(validKeys).join(', ')}. ` +
+            `Reply ONLY JSON: {"category":"bedroom"}`,
+        },
+      ];
+      for (const filePath of imagePaths.slice(0, 2)) {
+        const buf = await sharp(filePath)
+          .rotate()
+          .resize(320, 320, { fit: 'inside', withoutEnlargement: true })
+          .jpeg({ quality: 68 })
+          .toBuffer();
+        parts.push({
+          inlineData: { mimeType: 'image/jpeg', data: buf.toString('base64') },
+        });
+      }
+      const res = await this.aiHub.generateJsonForWorkflow(
+        'step3_flow_smart_match',
+        parts,
+        {
+          profile: 'vision_bulk',
+          timeoutMs: 14_000,
+          temperature: 0,
+          maxOutputTokens: 80,
+          disableThinking: true,
+        },
+      );
+      const cat = String(
+        (res.json as { category?: string } | null)?.category || '',
+      ).trim() as SceneCategoryKey;
+      if (validKeys.has(cat)) return cat;
+    } catch {
+      // fall back silently
+    }
+    return 'other';
   }
 
   private createIdleState(): NanoBananaJobState {
@@ -955,9 +1012,14 @@ export class NanoBananaApiService {
     let totalCompletedInManifest = 0;
 
     for (const [folderRel, imgs] of groups.entries()) {
-      const category = detectCategoryFromFolderPath(
+      let category = detectCategoryFromFolderPath(
         folderRel === '.' ? path.basename(resolvedRoot) : folderRel,
       );
+      if (category === 'other') {
+        category = await this.inferUnlabeledFolderCategoryWithAi(
+          imgs.map((x) => x.filePath),
+        );
+      }
       const effectivePrompt = this.promptLibrary.getEffectivePromptByCategory(category);
       const recommendedSlot: BananaSlot = PRO_CORE_CATEGORIES.has(category)
         ? 'banana_pro'
@@ -1112,11 +1174,16 @@ export class NanoBananaApiService {
       const cfg = folderConfigMap.get(folderRel);
       if (cfg && !cfg.enabled) continue;
 
-      const category =
+      let category =
         cfg?.category ||
         detectCategoryFromFolderPath(
           folderRel === '.' ? path.basename(resolvedRoot) : folderRel,
         );
+      if (!cfg?.category && category === 'other') {
+        category = await this.inferUnlabeledFolderCategoryWithAi(
+          imgs.map((x) => x.filePath),
+        );
+      }
       const effectiveFolderCfg: StudioFolderRunItem = cfg ?? {
         relativePath: folderRel,
         enabled: true,

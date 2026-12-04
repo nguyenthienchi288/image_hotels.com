@@ -12,6 +12,11 @@ import * as path from 'path';
 import { Browser, chromium, Frame, Page, Response as PwResponse } from 'playwright';
 import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
+import { AiHubService } from '../ai-hub/ai-hub.service';
+import {
+  GeminiClientService,
+  GeminiProviderType,
+} from '../image-tools/gemini-client.service';
 import {
   CHROME_CACHE_CAP_ARGS,
   resolveAppProfileDir,
@@ -257,6 +262,7 @@ export class NaverMapService {
     private readonly gateway: NaverMapGateway,
     private readonly pinterestSearch: PinterestSearchService,
     @Optional() private readonly activityLog?: ActivityLogService,
+    @Optional() private readonly aiHub?: AiHubService,
   ) {
     fs.mkdirSync(this.naverOutputRoot, { recursive: true });
     this.loadTranslationCache();
@@ -494,6 +500,36 @@ export class NaverMapService {
 
     const headers = { 'User-Agent': CHROME_UA };
     let result: string | null = null;
+
+    if (
+      (targetLang === 'en' || targetLang === 'vi') &&
+      this.aiHub?.isWorkflowEnabled('tool_naver_pinterest_wide')
+    ) {
+      try {
+        const langLabel = targetLang === 'vi' ? 'Vietnamese' : 'natural English';
+        const aiRes = await this.aiHub.generateJsonForWorkflow(
+          'tool_naver_pinterest_wide',
+          [
+            {
+              text: `Translate this Korean/travel venue name or short phrase cleanly into ${langLabel}. Keep proper brand names accurate. Reply ONLY JSON {"t":"..."}. Input: ${JSON.stringify(text)}`,
+            },
+          ],
+          {
+            profile: 'text_fast',
+            timeoutMs: 9000,
+            temperature: 0,
+            maxOutputTokens: 90,
+            disableThinking: true,
+          },
+        );
+        const t = (aiRes.json as { t?: string } | null)?.t;
+        if (typeof t === 'string' && t.trim()) {
+          result = t.trim();
+        }
+      } catch {
+        // fall through cleanly to free endpoint translation
+      }
+    }
 
     try {
       const res = await axios.get(

@@ -656,6 +656,7 @@ export class ScraperService {
             categoryId: tab.categoryId,
             translator: this.folderTranslator,
             outputPath,
+            workflowKey: 'step1_scraper_translate',
           });
           const key = unifiedFolder.toLowerCase();
           const existingTab = mergedMap.get(key);

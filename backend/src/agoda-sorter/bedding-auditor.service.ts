@@ -11,6 +11,7 @@ import * as path from 'path';
 import { Browser, CDPSession, chromium, Page } from 'playwright';
 import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
+import { AiHubService } from '../ai-hub/ai-hub.service';
 import { pLimit, runWithConcurrencyPool } from '../common/concurrency.util';
 import { GeminiClientService } from '../image-tools/gemini-client.service';
 import { AgodaSorterGateway } from './agoda-sorter.gateway';
@@ -108,6 +109,7 @@ export class BeddingAuditorService {
     private readonly geminiClient: GeminiClientService,
     private readonly offlineAnalyzer: OfflineBeddingAnalyzer,
     @Optional() private readonly activityLog?: ActivityLogService,
+    @Optional() private readonly aiHub?: AiHubService,
   ) {
     this.gateway.registerBeddingAuditProvider(() => this.getState());
   }
@@ -1333,21 +1335,42 @@ export class BeddingAuditorService {
         });
 
         try {
-          const resp = await this.geminiClient.generateJsonContent(parts, {
-            apiKey: apiKey || undefined,
-            timeoutMs: 22_000,
-            maxAttempts: 12,
-            temperature: 0,
-            maxOutputTokens: 1200,
-            disableThinking: true,
-            signal,
-            onCongestion: ({ model, status, reason }) => {
-              this.addLog(
-                'warn',
-                `🔌 [Vòng 1 • Lô ${batch.batchIndex + 1}/${totalBatches}] Slot ${model} (${status ?? reason}) → chuyển Key/Model khỏe...`,
-              );
-            },
-          });
+          const resp = this.aiHub
+            ? await this.aiHub.generateJsonForWorkflow(
+                'tool_agoda_sorter_audit',
+                parts,
+                {
+                  profile: 'vision_precision',
+                  apiKey: apiKey || undefined,
+                  timeoutMs: 22_000,
+                  maxAttempts: 12,
+                  temperature: 0,
+                  maxOutputTokens: 1200,
+                  disableThinking: true,
+                  signal,
+                  onCongestion: ({ model, status, reason }) => {
+                    this.addLog(
+                      'warn',
+                      `🔌 [Vòng 1 • Lô ${batch.batchIndex + 1}/${totalBatches}] Slot ${model} (${status ?? reason}) → chuyển Key/Model khỏe...`,
+                    );
+                  },
+                },
+              )
+            : await this.geminiClient.generateJsonContent(parts, {
+                apiKey: apiKey || undefined,
+                timeoutMs: 22_000,
+                maxAttempts: 12,
+                temperature: 0,
+                maxOutputTokens: 1200,
+                disableThinking: true,
+                signal,
+                onCongestion: ({ model, status, reason }) => {
+                  this.addLog(
+                    'warn',
+                    `🔌 [Vòng 1 • Lô ${batch.batchIndex + 1}/${totalBatches}] Slot ${model} (${status ?? reason}) → chuyển Key/Model khỏe...`,
+                  );
+                },
+              });
 
           const modelLabel = resp.shortLabel || resp.model;
           modelSet.add(modelLabel);
@@ -1552,22 +1575,44 @@ export class BeddingAuditorService {
           });
 
           try {
-            const resp = await this.geminiClient.generateJsonContent(parts, {
-              apiKey: apiKey || undefined,
-              preferTier: 2,
-              timeoutMs: 25_000,
-              maxAttempts: 10,
-              temperature: 0,
-              maxOutputTokens: 1000,
-              disableThinking: true,
-              signal,
-              onCongestion: ({ model, status, reason }) => {
-                this.addLog(
-                  'warn',
-                  `🔌 [Vòng 2 • Lô ${batch.batchIndex + 1}/${pass2Batches.length}] Slot ${model} (${status ?? reason}) → chuyển Key/Model khỏe...`,
-                );
-              },
-            });
+            const resp = this.aiHub
+              ? await this.aiHub.generateJsonForWorkflow(
+                  'tool_agoda_sorter_audit',
+                  parts,
+                  {
+                    profile: 'vision_precision',
+                    apiKey: apiKey || undefined,
+                    preferTier: 2,
+                    timeoutMs: 25_000,
+                    maxAttempts: 10,
+                    temperature: 0,
+                    maxOutputTokens: 1000,
+                    disableThinking: true,
+                    signal,
+                    onCongestion: ({ model, status, reason }) => {
+                      this.addLog(
+                        'warn',
+                        `🔌 [Vòng 2 • Lô ${batch.batchIndex + 1}/${pass2Batches.length}] Slot ${model} (${status ?? reason}) → chuyển Key/Model khỏe...`,
+                      );
+                    },
+                  },
+                )
+              : await this.geminiClient.generateJsonContent(parts, {
+                  apiKey: apiKey || undefined,
+                  preferTier: 2,
+                  timeoutMs: 25_000,
+                  maxAttempts: 10,
+                  temperature: 0,
+                  maxOutputTokens: 1000,
+                  disableThinking: true,
+                  signal,
+                  onCongestion: ({ model, status, reason }) => {
+                    this.addLog(
+                      'warn',
+                      `🔌 [Vòng 2 • Lô ${batch.batchIndex + 1}/${pass2Batches.length}] Slot ${model} (${status ?? reason}) → chuyển Key/Model khỏe...`,
+                    );
+                  },
+                });
 
             const modelLabel = resp.shortLabel || resp.model;
             modelSet.add(modelLabel);
@@ -1635,17 +1680,18 @@ export class BeddingAuditorService {
   ): Promise<BeddingAuditState> {
     this.assertNotBusy();
 
-    const auditMode: BeddingAuditMode = dto?.auditMode || 'balanced_6keys';
+    const requestedMode: BeddingAuditMode = dto?.auditMode || 'balanced_6keys';
     const explicitKey = (dto?.geminiApiKey || '').trim();
     const apiKey = this.geminiClient.resolveEffectiveKey(explicitKey);
+    const apiEnabled = this.aiHub
+      ? this.aiHub.isWorkflowEnabled('tool_agoda_sorter_audit', explicitKey)
+      : this.geminiClient.hasAnyActiveKey(explicitKey);
 
-    if (
-      auditMode !== 'offline_only' &&
-      !this.geminiClient.hasAnyActiveKey(explicitKey)
-    ) {
-      throw new BadRequestException(
-        'Chưa có API Key Gemini nào được kích hoạt. Vui lòng bật/thêm Key trong Quản lý 6 API Keys hoặc chọn chế độ Offline 0 Token.',
-      );
+    let auditMode: BeddingAuditMode = requestedMode;
+    let downgradedBySwitch = false;
+    if (auditMode !== 'offline_only' && !apiEnabled) {
+      auditMode = 'offline_only';
+      downgradedBySwitch = true;
     }
 
     this.stopRequested = false;
@@ -1682,6 +1728,12 @@ export class BeddingAuditorService {
       'info',
       `🛏️ Bắt đầu Kiểm tra Ga Giường Nhăn [${modeLabel}]${initialPropId ? ` cho KS #${initialPropId}` : ''}...`,
     );
+    if (downgradedBySwitch) {
+      this.addLog(
+        'warn',
+        '📴 Công tắc Gemini API cho Agoda đang TẮT → tự động chuyển sang 100% Offline (SigLIP + Sharp DoG 0 Token).',
+      );
+    }
     this.emitState();
 
     void this.runBeddingAuditScan(dto || {}, apiKey, auditMode);

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
+import { TaskApiToggleBar } from './TaskApiToggleBar';
 import {
   ChevronDown,
   ChevronRight,
@@ -576,6 +577,7 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
 
   return (
     <div className="space-y-5">
+      <TaskApiToggleBar workflowKey="step3_flow_smart_match" />
       {/* 1. CẤU HÌNH TẠO ẢNH & PROMPT MẶC ĐỊNH */}
       <section className="rounded-xl border border-indigo-200 bg-white p-4 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">

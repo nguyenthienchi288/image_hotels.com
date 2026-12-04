@@ -10,6 +10,7 @@ import * as os from 'os';
 import * as path from 'path';
 import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
+import { AiHubService } from '../ai-hub/ai-hub.service';
 import {
   runInBatches,
   runWithConcurrencyPool,
@@ -1132,6 +1133,7 @@ export class ImageDeduplicatorService {
   constructor(
     private readonly imageToolsService: ImageToolsService,
     @Optional() private readonly activityLog?: ActivityLogService,
+    @Optional() private readonly aiHub?: AiHubService,
   ) {}
 
   async scanDuplicates(
@@ -1213,12 +1215,35 @@ export class ImageDeduplicatorService {
       });
     }
 
-    const { clusters, uniqueCount, duplicateCount, savedBytes } =
+    let { clusters, uniqueCount, duplicateCount, savedBytes } =
       clusterFromSparseGraph(fingerprints, edges, {
         scope,
         similarityThreshold,
         keeperMode,
       });
+
+    // Tùy chọn kiểm chứng cụm trùng biên bằng AI (khi Công tắc step2_dedup_verify = BẬT)
+    if (
+      clusters.some((c) => c.matchType === 'visual' && c.minSimilarity < 92) &&
+      this.aiHub?.isWorkflowEnabled('step2_dedup_verify')
+    ) {
+      clusters = await this.verifyBorderlineClustersWithAi(
+        clusters,
+        baseDir,
+      );
+      const fpSizeMap = new Map(fingerprints.map((f) => [f.id, f.sizeBytes]));
+      duplicateCount = 0;
+      savedBytes = 0;
+      for (const cl of clusters) {
+        for (const it of cl.items) {
+          if (!it.isRecommendedKeep) {
+            duplicateCount += 1;
+            savedBytes += fpSizeMap.get(it.fingerprintId) || 0;
+          }
+        }
+      }
+      uniqueCount = fingerprints.length - duplicateCount;
+    }
 
     const durationMs = Date.now() - startedAt;
     this.logger.log(
@@ -1242,6 +1267,122 @@ export class ImageDeduplicatorService {
       clusters,
       edges,
     };
+  }
+
+  /**
+   * Uses AiHubService (`step2_dedup_verify`, precision vision profile) to double-check
+   * borderline visual duplicate clusters (< 92% similarity) so distinct angles are not
+   * mistakenly flagged as duplicates. Fails closed to keeping the offline clusters untouched.
+   */
+  private async verifyBorderlineClustersWithAi(
+    clusters: DuplicateClusterDto[],
+    baseDir: string,
+  ): Promise<DuplicateClusterDto[]> {
+    if (!this.aiHub?.isWorkflowEnabled('step2_dedup_verify')) {
+      return clusters;
+    }
+
+    const borderline = clusters
+      .filter((c) => c.matchType === 'visual' && c.minSimilarity < 92)
+      .slice(0, 8);
+    if (borderline.length === 0) return clusters;
+
+    const updated = clusters.map((c) => ({ ...c, items: [...c.items] }));
+    const byId = new Map(updated.map((c) => [c.clusterId, c]));
+
+    for (const cl of borderline) {
+      const keeper = cl.items.find((i) => i.isRecommendedKeep) || cl.items[0];
+      const candidates = cl.items.filter(
+        (i) => !i.isRecommendedKeep && i.similarity < 92,
+      );
+      if (!keeper || candidates.length === 0) continue;
+
+      try {
+        const keeperPath = path.resolve(baseDir, keeper.relativePath);
+        const keeperBuf = await sharp(keeperPath)
+          .rotate()
+          .resize(640, 640, { fit: 'inside', withoutEnlargement: true })
+          .jpeg({ quality: 78 })
+          .toBuffer();
+
+        const sliceCands = candidates.slice(0, 4);
+        const parts: unknown[] = [
+          {
+            text:
+              `Compare reference hotel photo [REF] against candidates [0..${sliceCands.length - 1}]. ` +
+              `Mark same=1 ONLY if both photos depict essentially the SAME camera angle & scene (true duplicate/near-duplicate). ` +
+              `Mark same=0 if different room angle, different furniture layout, or different room. ` +
+              `Reply ONLY JSON array: [{"i":0,"same":1}].`,
+          },
+          { text: '[REF]' },
+          {
+            inlineData: {
+              mimeType: 'image/jpeg',
+              data: keeperBuf.toString('base64'),
+            },
+          },
+        ];
+
+        for (let i = 0; i < sliceCands.length; i++) {
+          const candPath = path.resolve(baseDir, sliceCands[i].relativePath);
+          const candBuf = await sharp(candPath)
+            .rotate()
+            .resize(640, 640, { fit: 'inside', withoutEnlargement: true })
+            .jpeg({ quality: 78 })
+            .toBuffer();
+          parts.push({ text: `[${i}]` });
+          parts.push({
+            inlineData: {
+              mimeType: 'image/jpeg',
+              data: candBuf.toString('base64'),
+            },
+          });
+        }
+
+        const resp = await this.aiHub.generateJsonForWorkflow(
+          'step2_dedup_verify',
+          parts,
+          {
+            profile: 'vision_precision',
+            timeoutMs: 20_000,
+            maxOutputTokens: 200,
+            disableThinking: true,
+          },
+        );
+
+        if (Array.isArray(resp.json)) {
+          const distinctIds = new Set<string>();
+          for (const row of resp.json) {
+            const rec = row as Record<string, unknown>;
+            const idx = Number(rec?.i);
+            if (
+              Number.isInteger(idx) &&
+              idx >= 0 &&
+              idx < sliceCands.length &&
+              (rec?.same === 0 || rec?.same === false)
+            ) {
+              distinctIds.add(sliceCands[idx].fingerprintId);
+            }
+          }
+          if (distinctIds.size > 0) {
+            const target = byId.get(cl.clusterId);
+            if (target) {
+              target.items = target.items.filter(
+                (it) => !distinctIds.has(it.fingerprintId),
+              );
+            }
+          }
+        }
+      } catch (err) {
+        this.logger.debug(
+          `AI borderline dedup check skipped for ${cl.clusterId}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+    }
+
+    return updated.filter((c) => c.items.length >= 2);
   }
 
   private async fingerprintFile(

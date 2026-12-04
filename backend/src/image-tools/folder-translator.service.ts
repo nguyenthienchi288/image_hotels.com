@@ -2,6 +2,8 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import axios from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
+import { AiHubService } from '../ai-hub/ai-hub.service';
+import { AiWorkflowKey } from '../ai-hub/ai-hub.types';
 import { GeminiClientService } from './gemini-client.service';
 
 export interface TranslateFolderItem {
@@ -135,6 +137,7 @@ export class FolderTranslatorService {
 
   constructor(
     @Optional() private readonly geminiClient?: GeminiClientService,
+    @Optional() private readonly aiHub?: AiHubService,
   ) {
     this.loadCache();
   }
@@ -142,6 +145,7 @@ export class FolderTranslatorService {
   async translateFolders(
     folderNames: string[],
     stripTrailingCount = true,
+    workflowKey: AiWorkflowKey = 'step2_folder_translate',
   ): Promise<TranslateFoldersResponse> {
     const rawList = Array.isArray(folderNames) ? folderNames : [];
     const seenOriginals = new Set<string>();
@@ -222,16 +226,29 @@ export class FolderTranslatorService {
     let cacheDirty = false;
 
     const batchSize = 5;
+    const useAiFirst = this.aiHub
+      ? this.aiHub.isWorkflowEnabled(workflowKey)
+      : false;
     for (let i = 0; i < pendingApi.length; i += batchSize) {
       const slice = pendingApi.slice(i, i + batchSize);
       await Promise.all(
         slice.map(async (item) => {
-          let translatedRaw = await this.callGoogleTranslateWithRetry(
-            item.apiInput,
-          );
-          if (!translatedRaw && this.geminiClient?.hasAnyActiveKey()) {
+          let translatedRaw: string | null = null;
+          if (useAiFirst) {
             translatedRaw = await this.translateFolderNameWithGemmaFallback(
               item.apiInput,
+              workflowKey,
+            );
+          }
+          if (!translatedRaw) {
+            translatedRaw = await this.callGoogleTranslateWithRetry(
+              item.apiInput,
+            );
+          }
+          if (!translatedRaw && !this.aiHub && this.geminiClient?.hasAnyActiveKey()) {
+            translatedRaw = await this.translateFolderNameWithGemmaFallback(
+              item.apiInput,
+              workflowKey,
             );
           }
           const formatted = this.formatEnglishFolderName(
@@ -468,24 +485,42 @@ export class FolderTranslatorService {
    */
   private async translateFolderNameWithGemmaFallback(
     text: string,
+    workflowKey: AiWorkflowKey = 'step2_folder_translate',
   ): Promise<string | null> {
-    if (!this.geminiClient?.hasAnyActiveKey()) return null;
     try {
-      const res = await this.geminiClient.generateJsonContent(
-        [
-          {
-            text: `Translate this hotel room/space name into concise natural English (1-5 words). Reply ONLY JSON {"en":"..."}. Input: ${JSON.stringify(text)}`,
-          },
-        ],
+      const promptParts = [
         {
+          text: `Translate this hotel room/space name into concise natural English (1-5 words). Reply ONLY JSON {"en":"..."}. Input: ${JSON.stringify(text)}`,
+        },
+      ];
+      let resJson: unknown;
+      if (this.aiHub) {
+        if (!this.aiHub.isWorkflowEnabled(workflowKey)) return null;
+        const r = await this.aiHub.generateJsonForWorkflow(
+          workflowKey,
+          promptParts,
+          {
+            profile: 'text_fast',
+            timeoutMs: 12_000,
+            temperature: 0,
+            maxOutputTokens: 80,
+            disableThinking: true,
+          },
+        );
+        resJson = r.json;
+      } else if (this.geminiClient?.hasAnyActiveKey()) {
+        const r = await this.geminiClient.generateJsonContent(promptParts, {
           taskType: 'text',
           timeoutMs: 12_000,
           temperature: 0,
           maxOutputTokens: 80,
           disableThinking: true,
-        },
-      );
-      const en = (res.json as { en?: string } | null)?.en;
+        });
+        resJson = r.json;
+      } else {
+        return null;
+      }
+      const en = (resJson as { en?: string } | null)?.en;
       if (typeof en === 'string' && en.trim()) {
         return en.trim();
       }

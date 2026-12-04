@@ -1819,6 +1819,7 @@ export class YanoljaService {
             rawName: g.baseName,
             translator: this.folderTranslator,
             outputPath: job.outputPath,
+            workflowKey: 'step1_scraper_translate',
           });
           const folderKey = unifiedFolder.toLowerCase();
           let folderUrlSet = batchOptions.seenInFolderUrls.get(folderKey);

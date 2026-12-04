@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import JSZip from 'jszip';
+import { TaskApiToggleBar } from './TaskApiToggleBar';
 import {
   Check,
   ChevronDown,
@@ -1004,6 +1005,7 @@ export const BatchImageRenamer: React.FC<BatchImageRenamerProps> = ({
 
   return (
     <div className="space-y-6">
+      <TaskApiToggleBar workflowKey="step2_folder_translate" />
       {/* Input Zone */}
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">

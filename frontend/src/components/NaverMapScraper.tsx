@@ -5,6 +5,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { TaskApiToggleBar } from './TaskApiToggleBar';
 import {
   AlertCircle,
   Archive,
@@ -1417,6 +1418,7 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
 
   return (
     <div ref={rootRef} className="space-y-5">
+      <TaskApiToggleBar workflowKey="tool_naver_pinterest_wide" />
       {/* 1. Thanh công cụ Chrome 9222 */}
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">

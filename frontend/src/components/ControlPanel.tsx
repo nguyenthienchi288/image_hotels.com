@@ -13,6 +13,7 @@ import {
   Square,
 } from 'lucide-react';
 import { AutoRenameConfig } from '../types';
+import { TaskApiToggleBar } from './TaskApiToggleBar';
 
 interface ControlPanelProps {
   url: string;
@@ -75,7 +76,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   const samplePreview = `LivingArea${autoRename.separator}${sampleNum}${autoRename.suffix || '_ai.jpg'}`;
 
   return (
-    <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+    <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+      <TaskApiToggleBar workflowKey="step1_scraper_translate" />
       <form onSubmit={handleSubmit} className="space-y-4">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-start">
           <div className="flex-1">

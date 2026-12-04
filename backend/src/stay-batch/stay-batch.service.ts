@@ -299,6 +299,7 @@ export class StayBatchService {
           const translated = await this.folderTranslator.translateFolders(
             [candidateName],
             true,
+            'step1_scraper_translate',
           );
           candidateName = translated.translations[candidateName] || candidateName;
         } catch {

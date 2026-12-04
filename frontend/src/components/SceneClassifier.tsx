@@ -59,6 +59,7 @@ import {
 } from '../types';
 import { GeminiKeyPoolModal } from './GeminiKeyPoolModal';
 import { ListPaginationBar } from './ListPaginationBar';
+import { TaskApiToggleBar } from './TaskApiToggleBar';
 
 export const SCENE_CATEGORIES: SceneCategoryMeta[] = [
   {
@@ -939,6 +940,7 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
 
   return (
     <div ref={rootRef} className="space-y-5">
+      <TaskApiToggleBar workflowKey="step2_scene_classify" />
       {/* 1. Thanh điều khiển quét AI Local */}
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="mb-4 flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">

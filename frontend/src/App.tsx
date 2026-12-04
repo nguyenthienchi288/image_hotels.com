@@ -14,9 +14,11 @@ import {
   Wifi,
   WifiOff,
   Wrench,
+  Zap,
 } from 'lucide-react';
 import { ActivityHistoryDrawer } from './components/ActivityHistoryDrawer';
 import { AgodaPhotoSorter } from './components/AgodaPhotoSorter';
+import { AiLoadBalancerDrawer } from './components/AiLoadBalancerDrawer';
 import { BatchImageRenamer } from './components/BatchImageRenamer';
 import { ControlPanel } from './components/ControlPanel';
 import { DuplicateImageFinder } from './components/DuplicateImageFinder';
@@ -32,6 +34,8 @@ import { StayBatchDownloader } from './components/StayBatchDownloader';
 import { StorageCleanupModal } from './components/StorageCleanupModal';
 import { ToastContainer } from './components/ToastContainer';
 import { YanoljaDownloader } from './components/YanoljaDownloader';
+import { AI_HUB_UI_CONFIG } from './config/aiHubUiConfig';
+import { AiHubProvider, useAiHub } from './context/AiHubContext';
 import {
   continueAfterVerification,
   createScraperSocket,
@@ -420,7 +424,8 @@ export function App() {
   ];
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
+    <AiHubProvider onNotify={pushToast}>
+      <div className="min-h-screen bg-slate-50 text-slate-900">
       {/* Header + 3 Main Steps */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
         <div className="mx-auto max-w-7xl px-4 py-3.5 sm:px-6">
@@ -439,7 +444,9 @@ export function App() {
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <AiHubHeaderButton />
+
               <button
                 type="button"
                 onClick={() => setCleanupOpen(true)}
@@ -870,14 +877,50 @@ export function App() {
         onNotify={pushToast}
       />
 
+      <AiLoadBalancerDrawer />
+
       <ToastContainer
         toasts={toasts}
         onDismiss={(id) =>
           setToasts((prev) => prev.filter((item) => item.id !== id))
         }
       />
-    </div>
+      </div>
+    </AiHubProvider>
   );
 }
+
+const AiHubHeaderButton: React.FC = () => {
+  const { status, openDrawer } = useAiHub();
+  const cfg = AI_HUB_UI_CONFIG.headerButton;
+  const masterOn = status?.masterEnabled ?? true;
+  const tel = status?.telemetry;
+
+  return (
+    <button
+      type="button"
+      onClick={openDrawer}
+      title={cfg.tooltip}
+      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold shadow-xs transition cursor-pointer ${
+        masterOn
+          ? 'border-blue-200 bg-blue-50 text-blue-800 hover:border-blue-300 hover:bg-blue-100'
+          : 'border-slate-300 bg-slate-100 text-slate-700 hover:border-slate-400 hover:bg-slate-200'
+      }`}
+    >
+      <Zap
+        className={`h-3.5 w-3.5 shrink-0 ${
+          masterOn ? 'text-blue-600' : 'text-slate-500'
+        }`}
+      />
+      <span className="truncate max-w-[230px] sm:max-w-none">
+        {masterOn
+          ? tel
+            ? `${cfg.activePrefix} (${tel.enabledKeys} Keys • Tải ${tel.avgLoadPct}%)`
+            : `${cfg.activePrefix} (6 Keys)`
+          : cfg.offlineLabel}
+      </span>
+    </button>
+  );
+};
 
 export default App;

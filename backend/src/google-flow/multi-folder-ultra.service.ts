@@ -9,7 +9,12 @@ import * as path from 'path';
 import { Browser, Page, chromium } from 'playwright';
 import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
-import { SCENE_CATEGORY_MAP } from '../image-tools/scene-classifier.types';
+import { AiHubService } from '../ai-hub/ai-hub.service';
+import {
+  SCENE_CATEGORIES,
+  SCENE_CATEGORY_MAP,
+  SceneCategoryKey,
+} from '../image-tools/scene-classifier.types';
 import { GoogleFlowGateway } from './google-flow.gateway';
 import { GoogleFlowService } from './google-flow.service';
 import { FlowTask1Config } from './google-flow.types';
@@ -75,8 +80,65 @@ export class MultiFolderUltraService {
     private readonly gateway: GoogleFlowGateway,
     private readonly promptLibrary: PromptLibraryService,
     @Optional() private readonly activityLog?: ActivityLogService,
+    @Optional() private readonly aiHub?: AiHubService,
   ) {
     this.gateway.registerMultiStationStateProvider(() => this.getState());
+  }
+
+  /**
+   * Smart AI room-category detection for folders whose name matches `'other'` when
+   * `step3_flow_smart_match` is enabled. Always fails closed to `'other'`.
+   */
+  private async inferUnlabeledFolderCategoryWithAi(
+    imagePaths: string[],
+  ): Promise<SceneCategoryKey> {
+    if (
+      imagePaths.length === 0 ||
+      !this.aiHub?.isWorkflowEnabled('step3_flow_smart_match')
+    ) {
+      return 'other';
+    }
+    try {
+      const validKeys = new Set<SceneCategoryKey>(
+        SCENE_CATEGORIES.map((c) => c.key),
+      );
+      const samples = imagePaths.slice(0, 2);
+      const parts: unknown[] = [
+        {
+          text:
+            `Classify this hotel photo folder into ONE key from: ${Array.from(validKeys).join(', ')}. ` +
+            `Reply ONLY JSON: {"category":"bedroom"}`,
+        },
+      ];
+      for (const filePath of samples) {
+        const buf = await sharp(filePath)
+          .rotate()
+          .resize(320, 320, { fit: 'inside', withoutEnlargement: true })
+          .jpeg({ quality: 68 })
+          .toBuffer();
+        parts.push({
+          inlineData: { mimeType: 'image/jpeg', data: buf.toString('base64') },
+        });
+      }
+      const res = await this.aiHub.generateJsonForWorkflow(
+        'step3_flow_smart_match',
+        parts,
+        {
+          profile: 'vision_bulk',
+          timeoutMs: 14_000,
+          temperature: 0,
+          maxOutputTokens: 80,
+          disableThinking: true,
+        },
+      );
+      const cat = String(
+        (res.json as { category?: string } | null)?.category || '',
+      ).trim() as SceneCategoryKey;
+      if (validKeys.has(cat)) return cat;
+    } catch {
+      // fall back silently
+    }
+    return 'other';
   }
 
   private createIdleState(): MultiStationState {
@@ -514,7 +576,12 @@ export class MultiFolderUltraService {
     for (const [folderRel, imgs] of groups.entries()) {
       const displayName =
         folderRel === '.' ? path.basename(resolvedRoot) : folderRel;
-      const category = detectCategoryFromFolderPath(displayName);
+      let category = detectCategoryFromFolderPath(displayName);
+      if (category === 'other') {
+        category = await this.inferUnlabeledFolderCategoryWithAi(
+          imgs.map((x) => x.filePath),
+        );
+      }
       const effectivePrompt = this.promptLibrary.getEffectivePromptByCategory(category);
       const recommendedSlot: BananaSlot = PRO_CORE_CATEGORIES.has(category)
         ? 'banana_pro'

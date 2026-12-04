@@ -8,6 +8,7 @@ import axios from 'axios';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import { AiHubService } from '../ai-hub/ai-hub.service';
 import {
   ActiveKeyDescriptor,
   GeminiModelRouter,
@@ -116,7 +117,10 @@ export class GeminiClientService {
   );
   private keyRecords: PersistedKeyRecord[] = [];
 
-  constructor(@Optional() router?: GeminiModelRouter) {
+  constructor(
+    @Optional() router?: GeminiModelRouter,
+    @Optional() private readonly aiHub?: AiHubService,
+  ) {
     this.modelRouter = router ?? new GeminiModelRouter();
     this.loadOrSeedKeyStore();
   }
@@ -233,11 +237,13 @@ export class GeminiClientService {
   }
 
   getDefaultApiKey(): string {
+    if (this.aiHub) return this.aiHub.resolveEffectiveKey();
     const active = this.keyRecords.find((k) => k.enabled) || this.keyRecords[0];
     return active?.apiKey || (process.env.GEMINI_API_KEY || '').trim();
   }
 
   getDefaultProjectNumber(): string {
+    if (this.aiHub) return this.aiHub.getDefaultProjectNumber();
     const withProj = this.keyRecords.find((k) => Boolean(k.projectNumber));
     return (
       withProj?.projectNumber ||
@@ -246,11 +252,13 @@ export class GeminiClientService {
   }
 
   resolveEffectiveKey(overrideKey?: string): string {
+    if (this.aiHub) return this.aiHub.resolveEffectiveKey(overrideKey);
     const custom = (overrideKey || '').trim();
     return custom || this.getDefaultApiKey();
   }
 
   hasAnyActiveKey(overrideKey?: string): boolean {
+    if (this.aiHub) return this.aiHub.hasAnyActiveKey(overrideKey);
     if ((overrideKey || '').trim()) return true;
     return this.keyRecords.some((k) => k.enabled && k.apiKey.trim().length > 0);
   }
@@ -314,6 +322,40 @@ export class GeminiClientService {
   }
 
   getMatrixTelemetry(taskType: GeminiTaskType = 'vision'): GeminiMatrixTelemetry {
+    if (this.aiHub) {
+      const t = this.aiHub.getTelemetry(taskType);
+      return {
+        dateKey: t.dateKey,
+        totalKeys: t.totalKeys,
+        enabledKeys: t.enabledKeys,
+        totalModels: t.totalModels,
+        totalSlots: t.totalSlots,
+        healthySlots: t.healthySlots,
+        coolingSlots: t.coolingSlots,
+        unsupportedSlots: t.unsupportedSlots,
+        avgLoadPct: t.avgLoadPct,
+        totalDailyRequests: t.totalDailyRequests,
+        totalInFlight: t.totalInFlight,
+        perKeyStats: t.perKeyStats,
+        perModelStats: t.perModelStats.map((m) => ({
+          modelId: m.modelId,
+          activeModelId: m.activeModelId,
+          shortLabel: m.shortLabel,
+          tier: m.tier,
+          taskType: m.taskType,
+          softCapRpm: m.softCapRpm,
+          rpmLimit: m.rpmLimit,
+          minSpacingMs: m.minSpacingMs,
+          dailyRequests: m.dailyRequests,
+          inFlight: m.inFlight,
+          healthySlots: m.healthySlots,
+          coolingSlots: m.coolingSlots,
+          unsupportedSlots: m.unsupportedSlots,
+          loadPct: m.loadPct,
+        })),
+        summaryBanner: t.summaryBanner,
+      };
+    }
     return this.modelRouter.getMatrixTelemetry(
       this.getAllDescriptors(),
       taskType,
@@ -321,6 +363,7 @@ export class GeminiClientService {
   }
 
   listManagedKeys(): ManagedGeminiKeyInfo[] {
+    if (this.aiHub) return this.aiHub.getKeyInfoList();
     const telemetry = this.getMatrixTelemetry('vision');
     const byId = new Map(telemetry.perKeyStats.map((s) => [s.keyId, s]));
     return this.keyRecords.map((rec) => {
@@ -359,6 +402,10 @@ export class GeminiClientService {
     apiKey: string;
     projectNumber?: string;
   }): GeminiPoolStatusResponse {
+    if (this.aiHub) {
+      this.aiHub.addKey(input);
+      return this.getPoolStatus();
+    }
     const cleanKey = String(input?.apiKey || '').trim();
     if (!cleanKey || cleanKey.length < 16) {
       throw new BadRequestException('API Key không hợp lệ (quá ngắn).');
@@ -393,6 +440,10 @@ export class GeminiClientService {
     id: string,
     updates: { enabled?: boolean; label?: string },
   ): GeminiPoolStatusResponse {
+    if (this.aiHub) {
+      this.aiHub.toggleKey(id, updates);
+      return this.getPoolStatus();
+    }
     const rec = this.keyRecords.find((r) => r.id === id);
     if (!rec) {
       throw new BadRequestException(`Không tìm thấy Key "${id}".`);
@@ -408,6 +459,10 @@ export class GeminiClientService {
   }
 
   removeManagedKey(id: string): GeminiPoolStatusResponse {
+    if (this.aiHub) {
+      this.aiHub.removeKey(id);
+      return this.getPoolStatus();
+    }
     const idx = this.keyRecords.findIndex((r) => r.id === id);
     if (idx < 0) {
       throw new BadRequestException(`Không tìm thấy Key "${id}".`);
@@ -626,6 +681,20 @@ export class GeminiClientService {
     parts: unknown[],
     options?: GenerateGeminiJsonOptions,
   ): Promise<GenerateGeminiJsonResult> {
+    if (this.aiHub) {
+      const r = await this.aiHub.generateJsonContent(parts, options);
+      return {
+        json: r.json,
+        rawText: r.rawText,
+        provider: r.provider,
+        model: r.model,
+        shortLabel: r.shortLabel,
+        tier: r.tier,
+        keyId: r.keyId,
+        keyLabel: r.keyLabel,
+        slotId: r.slotId,
+      };
+    }
     return this.executeMatrixRequest(
       parts,
       this.getActiveKeyDescriptors(options?.apiKey),
@@ -812,6 +881,9 @@ export class GeminiClientService {
    * Tests a single key (or default pool's first key if omitted).
    */
   async testKey(overrideKey?: string): Promise<GeminiTestResult> {
+    if (this.aiHub) {
+      return this.aiHub.testSingleKey(overrideKey);
+    }
     const apiKey = this.resolveEffectiveKey(overrideKey);
     const maskedKey = this.maskKey(apiKey);
     if (!apiKey) {
@@ -879,6 +951,17 @@ export class GeminiClientService {
    * proving `key_personal` and `key2..key5` work cleanly via Global Publisher Endpoint.
    */
   async testKeyPool(): Promise<GeminiPoolTestResponse> {
+    if (this.aiHub) {
+      const res = await this.aiHub.testKeys();
+      return {
+        testedAt: res.testedAt,
+        totalKeys: res.totalKeys,
+        healthyKeys: res.healthyKeys,
+        failedKeys: res.failedKeys,
+        results: res.results,
+        telemetry: this.getMatrixTelemetry('vision'),
+      };
+    }
     const testedAt = Date.now();
     const results = await Promise.all(
       this.keyRecords.map(async (rec): Promise<GeminiPoolKeyHealthResult> => {

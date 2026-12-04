@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { AiWorkflowKey } from '../../ai-hub/ai-hub.types';
 import { FolderTranslatorService } from '../../image-tools/folder-translator.service';
 
 export type StayLinkSource = 'hotels' | 'yanolja';
@@ -312,6 +313,7 @@ export async function resolveUnifiedCategoryFolder(params: {
   categoryId?: string;
   translator?: FolderTranslatorService;
   outputPath?: string;
+  workflowKey?: AiWorkflowKey;
 }): Promise<string> {
   const canonical = mapCanonicalGeneralCategory(
     params.rawName,
@@ -328,7 +330,11 @@ export async function resolveUnifiedCategoryFolder(params: {
     let englishText = stripped;
     if (/[^\x00-\x7F]/.test(stripped) && params.translator) {
       try {
-        const res = await params.translator.translateFolders([stripped], true);
+        const res = await params.translator.translateFolders(
+          [stripped],
+          true,
+          params.workflowKey || 'step1_scraper_translate',
+        );
         englishText = res.translations[stripped] || stripped;
       } catch {
         englishText = stripped;

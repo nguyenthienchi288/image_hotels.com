@@ -3,6 +3,7 @@ import axios from 'axios';
 import * as net from 'net';
 import { Browser, BrowserContext, chromium, Page } from 'playwright';
 import sharp from 'sharp';
+import { AiHubService } from '../ai-hub/ai-hub.service';
 import {
   extractJsonFromGeminiText,
   GeminiClientService,
@@ -202,6 +203,7 @@ export class PinterestSearchService implements OnModuleDestroy {
   constructor(
     private readonly geminiClient: GeminiClientService,
     @Optional() private readonly sceneClassifier?: SceneClassifierService,
+    @Optional() private readonly aiHub?: AiHubService,
   ) {}
 
   async onModuleDestroy(): Promise<void> {
@@ -892,9 +894,12 @@ export class PinterestSearchService implements OnModuleDestroy {
 
     if (activeIndices.length === 0) return results;
 
-    // 2. Ưu tiên Gemini Model Router (1 request batch cho tối đa 12 ảnh)
+    // 2. Ưu tiên AiHub (`tool_naver_pinterest_wide`) hoặc Gemini Model Router
+    const apiAllowed = this.aiHub
+      ? this.aiHub.isWorkflowEnabled('tool_naver_pinterest_wide', opts?.geminiApiKey)
+      : this.geminiClient.hasAnyActiveKey(opts?.geminiApiKey);
     const apiKey = this.geminiClient.resolveEffectiveKey(opts?.geminiApiKey);
-    if (apiKey && compressedForGemini.length > 0) {
+    if (apiAllowed && compressedForGemini.length > 0) {
       try {
         const promptText =
           `Filter venue photos 0..${compressedForGemini.length - 1} for a luxury travel guide.\n` +
@@ -913,13 +918,26 @@ export class PinterestSearchService implements OnModuleDestroy {
           });
         }
 
-        const resp = await this.geminiClient.generateJsonContent(parts, {
-          apiKey,
-          timeoutMs: 18_000,
-          temperature: 0,
-          maxOutputTokens: 500,
-          disableThinking: true,
-        });
+        const resp = this.aiHub
+          ? await this.aiHub.generateJsonForWorkflow(
+              'tool_naver_pinterest_wide',
+              parts,
+              {
+                profile: 'vision_bulk',
+                apiKey: apiKey || undefined,
+                timeoutMs: 18_000,
+                temperature: 0,
+                maxOutputTokens: 500,
+                disableThinking: true,
+              },
+            )
+          : await this.geminiClient.generateJsonContent(parts, {
+              apiKey,
+              timeoutMs: 18_000,
+              temperature: 0,
+              maxOutputTokens: 500,
+              disableThinking: true,
+            });
 
         const parsed = Array.isArray(resp.json)
           ? resp.json

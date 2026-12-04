@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { TaskApiToggleBar } from './TaskApiToggleBar';
 import {
   AlertTriangle,
   Bell,
@@ -1009,6 +1010,7 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
 
   return (
     <div className="space-y-5">
+      <TaskApiToggleBar workflowKey="step3_flow_smart_match" />
       {/* Thanh trạng thái Chrome CDP mỏng 1 hàng ở đầu trang */}
       <section className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">

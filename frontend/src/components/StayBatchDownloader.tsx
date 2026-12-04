@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { TaskApiToggleBar } from './TaskApiToggleBar';
 import {
   AlertCircle,
   Archive,
@@ -371,6 +372,7 @@ export const StayBatchDownloader: React.FC<StayBatchDownloaderProps> = ({
 
   return (
     <div className="space-y-5">
+      <TaskApiToggleBar workflowKey="step1_scraper_translate" />
       {/* 1. Khung nhập đa link hỗn hợp + Tên thư mục gộp chung */}
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <form onSubmit={handleStart} className="space-y-4">

@@ -6,6 +6,11 @@ import {
   AgodaCdpStatus,
   AgodaSorterState,
   AgodaTabInfo,
+  AiHubStatusResponse,
+  AiHubTestKeysResponse,
+  AiLoadBalancerConfig,
+  AiWorkflowKey,
+  AiWorkflowSwitchItem,
   ApplyAgodaOrderPayload,
   ApplyRenameDiskResult,
   AutoRenameConfig,
@@ -1160,6 +1165,137 @@ export async function testGeminiKeyPool(): Promise<GeminiPoolTestResponse> {
       await parseHttpErrorDetail(
         res,
         'Không kiểm tra được sức khỏe toàn bộ Pool Key.',
+      ),
+    );
+  }
+  return res.json();
+}
+
+// ==================== GLOBAL AI HUB & TUNABLE LOAD BALANCER API ====================
+
+export async function getAiHubStatus(): Promise<AiHubStatusResponse> {
+  const res = await fetch('/api/ai-hub/status');
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(
+        res,
+        'Không tải được cấu hình Trung tâm API & Cân bằng tải.',
+      ),
+    );
+  }
+  return res.json();
+}
+
+export async function updateAiHubSettings(payload: {
+  masterEnabled?: boolean;
+  loadBalancer?: Partial<AiLoadBalancerConfig>;
+  workflowSwitches?: Partial<
+    Record<AiWorkflowKey, Partial<AiWorkflowSwitchItem>>
+  >;
+}): Promise<AiHubStatusResponse> {
+  const res = await fetch('/api/ai-hub/settings', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không cập nhật được cấu hình AI Hub.'),
+    );
+  }
+  return res.json();
+}
+
+export async function resetAiHubLoadBalancer(): Promise<AiHubStatusResponse> {
+  const res = await fetch('/api/ai-hub/settings/reset', { method: 'POST' });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(
+        res,
+        'Không khôi phục được cấu hình mặc định Bộ cân bằng tải.',
+      ),
+    );
+  }
+  return res.json();
+}
+
+export async function updateAiHubWorkflowSwitch(
+  workflowKey: AiWorkflowKey,
+  payload: Partial<AiWorkflowSwitchItem>,
+): Promise<AiHubStatusResponse> {
+  const res = await fetch(
+    `/api/ai-hub/workflows/${encodeURIComponent(workflowKey)}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  );
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(
+        res,
+        'Không cập nhật được công tắc công việc.',
+      ),
+    );
+  }
+  return res.json();
+}
+
+export async function addAiHubKey(payload: {
+  label?: string;
+  apiKey: string;
+  projectNumber?: string;
+}): Promise<AiHubStatusResponse> {
+  const res = await fetch('/api/ai-hub/keys', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không thêm được API Key mới.'),
+    );
+  }
+  return res.json();
+}
+
+export async function toggleAiHubKey(
+  id: string,
+  payload: { enabled?: boolean; label?: string },
+): Promise<AiHubStatusResponse> {
+  const res = await fetch(`/api/ai-hub/keys/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không cập nhật được API Key.'),
+    );
+  }
+  return res.json();
+}
+
+export async function removeAiHubKey(id: string): Promise<AiHubStatusResponse> {
+  const res = await fetch(`/api/ai-hub/keys/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không xóa được API Key khỏi Pool.'),
+    );
+  }
+  return res.json();
+}
+
+export async function testAiHubKeys(): Promise<AiHubTestKeysResponse> {
+  const res = await fetch('/api/ai-hub/test-keys', { method: 'POST' });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(
+        res,
+        'Không kiểm tra được sức khỏe toàn bộ 6 API Keys.',
       ),
     );
   }

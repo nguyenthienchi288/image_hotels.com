@@ -8,6 +8,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
+import { AiHubService } from '../ai-hub/ai-hub.service';
 import { runInBatches } from '../common/concurrency.util';
 import { GeminiClientService } from './gemini-client.service';
 import { SceneClassifierGateway } from './scene-classifier.gateway';
@@ -497,6 +498,7 @@ export class SceneClassifierService {
     private readonly gateway: SceneClassifierGateway,
     private readonly geminiClient: GeminiClientService,
     @Optional() private readonly activityLog?: ActivityLogService,
+    @Optional() private readonly aiHub?: AiHubService,
   ) {}
 
   getStatus() {
@@ -1243,6 +1245,9 @@ export class SceneClassifierService {
     const geminiApiKey = this.geminiClient.resolveEffectiveKey(explicitKey);
     const useGeminiTurbo = Boolean(req.geminiTurbo);
     const scanId = `cls_${Date.now()}`;
+    const apiWorkflowEnabled = this.aiHub
+      ? this.aiHub.isWorkflowEnabled('step2_scene_classify', explicitKey)
+      : this.geminiClient.hasAnyActiveKey(explicitKey);
 
     this.isScanning = true;
     this.activeScanId = scanId;
@@ -1259,7 +1264,7 @@ export class SceneClassifierService {
         );
       }
 
-      if (useGeminiTurbo) {
+      if (useGeminiTurbo && apiWorkflowEnabled) {
         return await this.scanWithGeminiTurbo({
           scanId,
           resolvedRoot,
@@ -1268,6 +1273,20 @@ export class SceneClassifierService {
           useCenterCrop,
           geminiApiKey,
           startedAt,
+        });
+      }
+
+      if (useGeminiTurbo && !apiWorkflowEnabled) {
+        this.gateway.emitProgress({
+          scanId,
+          phase: 'loading_model',
+          modelName: PRIMARY_MODEL_ID,
+          processed: 0,
+          total: imagePaths.length,
+          percent: 5,
+          imagesPerSecond: 0,
+          message:
+            '📴 Công tắc Gemini API đang TẮT cho Phân loại → tự động chuyển sang AI Local Offline 0 Token...',
         });
       }
 
@@ -1393,10 +1412,7 @@ export class SceneClassifierService {
       }
 
       let usedGeminiFallback = false;
-      if (
-        this.geminiClient.hasAnyActiveKey(explicitKey) &&
-        req.geminiApiKey !== undefined
-      ) {
+      if (apiWorkflowEnabled && req.geminiApiKey !== undefined) {
         const hardItems = items.filter((it) => it.needsReview);
         if (hardItems.length > 0) {
           usedGeminiFallback = await this.refineHardItemsWithGemini(
@@ -1672,17 +1688,34 @@ export class SceneClassifierService {
         }
 
         try {
-          const resp = await this.geminiClient.generateJsonContent(parts, {
-            apiKey: geminiApiKey || undefined,
-            timeoutMs: 18_000,
-            maxAttempts: 12,
-            temperature: 0,
-            maxOutputTokens: 600,
-            disableThinking: true,
-            onCongestion: () => {
-              congestionSwitchCount += 1;
-            },
-          });
+          const resp = this.aiHub
+            ? await this.aiHub.generateJsonForWorkflow(
+                'step2_scene_classify',
+                parts,
+                {
+                  profile: 'vision_bulk',
+                  apiKey: geminiApiKey || undefined,
+                  timeoutMs: 18_000,
+                  maxAttempts: 12,
+                  temperature: 0,
+                  maxOutputTokens: 600,
+                  disableThinking: true,
+                  onCongestion: () => {
+                    congestionSwitchCount += 1;
+                  },
+                },
+              )
+            : await this.geminiClient.generateJsonContent(parts, {
+                apiKey: geminiApiKey || undefined,
+                timeoutMs: 18_000,
+                maxAttempts: 12,
+                temperature: 0,
+                maxOutputTokens: 600,
+                disableThinking: true,
+                onCongestion: () => {
+                  congestionSwitchCount += 1;
+                },
+              });
           usedShortLabels.add(resp.shortLabel || resp.model);
           parsedMap = decodeCompactGeminiRows(resp.json, preparedEntries.length);
         } catch (err) {
@@ -1949,14 +1982,28 @@ export class SceneClassifierService {
           });
         }
 
-        const resp = await this.geminiClient.generateJsonContent(parts, {
-          apiKey: apiKey || undefined,
-          timeoutMs: 18_000,
-          maxAttempts: 12,
-          temperature: 0,
-          maxOutputTokens: 600,
-          disableThinking: true,
-        });
+        const resp = this.aiHub
+          ? await this.aiHub.generateJsonForWorkflow(
+              'step2_scene_classify',
+              parts,
+              {
+                profile: 'vision_bulk',
+                apiKey: apiKey || undefined,
+                timeoutMs: 18_000,
+                maxAttempts: 12,
+                temperature: 0,
+                maxOutputTokens: 600,
+                disableThinking: true,
+              },
+            )
+          : await this.geminiClient.generateJsonContent(parts, {
+              apiKey: apiKey || undefined,
+              timeoutMs: 18_000,
+              maxAttempts: 12,
+              temperature: 0,
+              maxOutputTokens: 600,
+              disableThinking: true,
+            });
 
         const parsedMap = decodeCompactGeminiRows(resp.json, slice.length);
         for (const [idx, hit] of parsedMap.entries()) {

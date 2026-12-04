@@ -16,6 +16,7 @@ import {
   Request as PwRequest,
 } from 'playwright';
 import { ActivityLogService } from '../activity-log/activity-log.service';
+import { AiHubService } from '../ai-hub/ai-hub.service';
 import {
   CHROME_CACHE_CAP_ARGS,
   resolveAppProfileDir,
@@ -185,6 +186,7 @@ export class AgodaSorterService {
     private readonly geminiClient: GeminiClientService,
     private readonly cacheService: AgodaSorterCacheService,
     @Optional() private readonly activityLog?: ActivityLogService,
+    @Optional() private readonly aiHub?: AiHubService,
   ) {
     this.gateway.registerStateProvider(() => this.getSyncPayload());
   }
@@ -2051,7 +2053,47 @@ export class AgodaSorterService {
 
     const modelSet = new Set<string>(this.state.modelsUsed);
 
-    if (cacheMisses > 0) {
+    const apiAllowed = this.aiHub
+      ? this.aiHub.isWorkflowEnabled('tool_agoda_sorter_audit', apiKey)
+      : this.geminiClient.hasAnyActiveKey(apiKey);
+
+    if (cacheMisses > 0 && !apiAllowed) {
+      this.addLog(
+        'warn',
+        `📴 Công tắc API Agoda đang TẮT → dùng ${cacheHits} ảnh Cache và giữ thứ tự mặc định cho ${cacheMisses} ảnh chưa phân tích (0 Token).`,
+      );
+      for (const origIdx of uncachedIndices) {
+        const card = cards[origIdx];
+        const resolvedPhotoId =
+          card.photoId || extractAgodaPhotoIdFromUrl(card.thumbUrl);
+        const canonicalUrlKey =
+          card.canonicalUrlKey || normalizeAgodaImageKey(card.thumbUrl);
+        const uniqueId =
+          resolvedPhotoId ||
+          `${section.sectionId}_${canonicalUrlKey}` ||
+          `${section.sectionId}_idx_${card.currentIndex}`;
+        resultItems[origIdx] = {
+          id: uniqueId,
+          photoId: resolvedPhotoId,
+          sectionId: section.sectionId,
+          sectionTitle: section.sectionTitle,
+          sectionKind: section.kind,
+          currentIndex: card.currentIndex,
+          targetIndex: card.currentIndex,
+          thumbUrl: card.thumbUrl,
+          canonicalUrlKey,
+          isMainPhoto: card.isMainPhoto,
+          tier: '7_rooms_other',
+          roomTier: isRoom ? 'room_4_bathroom_other' : undefined,
+          subScore: 50 + card.currentIndex,
+          isNightShot: false,
+          aiReason: 'API TẮT — Giữ mặc định Offline',
+        };
+      }
+      this.state.rankedPhotos = cards.length;
+      this.state.phaseProgressPct = 100;
+      this.emitState();
+    } else if (cacheMisses > 0) {
       this.state.phase = 'ai_contact_sheet';
       this.state.step = `Đang tải ${cacheMisses} thumbnail nhẹ để ghép Contact Sheet 5x4 (20 ảnh/tấm)...`;
       this.emitState();
@@ -2127,24 +2169,42 @@ export class AgodaSorterService {
             >();
             if (contactSheetBuf) {
               try {
-                const resp = await this.geminiClient.generateJsonContent(
-                  parts,
-                  {
-                    apiKey: apiKey || undefined,
-                    timeoutMs: 8_000,
-                    maxAttempts: 12,
-                    temperature: 0,
-                    maxOutputTokens: 1200,
-                    disableThinking: true,
-                    signal: this.activeAbortController?.signal,
-                    onCongestion: ({ model, status, reason }) => {
-                      this.addLog(
-                        'warn',
-                        `🔌 [Ma trận Batch ${b + 1}/${totalBatches}] Slot ${model} (${status ?? reason}) → khóa tạm slot đó, chuyển ngay sang Key/Model khỏe...`,
-                      );
-                    },
-                  },
-                );
+                const resp = this.aiHub
+                  ? await this.aiHub.generateJsonForWorkflow(
+                      'tool_agoda_sorter_audit',
+                      parts,
+                      {
+                        profile: 'vision_bulk',
+                        apiKey: apiKey || undefined,
+                        timeoutMs: 8_000,
+                        maxAttempts: 12,
+                        temperature: 0,
+                        maxOutputTokens: 1200,
+                        disableThinking: true,
+                        signal: this.activeAbortController?.signal,
+                        onCongestion: ({ model, status, reason }) => {
+                          this.addLog(
+                            'warn',
+                            `🔌 [Ma trận Batch ${b + 1}/${totalBatches}] Slot ${model} (${status ?? reason}) → khóa tạm slot đó, chuyển ngay sang Key/Model khỏe...`,
+                          );
+                        },
+                      },
+                    )
+                  : await this.geminiClient.generateJsonContent(parts, {
+                      apiKey: apiKey || undefined,
+                      timeoutMs: 8_000,
+                      maxAttempts: 12,
+                      temperature: 0,
+                      maxOutputTokens: 1200,
+                      disableThinking: true,
+                      signal: this.activeAbortController?.signal,
+                      onCongestion: ({ model, status, reason }) => {
+                        this.addLog(
+                          'warn',
+                          `🔌 [Ma trận Batch ${b + 1}/${totalBatches}] Slot ${model} (${status ?? reason}) → khóa tạm slot đó, chuyển ngay sang Key/Model khỏe...`,
+                        );
+                      },
+                    });
                 usedModelLabel = resp.shortLabel || resp.model;
                 modelSet.add(usedModelLabel);
                 decoded = decodeContactSheetAgodaRoomAiRows(
@@ -2225,24 +2285,42 @@ export class AgodaSorterService {
             >();
             if (contactSheetBuf) {
               try {
-                const resp = await this.geminiClient.generateJsonContent(
-                  parts,
-                  {
-                    apiKey: apiKey || undefined,
-                    timeoutMs: 8_000,
-                    maxAttempts: 12,
-                    temperature: 0,
-                    maxOutputTokens: 1200,
-                    disableThinking: true,
-                    signal: this.activeAbortController?.signal,
-                    onCongestion: ({ model, status, reason }) => {
-                      this.addLog(
-                        'warn',
-                        `🔌 [Ma trận Batch ${b + 1}/${totalBatches}] Slot ${model} (${status ?? reason}) → khóa tạm slot đó, chuyển ngay sang Key/Model khỏe...`,
-                      );
-                    },
-                  },
-                );
+                const resp = this.aiHub
+                  ? await this.aiHub.generateJsonForWorkflow(
+                      'tool_agoda_sorter_audit',
+                      parts,
+                      {
+                        profile: 'vision_bulk',
+                        apiKey: apiKey || undefined,
+                        timeoutMs: 8_000,
+                        maxAttempts: 12,
+                        temperature: 0,
+                        maxOutputTokens: 1200,
+                        disableThinking: true,
+                        signal: this.activeAbortController?.signal,
+                        onCongestion: ({ model, status, reason }) => {
+                          this.addLog(
+                            'warn',
+                            `🔌 [Ma trận Batch ${b + 1}/${totalBatches}] Slot ${model} (${status ?? reason}) → khóa tạm slot đó, chuyển ngay sang Key/Model khỏe...`,
+                          );
+                        },
+                      },
+                    )
+                  : await this.geminiClient.generateJsonContent(parts, {
+                      apiKey: apiKey || undefined,
+                      timeoutMs: 8_000,
+                      maxAttempts: 12,
+                      temperature: 0,
+                      maxOutputTokens: 1200,
+                      disableThinking: true,
+                      signal: this.activeAbortController?.signal,
+                      onCongestion: ({ model, status, reason }) => {
+                        this.addLog(
+                          'warn',
+                          `🔌 [Ma trận Batch ${b + 1}/${totalBatches}] Slot ${model} (${status ?? reason}) → khóa tạm slot đó, chuyển ngay sang Key/Model khỏe...`,
+                        );
+                      },
+                    });
                 usedModelLabel = resp.shortLabel || resp.model;
                 modelSet.add(usedModelLabel);
                 decoded = decodeContactSheetAgodaAiRows(resp.json, batchLen);
@@ -2355,7 +2433,7 @@ export class AgodaSorterService {
     this.assertNotBusy();
     const explicitKey = (dto?.geminiApiKey || '').trim();
     const apiKey = this.geminiClient.resolveEffectiveKey(explicitKey);
-    if (!this.geminiClient.hasAnyActiveKey(explicitKey)) {
+    if (!this.aiHub && !this.geminiClient.hasAnyActiveKey(explicitKey)) {
       throw new BadRequestException(
         'Chưa có API Key Gemini nào được kích hoạt. Vui lòng bật hoặc thêm Key trong Quản lý 6 API Keys.',
       );
@@ -2625,7 +2703,7 @@ export class AgodaSorterService {
 
     const explicitKey = (dto?.geminiApiKey || '').trim();
     const apiKey = this.geminiClient.resolveEffectiveKey(explicitKey);
-    if (!this.geminiClient.hasAnyActiveKey(explicitKey)) {
+    if (!this.aiHub && !this.geminiClient.hasAnyActiveKey(explicitKey)) {
       throw new BadRequestException(
         'Chưa có API Key Gemini nào được kích hoạt. Vui lòng bật hoặc thêm Key trong Quản lý 6 API Keys.',
       );
