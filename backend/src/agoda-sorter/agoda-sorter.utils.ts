@@ -686,20 +686,27 @@ export function parseSectionHeadingText(
   const expectedCount = countMatch?.[2] ? Number(countMatch[2]) : null;
 
   const isPropertyMatch =
-    /ảnh cơ sở lưu trú|property photos?|hình ảnh chỗ nghỉ|ảnh khách sạn|hotel photos?|main property|tổng quan/i.test(
+    /ảnh cơ sở lưu trú|ảnh nơi lưu trú|property photos?|hình ảnh chỗ nghỉ|ảnh khách sạn|hotel photos?|main property|tổng quan/i.test(
+      normalized,
+    );
+
+  const isRoomMatch =
+    /ảnh phòng|room photos?|hạng phòng|phòng ngủ|deluxe|suite|standard|superior|studio|villa|family|twin|double|king|queen/i.test(
       normalized,
     );
 
   const kind: AgodaSectionKind =
-    isPropertyMatch || (!normalized && domSectionIndex === 0)
-      ? 'property'
-      : 'room';
+    isRoomMatch && !isPropertyMatch
+      ? 'room'
+      : isPropertyMatch || (!normalized && domSectionIndex === 0)
+        ? 'property'
+        : 'room';
 
   const fallbackTitle =
     kind === 'property'
       ? expectedCount !== null
         ? `Ảnh cơ sở lưu trú (${expectedCount})`
-        : 'Ảnh cơ sở lưu trú'
+        : 'Ảnh cơ sở lưu trú / Tòa nhà & Dịch vụ'
       : `Hạng phòng #${domSectionIndex + 1}`;
 
   return {
@@ -709,7 +716,7 @@ export function parseSectionHeadingText(
     baseName:
       baseName ||
       (kind === 'property'
-        ? 'Ảnh cơ sở lưu trú'
+        ? 'Ảnh cơ sở lưu trú / Tòa nhà & Dịch vụ'
         : `Hạng phòng #${domSectionIndex + 1}`),
   };
 }

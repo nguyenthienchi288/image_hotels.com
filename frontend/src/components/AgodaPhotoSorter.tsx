@@ -303,6 +303,8 @@ const DEFAULT_STATE: AgodaSorterState = {
   mainPhotoExactMatch: false,
   mainPhotoUpdated: false,
   aiSortLocked: false,
+  warningModalDismissed: false,
+  dragProtocolUsed: undefined,
   applyWarning: undefined,
   logs: [],
   startedAt: 0,
@@ -419,6 +421,8 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
       mainPhotoExactMatch: false,
       mainPhotoUpdated: false,
       aiSortLocked: false,
+      warningModalDismissed: false,
+      dragProtocolUsed: undefined,
       applyWarning: undefined,
       activeSectionId: '',
       sections: [],
@@ -439,14 +443,16 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
       const nextSections = Array.isArray(st.sections) ? st.sections : [];
       setSections(nextSections);
       if (nextSections.length > 0) {
+        const defaultProp =
+          nextSections.find((s) => s.kind === 'property') || nextSections[0];
         const chosenId =
           st.activeSectionId &&
           nextSections.some((s) => s.sectionId === st.activeSectionId)
             ? st.activeSectionId
-            : nextSections[0].sectionId;
+            : defaultProp.sectionId;
         setActiveSectionId(chosenId);
         const secObj =
-          nextSections.find((s) => s.sectionId === chosenId) || nextSections[0];
+          nextSections.find((s) => s.sectionId === chosenId) || defaultProp;
         setPreviewPhotos(secObj.photos || st.photos || []);
       } else {
         setActiveSectionId('');
@@ -1259,7 +1265,10 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
                   )}
                   <span>
                     {isProp ? '🏢 Khu vực: ' : ''}
-                    {sec.sectionTitle} ({displayCount} ảnh)
+                    {sec.sectionTitle}
+                    {/\(\s*\d+\s*\)$/.test(sec.sectionTitle)
+                      ? ''
+                      : ` (${displayCount} ảnh)`}
                   </span>
                   {!sec.aiRanked && (
                     <span
@@ -1557,6 +1566,19 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
                 <b>
                   {sorterState.movedSuccessCount}/{sorterState.totalMovesNeeded}
                 </b>
+                {sorterState.warningModalDismissed && (
+                  <>
+                    {' '}
+                    • Modal cảnh báo: <b>✅ Đã tự đóng</b>
+                  </>
+                )}
+                {sorterState.dragProtocolUsed && (
+                  <>
+                    {' '}
+                    • Giao thức kéo:{' '}
+                    <b>{sorterState.dragProtocolUsed.toUpperCase()}</b>
+                  </>
+                )}
               </p>
             </div>
           </div>

@@ -1505,6 +1505,8 @@ export interface AgodaSorterState {
   mainPhotoExactMatch: boolean;
   mainPhotoUpdated: boolean;
   aiSortLocked: boolean;
+  warningModalDismissed?: boolean;
+  dragProtocolUsed?: 'html5' | 'pointer' | 'api' | 'hybrid';
   applyWarning?: string;
   logs: AgodaSorterLogEntry[];
   startedAt: number;
