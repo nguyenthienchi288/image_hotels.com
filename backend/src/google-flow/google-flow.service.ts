@@ -29,6 +29,13 @@ import {
   Task2DownloadMode,
 } from './google-flow.types';
 import {
+  formatAspectRatioDisplayLabel,
+  isOriginalAspectTarget,
+  matchesTargetAspectRatio,
+  matchesTargetModel,
+  normalizePopoverText,
+} from './flow-popover.utils';
+import {
   FlowGenerationProbe,
   PreSubmitSnapshot,
   detectGenerationStarted,
@@ -2900,359 +2907,991 @@ export class GoogleFlowService {
       .catch(() => ({ idx: -1, text: '' }));
   }
 
-  private async isPickerPopoverOpen(page: Page): Promise<boolean> {
-    const picker = page
-      .locator(
-        '.cdk-overlay-container .flow-model-picker-panel, .cdk-overlay-container [role="dialog"], .cdk-overlay-container [role="menu"], .cdk-overlay-container .cdk-overlay-pane',
-      )
-      .filter({ hasText: /Nano|Imagen|16:9|4:3|1:1|9:16|Khung|Tỷ lệ/i })
-      .first();
-    return picker.isVisible().catch(() => false);
+  private async safeSleep(
+    ctrl: TaskController | undefined,
+    ms: number,
+  ): Promise<void> {
+    if (ctrl) {
+      await this.interruptibleSleep(ctrl, ms);
+    } else {
+      await new Promise((r) => setTimeout(r, ms));
+    }
   }
 
-  private async openPickerPopoverSafely(
+  private async physicalClickAt(
     page: Page,
-    ctrl: TaskController,
-  ): Promise<boolean> {
-    if (await this.isPickerPopoverOpen(page)) {
-      return true;
-    }
-    const pill = await this.findComposerModelPill(page);
-    if (pill.idx < 0) {
-      return false;
-    }
-    const pillBtn = page.locator('button, [role="button"]').nth(pill.idx);
-    await pillBtn.click({ force: true, timeout: 4000 }).catch(() => undefined);
-    await this.interruptibleSleep(ctrl, 350);
+    x: number,
+    y: number,
+  ): Promise<void> {
+    await page.mouse.click(Math.round(x), Math.round(y), {
+      button: 'left',
+      delay: 45,
+    });
+  }
 
-    for (let w = 0; w < 10; w++) {
-      if (await this.isPickerPopoverOpen(page)) {
-        return true;
-      }
-      await this.interruptibleSleep(ctrl, 250);
-    }
-    return this.isPickerPopoverOpen(page);
+  /**
+   * Geometrically inspects the 3 nested layers of Google Flow `/edit/...` settings UI:
+   * - Layer 0: `mainPill` at the bottom composer bar (next to prompt input & send button `→`)
+   * - Layer 1: Settings Popover above `mainPill`, with stacked `ratioTrigger` (top) & `modelTrigger` (bottom)
+   * - Layer 2: Floating listbox / 2-column grid menu opened upward above the clicked trigger
+   */
+  private async inspectFlowPopoverState(page: Page): Promise<{
+    promptBox: { left: number; top: number; width: number; height: number } | null;
+    sendBox: { left: number; top: number; width: number; height: number } | null;
+    mainPill: {
+      cx: number;
+      cy: number;
+      left: number;
+      top: number;
+      right: number;
+      bottom: number;
+      text: string;
+    } | null;
+    level1Open: boolean;
+    level1Box: { left: number; top: number; right: number; bottom: number } | null;
+    ratioTrigger: {
+      cx: number;
+      cy: number;
+      left: number;
+      top: number;
+      right: number;
+      bottom: number;
+      text: string;
+    } | null;
+    modelTrigger: {
+      cx: number;
+      cy: number;
+      left: number;
+      top: number;
+      right: number;
+      bottom: number;
+      text: string;
+    } | null;
+    level2Open: boolean;
+  }> {
+    return page
+      .evaluate(() => {
+        const vw = window.innerWidth || 1280;
+        const vh = window.innerHeight || 720;
+        const excludedHeaderRe = /Chào\s+|Mô tả mục tiêu|What are we making/i;
+        const modelNameRe = /Nano\s*Banana|Imagen/i;
+        const creditRe = /tín dụng|credits?/i;
+        const ratioHintRe =
+          /gốc|original|\d{1,2}:\d{1,2}|màn hình rộng|widescreen|toàn cảnh|điện ảnh|chân dung|vuông|biểu ngữ|tin bài|áp phích/i;
+
+        const norm = (s: string) =>
+          String(s || '')
+            .replace(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/gu, ' ')
+            .replace(
+              /\b(keyboard_arrow_down|arrow_drop_down|arrow_drop_up|expand_more|expand_less|check|crop|aspect_ratio|photo_size_select_large|crop_landscape|crop_portrait|crop_square)\b/gi,
+              ' ',
+            )
+            .replace(/[▼▾▲▴✓✔]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+
+        const isVisible = (el: Element): boolean => {
+          const st = window.getComputedStyle(el);
+          if (
+            st.display === 'none' ||
+            st.visibility === 'hidden' ||
+            parseFloat(st.opacity || '1') === 0
+          ) {
+            return false;
+          }
+          const r = el.getBoundingClientRect();
+          return (
+            r.width > 0 &&
+            r.height > 0 &&
+            r.bottom > 0 &&
+            r.right > 0 &&
+            r.left < vw &&
+            r.top < vh
+          );
+        };
+
+        const toRectObj = (r: DOMRect, el: HTMLElement) => ({
+          cx: r.left + r.width / 2,
+          cy: r.top + r.height / 2,
+          left: r.left,
+          top: r.top,
+          right: r.right,
+          bottom: r.bottom,
+          text: norm(el.innerText || el.textContent || ''),
+        });
+
+        // 1. Locate bottom prompt textarea/contenteditable
+        let promptBox: {
+          left: number;
+          top: number;
+          width: number;
+          height: number;
+        } | null = null;
+        const inputEls = Array.from(
+          document.querySelectorAll(
+            'flow-edit-image-prompt-box textarea, flow-edit-image-prompt-box [contenteditable="true"], textarea, [contenteditable="true"], input[type="text"], input:not([type])',
+          ),
+        ) as HTMLElement[];
+        let bestInputScore = -Infinity;
+        for (const el of inputEls) {
+          if (!isVisible(el)) continue;
+          if (el.closest('flow-editor-header, flow-navigation-rail')) continue;
+          const r = el.getBoundingClientRect();
+          if (r.top < vh * 0.4 || r.width < 120) continue;
+          const hint = `${el.getAttribute('placeholder') || ''} ${el.getAttribute('aria-label') || ''} ${el.innerText || ''}`;
+          let score = r.top + Math.min(r.width, 600) * 0.1;
+          if (/thay đổi điều gì|what would you like/i.test(hint)) score += 500;
+          if (el.closest('flow-edit-image-prompt-box')) score += 300;
+          if (score > bestInputScore) {
+            bestInputScore = score;
+            promptBox = {
+              left: r.left,
+              top: r.top,
+              width: r.width,
+              height: r.height,
+            };
+          }
+        }
+
+        // 2. Locate send arrow button near bottom composer
+        let sendBox: {
+          left: number;
+          top: number;
+          width: number;
+          height: number;
+        } | null = null;
+        const allBtns = Array.from(
+          document.querySelectorAll('button, [role="button"]'),
+        ) as HTMLElement[];
+        for (const b of allBtns) {
+          if (!isVisible(b)) continue;
+          if (b.closest('.cdk-overlay-container, flow-editor-header')) continue;
+          const r = b.getBoundingClientRect();
+          if (r.top < vh * 0.45) continue;
+          const iconTxt = Array.from(b.querySelectorAll('mat-icon'))
+            .map((m) => (m.textContent || '').trim().toLowerCase())
+            .join(' ');
+          if (
+            b.closest('flow-generate-icon-button') ||
+            (b.closest('flow-edit-image-prompt-box') &&
+              /\b(arrow_forward|arrow_upward|send)\b/.test(iconTxt))
+          ) {
+            sendBox = {
+              left: r.left,
+              top: r.top,
+              width: r.width,
+              height: r.height,
+            };
+            break;
+          }
+        }
+
+        // 3. Locate Layer 0: Bottom composer Model Pill (`mainPill`)
+        let mainPill: ReturnType<typeof toRectObj> | null = null;
+        let bestPillScore = -Infinity;
+        for (const el of allBtns) {
+          if (!isVisible(el)) continue;
+          if (el.closest('flow-editor-header, flow-navigation-rail')) continue;
+          if (
+            el.closest(
+              '[role="listbox"], [role="menu"], [role="option"], [role="menuitem"], mat-option',
+            )
+          ) {
+            continue;
+          }
+          const r = el.getBoundingClientRect();
+          if (r.width < 70 || r.width > 380 || r.height < 24 || r.height > 74) {
+            continue;
+          }
+          if (r.top < vh * 0.35) continue;
+          const txt = norm(el.innerText || el.textContent || '');
+          if (!modelNameRe.test(txt) || creditRe.test(txt)) continue;
+
+          let excluded = false;
+          let p: HTMLElement | null = el.parentElement;
+          for (let d = 0; d < 6 && p; d++) {
+            if (excludedHeaderRe.test(p.innerText || p.textContent || '')) {
+              excluded = true;
+              break;
+            }
+            p = p.parentElement;
+          }
+          if (excluded) continue;
+
+          let score = r.top * 2;
+          if (el.closest('flow-edit-image-prompt-box')) score += 400;
+          if (
+            el.closest(
+              '[role="dialog"], .flow-model-picker-panel, [data-radix-popper-content-wrapper]',
+            )
+          ) {
+            score -= 600;
+          }
+          const refTop = sendBox?.top ?? promptBox?.top;
+          if (refTop !== undefined && Math.abs(r.top - refTop) < 90) {
+            score += 350;
+          }
+          if (sendBox && r.right <= sendBox.left + 20) {
+            score += 100;
+          }
+          if (score > bestPillScore) {
+            bestPillScore = score;
+            mainPill = toRectObj(r, el);
+          }
+        }
+
+        if (!mainPill) {
+          return {
+            promptBox,
+            sendBox,
+            mainPill: null,
+            level1Open: false,
+            level1Box: null,
+            ratioTrigger: null,
+            modelTrigger: null,
+            level2Open: false,
+          };
+        }
+
+        // 4. Collect trigger candidates sitting strictly ABOVE mainPill (potential Level 1 triggers)
+        const triggerNodes = Array.from(
+          document.querySelectorAll(
+            'button, [role="button"], [role="combobox"], mat-select, [aria-haspopup]',
+          ),
+        ) as HTMLElement[];
+        const candidatesAbove: Array<{
+          el: HTMLElement;
+          rect: DOMRect;
+          info: ReturnType<typeof toRectObj>;
+        }> = [];
+        const seenTrigger = new Set<HTMLElement>();
+
+        for (const el of triggerNodes) {
+          if (seenTrigger.has(el)) continue;
+          seenTrigger.add(el);
+          if (!isVisible(el)) continue;
+          if (el.closest('flow-editor-header, flow-navigation-rail')) continue;
+          if (
+            el.matches(
+              '[role="option"], [role="menuitem"], [role="menuitemradio"], [role="radio"], mat-option',
+            ) ||
+            el.closest('[role="listbox"], [role="menu"]')
+          ) {
+            continue;
+          }
+          const r = el.getBoundingClientRect();
+          if (r.top < 75) continue;
+          if (r.bottom > mainPill.top + 18 || r.top >= mainPill.top - 22) {
+            continue;
+          }
+          if (r.width < 95 || r.width > 480 || r.height < 24 || r.height > 76) {
+            continue;
+          }
+          const cx = r.left + r.width / 2;
+          if (Math.abs(cx - mainPill.cx) > 540) continue;
+          const info = toRectObj(r, el);
+          if (!info.text || creditRe.test(info.text)) continue;
+          candidatesAbove.push({ el, rect: r, info });
+        }
+
+        // 5. Identify Layer 1 Settings Popover above `mainPill`
+        let level1ContainerEl: HTMLElement | null = null;
+        let level1Box: {
+          left: number;
+          top: number;
+          right: number;
+          bottom: number;
+        } | null = null;
+        let bestContainerScore = -Infinity;
+
+        const panelEls = Array.from(
+          document.querySelectorAll(
+            '.cdk-overlay-container .flow-model-picker-panel, .cdk-overlay-container .cdk-overlay-pane, [data-radix-popper-content-wrapper], [role="dialog"], div, section',
+          ),
+        ) as HTMLElement[];
+
+        for (const el of panelEls) {
+          if (!isVisible(el)) continue;
+          if (el.closest('flow-editor-header, flow-navigation-rail')) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width < 150 || r.width > 560 || r.height < 85 || r.height > 460) {
+            continue;
+          }
+          if (r.bottom > mainPill.top + 40 || r.top >= mainPill.top - 60) {
+            continue;
+          }
+          if (r.bottom < mainPill.top - 160) continue;
+
+          const txt = norm(el.innerText || el.textContent || '');
+          const hasCredit = creditRe.test(txt);
+          const insideTriggers = candidatesAbove.filter((c) => el.contains(c.el));
+          const hasModelTrig = insideTriggers.some((c) =>
+            modelNameRe.test(c.info.text),
+          );
+          const hasUpperNonModelTrig = insideTriggers.some(
+            (c) => !modelNameRe.test(c.info.text),
+          );
+
+          if (
+            (!hasCredit && !(hasModelTrig && hasUpperNonModelTrig)) ||
+            (!hasModelTrig && !hasCredit)
+          ) {
+            continue;
+          }
+
+          const area = r.width * r.height;
+          let score = 10_000_000 - area;
+          if (hasCredit) score += 2_000_000;
+          if (hasModelTrig && hasUpperNonModelTrig) score += 2_000_000;
+          if (score > bestContainerScore) {
+            bestContainerScore = score;
+            level1ContainerEl = el;
+            level1Box = {
+              left: r.left,
+              top: r.top,
+              right: r.right,
+              bottom: r.bottom,
+            };
+          }
+        }
+
+        // Fallback container detection: vertically stacked pair of dropdown triggers above mainPill
+        let stackedPair: {
+          upper: (typeof candidatesAbove)[number];
+          lower: (typeof candidatesAbove)[number];
+        } | null = null;
+        const modelCands = candidatesAbove
+          .filter((c) => modelNameRe.test(c.info.text))
+          .sort((a, b) => b.rect.top - a.rect.top);
+
+        for (const mCand of modelCands) {
+          const upperCands = candidatesAbove
+            .filter(
+              (c) =>
+                !modelNameRe.test(c.info.text) &&
+                c.rect.top < mCand.rect.top - 4 &&
+                mCand.rect.top - c.rect.bottom <= 52 &&
+                Math.min(c.rect.right, mCand.rect.right) -
+                  Math.max(c.rect.left, mCand.rect.left) >=
+                  60,
+            )
+            .sort((a, b) => b.rect.top - a.rect.top);
+          if (upperCands.length > 0) {
+            stackedPair = { upper: upperCands[0], lower: mCand };
+            break;
+          }
+        }
+
+        let modelTrigger: ReturnType<typeof toRectObj> | null = null;
+        let ratioTrigger: ReturnType<typeof toRectObj> | null = null;
+
+        if (level1ContainerEl) {
+          const inner = candidatesAbove.filter((c) =>
+            level1ContainerEl!.contains(c.el),
+          );
+          const mInside = inner
+            .filter((c) => modelNameRe.test(c.info.text))
+            .sort((a, b) => b.rect.top - a.rect.top)[0];
+          if (mInside) {
+            modelTrigger = mInside.info;
+            const rInside = inner
+              .filter(
+                (c) =>
+                  !modelNameRe.test(c.info.text) &&
+                  c.rect.top < mInside.rect.top - 4 &&
+                  c.rect.bottom <= mInside.rect.top + 18,
+              )
+              .sort((a, b) => b.rect.top - a.rect.top)[0];
+            if (rInside) {
+              ratioTrigger = rInside.info;
+            }
+          } else {
+            const rOnly = inner
+              .filter((c) => ratioHintRe.test(c.info.text))
+              .sort((a, b) => a.rect.top - b.rect.top)[0];
+            if (rOnly) ratioTrigger = rOnly.info;
+          }
+        }
+
+        if ((!modelTrigger || !ratioTrigger) && stackedPair) {
+          modelTrigger = stackedPair.lower.info;
+          ratioTrigger = stackedPair.upper.info;
+          if (!level1Box) {
+            level1Box = {
+              left: Math.min(ratioTrigger.left, modelTrigger.left) - 12,
+              top: ratioTrigger.top - 12,
+              right: Math.max(ratioTrigger.right, modelTrigger.right) + 12,
+              bottom: modelTrigger.bottom + 42,
+            };
+          }
+        }
+
+        const level1Open = Boolean(level1Box && (modelTrigger || ratioTrigger));
+
+        // 6. Detect whether any Layer 2 floating menu/listbox is currently open above triggers
+        let level2Open = false;
+        const refTriggerTop = Math.max(
+          ratioTrigger?.top ?? 0,
+          modelTrigger?.top ?? 0,
+          mainPill.top - 80,
+        );
+        const level2Containers = Array.from(
+          document.querySelectorAll(
+            '[role="listbox"], [role="menu"], .flow-select-panel, [data-radix-popper-content-wrapper]',
+          ),
+        ) as HTMLElement[];
+        for (const el of level2Containers) {
+          if (!isVisible(el)) continue;
+          if (level1ContainerEl && el === level1ContainerEl) continue;
+          const r = el.getBoundingClientRect();
+          if (r.top < refTriggerTop && r.bottom <= mainPill.top + 20) {
+            const optCount = el.querySelectorAll(
+              '[role="option"], [role="menuitem"], [role="menuitemradio"], [role="radio"], mat-option, button, li',
+            ).length;
+            if (optCount >= 2) {
+              level2Open = true;
+              break;
+            }
+          }
+        }
+
+        return {
+          promptBox,
+          sendBox,
+          mainPill,
+          level1Open,
+          level1Box,
+          ratioTrigger,
+          modelTrigger,
+          level2Open,
+        };
+      })
+      .catch(() => ({
+        promptBox: null,
+        sendBox: null,
+        mainPill: null,
+        level1Open: false,
+        level1Box: null,
+        ratioTrigger: null,
+        modelTrigger: null,
+        level2Open: false,
+      }));
+  }
+
+  /**
+   * Finds the exact Layer-2 floating menu item ABOVE the clicked Layer-1 trigger,
+   * guaranteed never to collide with `mainPill` or the Layer-1 trigger itself.
+   */
+  private async findLevel2OptionPoint(
+    page: Page,
+    params: {
+      kind: 'model' | 'ratio';
+      targetValue: string;
+      triggerTop: number;
+      triggerBottom: number;
+      mainPillTop: number;
+      level1Box?: { left: number; top: number; right: number; bottom: number } | null;
+    },
+  ): Promise<{ cx: number; cy: number; text: string } | null> {
+    return page
+      .evaluate(
+        ({ kind, targetValue, triggerTop, triggerBottom, mainPillTop, level1Box }) => {
+          const vw = window.innerWidth || 1280;
+          const vh = window.innerHeight || 720;
+          const creditRe = /tín dụng|credits?/i;
+          const modelNameRe = /Nano\s*Banana|Imagen/i;
+
+          const norm = (s: string) =>
+            String(s || '')
+              .replace(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/gu, ' ')
+              .replace(
+                /\b(keyboard_arrow_down|arrow_drop_down|arrow_drop_up|expand_more|expand_less|check|crop|aspect_ratio|photo_size_select_large|crop_landscape|crop_portrait|crop_square)\b/gi,
+                ' ',
+              )
+              .replace(/[▼▾▲▴✓✔]/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim();
+
+          const isVisible = (el: Element): boolean => {
+            const st = window.getComputedStyle(el);
+            if (
+              st.display === 'none' ||
+              st.visibility === 'hidden' ||
+              parseFloat(st.opacity || '1') === 0
+            ) {
+              return false;
+            }
+            const r = el.getBoundingClientRect();
+            return (
+              r.width > 0 &&
+              r.height > 0 &&
+              r.bottom > 0 &&
+              r.right > 0 &&
+              r.left < vw &&
+              r.top < vh
+            );
+          };
+
+          const detectModelId = (raw: string): string => {
+            const clean = norm(raw).toLowerCase();
+            if (!clean) return 'unknown';
+            if (/\bnano\s*banana\s*2\s*lite\b/i.test(clean)) {
+              return 'nano_banana_2_lite';
+            }
+            if (/\bnano\s*banana\s*2\.1\b/i.test(clean)) {
+              return 'nano_banana_2_1';
+            }
+            if (/\bnano\s*banana\s*pro\b/i.test(clean)) {
+              return 'nano_banana_pro';
+            }
+            if (/\bimagen\s*4\b/i.test(clean)) {
+              return 'imagen_4';
+            }
+            return 'unknown';
+          };
+
+          const extractRatioToks = (raw: string): string[] => {
+            const n = norm(raw);
+            const res: string[] = [];
+            const re = /(?:^|[^\d:])(\d{1,2}:\d{1,2})(?=[^\d:]|$)/g;
+            let m: RegExpExecArray | null;
+            while ((m = re.exec(n)) !== null) {
+              res.push(m[1]);
+            }
+            return res;
+          };
+
+          const secondaryMap: Record<string, string[]> = {
+            '8:1': ['biểu ngữ rộng', 'wide banner'],
+            '4:1': ['toàn cảnh', 'panorama'],
+            '21:9': ['điện ảnh', 'cinematic'],
+            '16:9': ['màn hình rộng', 'widescreen', 'khung ngang', 'landscape'],
+            '1:8': ['hình chữ nhật đứng'],
+            '1:4': ['biểu ngữ dọc', 'tall banner'],
+            '9:16': ['tin bài', 'stories'],
+            '2:3': ['áp phích', 'poster'],
+            '3:4': ['chân dung', 'portrait'],
+            '4:5': ['bài đăng mạng xã hội'],
+            '1:1': ['ảnh đại diện', 'vuông', 'square'],
+          };
+
+          const cleanTarget = norm(targetValue);
+          const expectedModelId =
+            kind === 'model' ? detectModelId(cleanTarget) : 'unknown';
+          const wantOriginal =
+            kind === 'ratio' &&
+            (!cleanTarget ||
+              cleanTarget.toLowerCase() === 'gốc' ||
+              cleanTarget.toLowerCase() === 'original');
+
+          const candidates = Array.from(
+            document.querySelectorAll(
+              '[role="option"], [role="menuitem"], [role="menuitemradio"], [role="radio"], [data-radix-collection-item], mat-option, li, button, [role="button"], div',
+            ),
+          ) as HTMLElement[];
+
+          let best: { cx: number; cy: number; text: string; score: number } | null =
+            null;
+
+          for (const el of candidates) {
+            if (!isVisible(el)) continue;
+            if (el.closest('flow-editor-header, flow-navigation-rail')) continue;
+
+            const r = el.getBoundingClientRect();
+            // Atomic option box bounds (reject outer grids & full-screen overlays)
+            if (r.width < 38 || r.width > 390 || r.height < 22 || r.height > 96) {
+              continue;
+            }
+            // Must NOT touch mainPill at bottom
+            if (r.top >= mainPillTop - 16) continue;
+            // Must NOT click the Level-1 trigger row itself
+            if (
+              Math.abs(r.top - triggerTop) < 10 &&
+              Math.abs(r.bottom - triggerBottom) < 10
+            ) {
+              continue;
+            }
+            // Level 2 opens upward above the clicked trigger
+            if (r.bottom > triggerTop + 20) continue;
+
+            const isSemantic = el.matches(
+              '[role="option"], [role="menuitem"], [role="menuitemradio"], [role="radio"], [data-radix-collection-item], mat-option, button, [role="button"], li',
+            );
+            const inFloatingPortal = Boolean(
+              el.closest(
+                '[role="listbox"], [role="menu"], .flow-select-panel, [data-radix-popper-content-wrapper], .cdk-overlay-pane',
+              ),
+            );
+            if (!isSemantic) {
+              const cursor = window.getComputedStyle(el).cursor;
+              if (!inFloatingPortal && cursor !== 'pointer') continue;
+            }
+
+            const txt = norm(el.innerText || el.textContent || '');
+            if (!txt || txt.length > 75 || creditRe.test(txt)) continue;
+
+            if (kind === 'model') {
+              if (!modelNameRe.test(txt)) continue;
+              const actualId = detectModelId(txt);
+              if (expectedModelId !== 'unknown') {
+                if (actualId !== expectedModelId) continue;
+              } else if (!txt.toLowerCase().includes(cleanTarget.toLowerCase())) {
+                continue;
+              }
+            } else {
+              if (modelNameRe.test(txt)) continue;
+              const toks = extractRatioToks(txt);
+              if (toks.length > 1) continue;
+              if (wantOriginal) {
+                if (
+                  toks.length > 0 ||
+                  !/(?:^|[\s(])(gốc|original)(?:[\s)]|$)/i.test(txt)
+                ) {
+                  continue;
+                }
+              } else if (toks.length === 1) {
+                if (toks[0] !== cleanTarget) continue;
+              } else {
+                const kws = secondaryMap[cleanTarget] || [];
+                const low = txt.toLowerCase();
+                if (!kws.some((kw) => low.includes(kw))) continue;
+              }
+            }
+
+            let score = 0;
+            if (r.top < triggerTop - 4) score += 500;
+            if (inFloatingPortal) score += 300;
+            if (isSemantic) score += 200;
+            if (
+              level1Box &&
+              (r.bottom <= level1Box.top + 8 ||
+                r.right <= level1Box.left + 8 ||
+                r.left >= level1Box.right - 8)
+            ) {
+              score += 180;
+            }
+            // Smaller atomic item beats outer row wrapper of same semantic rank
+            score -= (r.width * r.height) / 1000;
+
+            if (!best || score > best.score) {
+              best = {
+                cx: r.left + r.width / 2,
+                cy: r.top + r.height / 2,
+                text: txt,
+                score,
+              };
+            }
+          }
+
+          return best ? { cx: best.cx, cy: best.cy, text: best.text } : null;
+        },
+        params,
+      )
+      .catch(() => null);
   }
 
   private async closePickerPopoverCleanly(
     page: Page,
-    ctrl: TaskController,
+    ctrl?: TaskController,
   ): Promise<void> {
-    if (await this.isPickerPopoverOpen(page)) {
-      await page
-        .evaluate(() => {
-          const bd = document.querySelector(
-            '.cdk-overlay-backdrop-showing, .cdk-overlay-backdrop',
-          ) as HTMLElement | null;
-          if (bd) bd.click();
-        })
-        .catch(() => undefined);
-      await this.interruptibleSleep(ctrl, 250);
-
-      if (await this.isPickerPopoverOpen(page)) {
-        await page.keyboard.press('Escape').catch(() => undefined);
-        await this.interruptibleSleep(ctrl, 200);
+    const pre = await this.inspectFlowPopoverState(page);
+    if (pre.level1Open || pre.level2Open) {
+      if (pre.promptBox) {
+        await this.physicalClickAt(
+          page,
+          pre.promptBox.left + Math.min(36, pre.promptBox.width * 0.25),
+          pre.promptBox.top + Math.min(18, pre.promptBox.height / 2),
+        ).catch(() => undefined);
+        await this.safeSleep(ctrl, 200);
       }
 
-      if (await this.isPickerPopoverOpen(page)) {
+      let after = await this.inspectFlowPopoverState(page);
+      if (after.level1Open || after.level2Open) {
+        await page.keyboard.press('Escape').catch(() => undefined);
+        await this.safeSleep(ctrl, 200);
+      }
+
+      after = await this.inspectFlowPopoverState(page);
+      if (after.level1Open || after.level2Open) {
+        await page.keyboard.press('Escape').catch(() => undefined);
+        await this.safeSleep(ctrl, 180);
+      }
+
+      after = await this.inspectFlowPopoverState(page);
+      if (after.level1Open || after.level2Open) {
         await page
           .evaluate(() => {
-            const expandedBtn = document.querySelector(
-              'flow-edit-image-prompt-box button[aria-expanded="true"]',
+            const bd = document.querySelector(
+              '.cdk-overlay-backdrop-showing, .cdk-overlay-backdrop',
             ) as HTMLElement | null;
-            if (expandedBtn) expandedBtn.click();
+            if (bd) bd.click();
           })
           .catch(() => undefined);
-        await this.interruptibleSleep(ctrl, 200);
+        await this.safeSleep(ctrl, 180);
       }
     }
     await this.closeFloatingMenusIfOpen(page);
   }
 
   /**
-   * Step A: Ensures the target Model is active. Selected on the first image,
-   * then only touched on subsequent images if the pill label visibly drifted.
+   * 4-Step Nested Popover Automation on `/edit/...`:
+   * 1) Open Level-1 Settings Popover via bottom `mainPill` (physical mouse click).
+   * 2) Inspect `modelTrigger` (bottom row in Level-1); skip if already matched, else open Level-2 Model list & select cleanly.
+   * 3) Inspect `ratioTrigger` (top row in Level-1, usually reset to "Gốc"); open Level-2 Ratio grid & select exact `16:9` (or target) + verify DOM state.
+   * 4) Cleanly close Popover by clicking prompt area / Escape before typing Prompt & clicking Send (`→`).
    */
-  private async ensureModelOnce(
+  async configureEditorModelAndAspectRatio(
     page: Page,
-    targetModel: string,
-    ctrl: TaskController,
-    isFirstImage: boolean,
-  ): Promise<{ ok: boolean; changed: boolean; modelLabel: string }> {
-    const cleanModel = (targetModel || 'Nano Banana Pro').trim();
-    const pill = await this.findComposerModelPill(page);
-
-    if (
-      !isFirstImage &&
-      pill.idx >= 0 &&
-      pill.text.toLowerCase().includes(cleanModel.toLowerCase())
-    ) {
-      return { ok: true, changed: false, modelLabel: cleanModel };
-    }
-
-    const opened = await this.openPickerPopoverSafely(page, ctrl);
-    if (!opened) {
-      return { ok: false, changed: false, modelLabel: cleanModel };
-    }
-
-    const panelContainer = page
-      .locator(
-        '.flow-model-picker-panel, .cdk-overlay-container .cdk-overlay-pane',
-      )
-      .last();
-    const modelDropdown = panelContainer
-      .locator('mat-select, [role="combobox"], button')
-      .filter({ hasText: /Nano|Imagen/i })
-      .first();
-
-    if (!(await modelDropdown.isVisible().catch(() => false))) {
-      return { ok: false, changed: false, modelLabel: cleanModel };
-    }
-
-    const currentDropTxt = (
-      await modelDropdown.innerText().catch(() => '')
-    ).trim();
-    if (currentDropTxt.toLowerCase().includes(cleanModel.toLowerCase())) {
-      return { ok: true, changed: false, modelLabel: cleanModel };
-    }
-
-    await modelDropdown
-      .click({ force: true, timeout: 3000 })
-      .catch(() => undefined);
-    await this.interruptibleSleep(ctrl, 350);
-
-    const option = page
-      .locator(
-        '.flow-select-panel [role="option"], .cdk-overlay-container mat-option, .cdk-overlay-container [role="option"], .cdk-overlay-container [role="menuitem"], .cdk-overlay-container button',
-      )
-      .filter({ hasText: new RegExp(cleanModel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') })
-      .first();
-
-    if (await option.isVisible().catch(() => false)) {
-      await option.click({ force: true, timeout: 3000 }).catch(() => undefined);
-      await this.interruptibleSleep(ctrl, 400);
-      return { ok: true, changed: true, modelLabel: cleanModel };
-    }
-
-    return { ok: false, changed: false, modelLabel: cleanModel };
-  }
-
-  private getAspectRatioLabelCandidates(targetAspectRatio: string): string[] {
-    const clean = (targetAspectRatio || '16:9').trim();
-    if (clean === '16:9') {
-      return ['16:9', 'Ngang (16:9)', 'Khung ngang', 'Landscape'];
-    }
-    if (clean === '9:16') {
-      return ['9:16', 'Dọc (9:16)', 'Khung dọc', 'Portrait'];
-    }
-    if (clean === '1:1') {
-      return ['1:1', 'Vuông', 'Square'];
-    }
-    if (clean === '4:3') {
-      return ['4:3', 'Ngang (4:3)'];
-    }
-    if (clean === '3:4') {
-      return ['3:4', 'Dọc (3:4)'];
-    }
-    return [clean];
-  }
-
-  /**
-   * Step B: Enforces and DOM-verifies the aspect ratio (`16:9` default) on EVERY image,
-   * because Google Flow resets the ratio when navigating to each Filmstrip thumbnail.
-   */
-  private async enforceAspectRatioEveryImage(
-    page: Page,
-    targetAspectRatio: string,
-    ctrl: TaskController,
+    params: {
+      targetModel: string;
+      targetAspectRatio: string;
+      isFirstImage?: boolean;
+      enforceAspectRatio?: boolean;
+      ctrl?: TaskController;
+    },
   ): Promise<{
     ok: boolean;
-    confirmed: boolean;
-    skippedOriginal: boolean;
-    reason?: string;
+    popoverOpened: boolean;
+    modelChanged: boolean;
+    modelConfirmed: boolean;
+    modelLabel: string;
+    ratioConfirmed: boolean;
+    ratioSkippedOriginal: boolean;
+    ratioPrevLabel: string;
+    ratioDisplayLabel: string;
+    summaryStepLog: string;
+    warning?: string;
   }> {
-    const cleanRatio = (targetAspectRatio || '').trim();
-    if (
-      !cleanRatio ||
-      cleanRatio === 'Gốc' ||
-      cleanRatio.toLowerCase() === 'original'
-    ) {
-      return { ok: true, confirmed: true, skippedOriginal: true };
+    const cleanModel = normalizePopoverText(params.targetModel || 'Nano Banana Pro') || 'Nano Banana Pro';
+    const cleanRatio = normalizePopoverText(params.targetAspectRatio || '16:9') || '16:9';
+    const ratioDisplayLabel = formatAspectRatioDisplayLabel(cleanRatio);
+    const enforceRatio = params.enforceAspectRatio !== false;
+    const wantOriginal = isOriginalAspectTarget(cleanRatio);
+    const ctrl = params.ctrl;
+
+    // Bước 1: Mở Khung Cài Đặt Tầng 1 bằng chuột vật lý vào mainPill
+    const ensureLevel1Open = async () => {
+      let state = await this.inspectFlowPopoverState(page);
+      if (state.level1Open && (state.ratioTrigger || state.modelTrigger)) {
+        return state;
+      }
+      if (!state.mainPill) return state;
+
+      for (let openTry = 0; openTry < 2; openTry++) {
+        if (ctrl) await this.checkPauseOrStop(ctrl);
+        const cur = await this.inspectFlowPopoverState(page);
+        if (cur.level1Open && (cur.ratioTrigger || cur.modelTrigger)) {
+          return cur;
+        }
+        if (!cur.mainPill) return cur;
+
+        await this.physicalClickAt(page, cur.mainPill.cx, cur.mainPill.cy).catch(
+          () => undefined,
+        );
+        await this.safeSleep(ctrl, 320);
+
+        for (let w = 0; w < 6; w++) {
+          state = await this.inspectFlowPopoverState(page);
+          if (state.level1Open && (state.ratioTrigger || state.modelTrigger)) {
+            return state;
+          }
+          await this.safeSleep(ctrl, 120);
+        }
+      }
+      return state;
+    };
+
+    let state = await ensureLevel1Open();
+    if (!state.level1Open) {
+      return {
+        ok: false,
+        popoverOpened: false,
+        modelChanged: false,
+        modelConfirmed: false,
+        modelLabel: cleanModel,
+        ratioConfirmed: false,
+        ratioSkippedOriginal: wantOriginal,
+        ratioPrevLabel: '',
+        ratioDisplayLabel,
+        summaryStepLog: 'Không mở được Popover cài đặt tầng 1',
+        warning: `Không mở được bảng cài đặt Google Flow để thiết lập ${cleanModel} / ${cleanRatio}.`,
+      };
     }
 
-    const candidates = this.getAspectRatioLabelCandidates(cleanRatio);
-    let lastReason = `Không tìm thấy tùy chọn khung "${cleanRatio}" trong bảng cấu hình.`;
+    // Bước 2: Kiểm tra & Chọn Model qua Dropdown Tầng 2 (CHỈ thao tác khi lệch Model)
+    let modelChanged = false;
+    let modelConfirmed = false;
+    const modelTrigText = state.modelTrigger?.text || '';
+    if (modelTrigText && matchesTargetModel(modelTrigText, cleanModel)) {
+      modelConfirmed = true;
+    } else if (state.modelTrigger && state.mainPill) {
+      for (let mTry = 0; mTry < 2; mTry++) {
+        if (ctrl) await this.checkPauseOrStop(ctrl);
+        state = await ensureLevel1Open();
+        if (!state.modelTrigger || !state.mainPill) break;
 
-    for (let attempt = 0; attempt < 3; attempt++) {
-      await this.checkPauseOrStop(ctrl);
-      const opened = await this.openPickerPopoverSafely(page, ctrl);
-      if (!opened) {
-        lastReason = 'Không mở được Popover cấu hình Google Flow.';
-        await this.interruptibleSleep(ctrl, 300);
-        continue;
-      }
-
-      const inspectAndMaybeClick = async (doClick: boolean) =>
-        page
-          .evaluate(
-            ({ labels, wantClick }) => {
-              const container = document.querySelector('.cdk-overlay-container');
-              if (!container) {
-                return { found: false, active: false, matchedText: '' };
-              }
-
-              const norm = (s: string) => s.replace(/\s+/g, ' ').trim();
-              const isMatch = (txt: string) => {
-                const lower = norm(txt).toLowerCase();
-                if (!lower || lower.length > 60) return false;
-                return labels.some((lbl) => lower.includes(lbl.toLowerCase()));
-              };
-
-              const isElActive = (el: HTMLElement): boolean => {
-                const ariaChecked = el.getAttribute('aria-checked');
-                const ariaSelected = el.getAttribute('aria-selected');
-                const ariaPressed = el.getAttribute('aria-pressed');
-                const dataState = (
-                  el.getAttribute('data-state') || ''
-                ).toLowerCase();
-                const cls = (el.className || '').toString().toLowerCase();
-                if (
-                  ariaChecked === 'true' ||
-                  ariaSelected === 'true' ||
-                  ariaPressed === 'true' ||
-                  dataState === 'checked' ||
-                  dataState === 'on' ||
-                  dataState === 'active' ||
-                  cls.includes('mat-button-toggle-checked') ||
-                  /\b(active|selected|checked)\b/.test(cls)
-                ) {
-                  return true;
-                }
-                const hostToggle = el.closest('mat-button-toggle');
-                if (
-                  hostToggle &&
-                  (hostToggle.className || '')
-                    .toLowerCase()
-                    .includes('mat-button-toggle-checked')
-                ) {
-                  return true;
-                }
-                return false;
-              };
-
-              const controls = Array.from(
-                container.querySelectorAll(
-                  'mat-button-toggle button, mat-button-toggle, button, [role="radio"], [role="tab"], [role="button"]',
-                ),
-              ) as HTMLElement[];
-
-              // Duyệt từ cuối lên để ưu tiên nút trong popover mới mở nhất
-              for (let i = controls.length - 1; i >= 0; i--) {
-                const el = controls[i];
-                const r = el.getBoundingClientRect();
-                if (r.width <= 0 || r.height <= 0) continue;
-                // Không nhầm với nút dropdown chọn model
-                const txt = norm(el.innerText || el.textContent || '');
-                if (/Nano|Imagen/i.test(txt)) continue;
-                if (!isMatch(txt)) continue;
-
-                const active = isElActive(el);
-                if (!active && wantClick) {
-                  el.click();
-                }
-                return { found: true, active, matchedText: txt };
-              }
-              return { found: false, active: false, matchedText: '' };
-            },
-            { labels: candidates, wantClick: doClick },
-          )
-          .catch(() => ({ found: false, active: false, matchedText: '' }));
-
-      // 1. Kiểm tra trước trên các nút/tab chọn khung hình trực tiếp
-      const preCheck = await inspectAndMaybeClick(false);
-      if (preCheck.found && preCheck.active) {
-        return { ok: true, confirmed: true, skippedOriginal: false };
-      }
-
-      if (preCheck.found && !preCheck.active) {
-        // Click bằng Playwright Locator lẫn JS click để chắc chắn kích hoạt Ripple/Angular state
-        const ratioBtn = page
-          .locator(
-            '.cdk-overlay-container mat-button-toggle, .cdk-overlay-container button, .cdk-overlay-container [role="radio"], .cdk-overlay-container [role="tab"], .cdk-overlay-container [role="button"]',
-          )
-          .filter({ hasText: cleanRatio })
-          .last();
-
-        if (await ratioBtn.isVisible().catch(() => false)) {
-          try {
-            await ratioBtn.click({ force: true, timeout: 3000 });
-          } catch {
-            await inspectAndMaybeClick(true);
-          }
-        } else {
-          await inspectAndMaybeClick(true);
+        if (matchesTargetModel(state.modelTrigger.text, cleanModel)) {
+          modelConfirmed = true;
+          break;
         }
 
-        await this.interruptibleSleep(ctrl, 250);
-        const postCheck = await inspectAndMaybeClick(false);
-        if (postCheck.found && postCheck.active) {
-          return { ok: true, confirmed: true, skippedOriginal: false };
-        }
-        lastReason = `Đã bấm "${preCheck.matchedText || cleanRatio}" nhưng trạng thái active trên DOM chưa bật.`;
-      } else {
-        // 2. Fallback: trường hợp Google Flow đặt tỷ lệ khung hình trong dropdown/combobox riêng
-        const ratioCombo = page
-          .locator(
-            '.cdk-overlay-container mat-select, .cdk-overlay-container [role="combobox"]',
-          )
-          .filter({
-            hasNotText: /Nano|Imagen/i,
-          })
-          .first();
+        await this.physicalClickAt(
+          page,
+          state.modelTrigger.cx,
+          state.modelTrigger.cy,
+        ).catch(() => undefined);
+        await this.safeSleep(ctrl, 320);
 
-        if (await ratioCombo.isVisible().catch(() => false)) {
-          const comboTxt = (await ratioCombo.innerText().catch(() => '')).trim();
+        let modelOpt: { cx: number; cy: number; text: string } | null = null;
+        for (let w = 0; w < 4; w++) {
+          modelOpt = await this.findLevel2OptionPoint(page, {
+            kind: 'model',
+            targetValue: cleanModel,
+            triggerTop: state.modelTrigger.top,
+            triggerBottom: state.modelTrigger.bottom,
+            mainPillTop: state.mainPill.top,
+            level1Box: state.level1Box,
+          });
+          if (modelOpt) break;
+          await this.safeSleep(ctrl, 90);
+        }
+
+        if (modelOpt) {
+          await this.physicalClickAt(page, modelOpt.cx, modelOpt.cy).catch(
+            () => undefined,
+          );
+          await this.safeSleep(ctrl, 360);
+          modelChanged = true;
+          state = await ensureLevel1Open();
           if (
-            candidates.some((c) =>
-              comboTxt.toLowerCase().includes(c.toLowerCase()),
-            )
+            state.modelTrigger &&
+            matchesTargetModel(state.modelTrigger.text, cleanModel)
           ) {
-            return { ok: true, confirmed: true, skippedOriginal: false };
-          }
-          await ratioCombo.click({ force: true, timeout: 3000 }).catch(() => undefined);
-          await this.interruptibleSleep(ctrl, 300);
-
-          const opt = page
-            .locator(
-              '.cdk-overlay-container mat-option, .cdk-overlay-container [role="option"], .cdk-overlay-container [role="menuitem"]',
-            )
-            .filter({ hasText: cleanRatio })
-            .first();
-          if (await opt.isVisible().catch(() => false)) {
-            await opt.click({ force: true, timeout: 3000 }).catch(() => undefined);
-            await this.interruptibleSleep(ctrl, 250);
-            const afterComboTxt = (
-              await ratioCombo.innerText().catch(() => '')
-            ).trim();
-            if (
-              candidates.some((c) =>
-                afterComboTxt.toLowerCase().includes(c.toLowerCase()),
-              )
-            ) {
-              return { ok: true, confirmed: true, skippedOriginal: false };
-            }
+            modelConfirmed = true;
+            break;
           }
         }
       }
-
-      await this.interruptibleSleep(ctrl, 250);
     }
+
+    // Bước 3: Mở Ô Khung Ảnh (Ô trên trong Tầng 1) & Chọn `16:9` (hoặc tỷ lệ mục tiêu)
+    let ratioConfirmed = false;
+    let ratioSkippedOriginal = false;
+    let ratioPrevLabel = state.ratioTrigger?.text || 'Gốc';
+    let lastRatioReason = '';
+
+    if (enforceRatio) {
+      for (let rTry = 0; rTry < 3; rTry++) {
+        if (ctrl) await this.checkPauseOrStop(ctrl);
+        state = await ensureLevel1Open();
+        if (!state.ratioTrigger || !state.mainPill) {
+          lastRatioReason =
+            'Không tìm thấy ô chọn Khung ảnh (Ô trên) trong bảng cài đặt Tầng 1.';
+          await this.safeSleep(ctrl, 250);
+          continue;
+        }
+
+        if (rTry === 0) {
+          ratioPrevLabel = state.ratioTrigger.text || 'Gốc';
+        }
+
+        if (matchesTargetAspectRatio(state.ratioTrigger.text, cleanRatio)) {
+          ratioConfirmed = true;
+          ratioSkippedOriginal = wantOriginal;
+          break;
+        }
+
+        await this.physicalClickAt(
+          page,
+          state.ratioTrigger.cx,
+          state.ratioTrigger.cy,
+        ).catch(() => undefined);
+        await this.safeSleep(ctrl, 320);
+
+        let ratioOpt: { cx: number; cy: number; text: string } | null = null;
+        for (let w = 0; w < 5; w++) {
+          ratioOpt = await this.findLevel2OptionPoint(page, {
+            kind: 'ratio',
+            targetValue: cleanRatio,
+            triggerTop: state.ratioTrigger.top,
+            triggerBottom: state.ratioTrigger.bottom,
+            mainPillTop: state.mainPill.top,
+            level1Box: state.level1Box,
+          });
+          if (ratioOpt) break;
+          await this.safeSleep(ctrl, 85);
+        }
+
+        if (!ratioOpt) {
+          lastRatioReason = `Không tìm thấy tùy chọn "${ratioDisplayLabel}" trong lưới Khung ảnh Tầng 2.`;
+          await this.safeSleep(ctrl, 220);
+          continue;
+        }
+
+        await this.physicalClickAt(page, ratioOpt.cx, ratioOpt.cy).catch(
+          () => undefined,
+        );
+        await this.safeSleep(ctrl, 360);
+
+        // Kiểm chứng bắt buộc trạng thái ô Khung ảnh trên Tầng 1 (nếu Tầng 1 tự đóng thì mở lại kiểm tra)
+        let after = await this.inspectFlowPopoverState(page);
+        if (!after.level1Open || !after.ratioTrigger) {
+          after = await ensureLevel1Open();
+        }
+        if (
+          after.ratioTrigger &&
+          matchesTargetAspectRatio(after.ratioTrigger.text, cleanRatio)
+        ) {
+          ratioConfirmed = true;
+          ratioSkippedOriginal = wantOriginal;
+          break;
+        }
+        lastRatioReason = `Đã bấm "${ratioOpt.text}" nhưng ô Tầng 1 vẫn hiển thị "${
+          after.ratioTrigger?.text || 'không rõ'
+        }".`;
+      }
+    } else {
+      ratioConfirmed = true;
+      ratioSkippedOriginal = wantOriginal;
+    }
+
+    // Bước 4: Đóng gọn Popover để lộ vùng nhập Prompt & nút Gửi (→)
+    await this.closePickerPopoverCleanly(page, ctrl);
+
+    const modelSummary = modelChanged
+      ? modelConfirmed
+        ? `Chọn Model (${cleanModel})`
+        : `Chưa xác nhận Model (${cleanModel})`
+      : modelConfirmed
+        ? `Model giữ nguyên (${cleanModel})`
+        : `Model (${cleanModel})`;
+
+    const ratioSummary = !enforceRatio
+      ? 'Giữ khung hiện tại'
+      : wantOriginal
+        ? ratioConfirmed
+          ? `Giữ khung "${ratioPrevLabel || 'Gốc'}"`
+          : `Chưa xác nhận khung "Gốc"`
+        : ratioConfirmed
+          ? matchesTargetAspectRatio(ratioPrevLabel, cleanRatio)
+            ? `Khung giữ sẵn "${ratioDisplayLabel}"`
+            : `Mở ô "${ratioPrevLabel || 'Gốc'}" chọn khung "${ratioDisplayLabel}" thành công`
+          : `Chưa xác nhận chọn khung "${ratioDisplayLabel}"`;
+
+    const summaryStepLog = `Đã mở bảng cài đặt → ${modelSummary} → ${ratioSummary}`;
 
     return {
-      ok: false,
-      confirmed: false,
-      skippedOriginal: false,
-      reason: lastReason,
+      ok: (modelConfirmed || !state.modelTrigger) && ratioConfirmed,
+      popoverOpened: true,
+      modelChanged,
+      modelConfirmed,
+      modelLabel: cleanModel,
+      ratioConfirmed,
+      ratioSkippedOriginal,
+      ratioPrevLabel,
+      ratioDisplayLabel,
+      summaryStepLog,
+      warning: !ratioConfirmed && lastRatioReason ? lastRatioReason : undefined,
     };
   }
 
@@ -3790,6 +4429,7 @@ export class GoogleFlowService {
     modelChanged?: boolean;
     ratioConfirmed?: boolean;
     ratioSkippedOriginal?: boolean;
+    configSummaryLog?: string;
     preSubmitSnapshot?: PreSubmitSnapshot;
   }> {
     if (!(await this.isInEditorView(page))) {
@@ -3818,59 +4458,41 @@ export class GoogleFlowService {
     const targetModel = config.model || 'Nano Banana Pro';
     const targetRatio = config.aspectRatio || '16:9';
 
-    // Bước A: Chọn Model TRƯỚC (ảnh đầu hoặc nếu bị lệch tên Model)
+    // Bước A+B+C: Quy trình 4 bước Popover lồng 2 tầng -> mở Tầng 1 -> kiểm/chọn Model Tầng 2 -> bắt buộc chọn Khung ảnh Tầng 2 -> đóng gọn
     let modelChanged = false;
+    let ratioConfirmed = false;
+    let ratioSkippedOriginal = false;
+    let configSummaryLog = '';
     try {
-      const modelRes = await this.ensureModelOnce(
-        page,
+      const cfgRes = await this.configureEditorModelAndAspectRatio(page, {
         targetModel,
+        targetAspectRatio: targetRatio,
+        isFirstImage: imageOrderIndex === 1,
+        enforceAspectRatio: config.enforceAspectRatioPerImage !== false,
         ctrl,
-        imageOrderIndex === 1,
-      );
-      modelChanged = modelRes.changed;
-      if (modelChanged) {
-        await this.interruptibleSleep(ctrl, 400);
+      });
+      modelChanged = cfgRes.modelChanged;
+      ratioConfirmed = cfgRes.ratioConfirmed;
+      ratioSkippedOriginal = cfgRes.ratioSkippedOriginal;
+      configSummaryLog = cfgRes.summaryStepLog;
+
+      if (cfgRes.warning) {
+        this.addLog(
+          'task1',
+          'warn',
+          `⚠️ [Ảnh #${imageOrderIndex}] ${cfgRes.warning} ("${imageName}")`,
+        );
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.addLog(
         'task1',
         'warn',
-        `⚠️ Cảnh báo chọn Model (${targetModel}) trên "${imageName}": ${msg}`,
+        `⚠️ [Ảnh #${imageOrderIndex}] Lỗi khi cấu hình (${targetModel} • ${targetRatio}) trên "${imageName}": ${msg}`,
       );
+      await this.closePickerPopoverCleanly(page, ctrl).catch(() => undefined);
     }
 
-    // Bước B: Chọn & xác nhận lại Khung ảnh (mặc định 16:9) trên MỌI TẤM ẢNH SAU KHI MODEL ĐÃ ỔN ĐỊNH
-    let ratioConfirmed = false;
-    let ratioSkippedOriginal = false;
-    if (config.enforceAspectRatioPerImage !== false) {
-      try {
-        const ratioRes = await this.enforceAspectRatioEveryImage(
-          page,
-          targetRatio,
-          ctrl,
-        );
-        ratioConfirmed = ratioRes.confirmed;
-        ratioSkippedOriginal = ratioRes.skippedOriginal;
-        if (!ratioRes.confirmed && !ratioRes.skippedOriginal) {
-          this.addLog(
-            'task1',
-            'warn',
-            `⚠️ [Ảnh #${imageOrderIndex}] Cảnh báo chưa xác nhận được khung ${targetRatio} cho "${imageName}": ${ratioRes.reason || 'Unknown'}`,
-          );
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        this.addLog(
-          'task1',
-          'warn',
-          `⚠️ [Ảnh #${imageOrderIndex}] Lỗi khi ép khung ${targetRatio} trên "${imageName}": ${msg}`,
-        );
-      }
-    }
-
-    // Bước C: Đóng sạch Popover cấu hình trước khi focus ô Prompt & bấm Gửi
-    await this.closePickerPopoverCleanly(page, ctrl);
     if (!(await this.isInEditorView(page))) {
       return { ok: false, driftedOut: true };
     }
@@ -3934,6 +4556,7 @@ export class GoogleFlowService {
           modelChanged,
           ratioConfirmed,
           ratioSkippedOriginal,
+          configSummaryLog,
           preSubmitSnapshot,
         };
       }
@@ -3968,6 +4591,7 @@ export class GoogleFlowService {
             modelChanged,
             ratioConfirmed,
             ratioSkippedOriginal,
+            configSummaryLog,
             preSubmitSnapshot,
           };
         }
@@ -3979,6 +4603,7 @@ export class GoogleFlowService {
       modelChanged,
       ratioConfirmed,
       ratioSkippedOriginal,
+      configSummaryLog,
     };
   }
 
@@ -4040,18 +4665,16 @@ export class GoogleFlowService {
       : submitRes.ratioConfirmed
         ? `Chọn khung ${usedRatio} (Đã xác nhận)`
         : `Khung ${usedRatio} (Chưa xác nhận DOM)`;
+    const stepSummary =
+      submitRes.configSummaryLog || `${usedModel} • ${ratioStatus}`;
 
     // Nếu tắt Chế độ An Toàn -> giữ nguyên 100% hành vi liên hoàn nhanh cũ
     if (!safeWaitMode || !submitRes.preSubmitSnapshot) {
       this.task1State.processed += 1;
-      const prefix =
-        imgNum === 1 || submitRes.modelChanged
-          ? `[Ảnh ${this.task1State.processed}/${totalLabel}] Đã thiết lập Model: ${usedModel} + ${ratioStatus}`
-          : `[Ảnh ${this.task1State.processed}/${totalLabel}] Giữ nguyên Model (${usedModel}) • Đã chọn lại ${usedRatio} (${submitRes.ratioConfirmed ? 'Đã xác nhận' : submitRes.ratioSkippedOriginal ? 'Khung gốc' : 'Chưa xác nhận DOM'})`;
       this.addLog(
         'task1',
         'success',
-        `✅ [${phaseLabel}] ${prefix} → Đã gửi Prompt ("${imageName}")`,
+        `✅ [${phaseLabel}] [Ảnh ${this.task1State.processed}/${totalLabel}] ${stepSummary} → Đã gửi Prompt ("${imageName}")`,
       );
       this.gateway.emitTask1({ ...this.task1State });
       await this.interruptibleSleep(
@@ -4065,7 +4688,7 @@ export class GoogleFlowService {
     this.addLog(
       'task1',
       'info',
-      `🛡️ [${phaseLabel}] Đã gửi Prompt #${imgNum} "${imageName}" (${usedModel} • ${ratioStatus}), bắt đầu đợi tạo xong 100%...`,
+      `🛡️ [${phaseLabel}] [Ảnh ${imgNum}/${totalLabel}] ${stepSummary} → Đã gửi Prompt ("${imageName}"), bắt đầu đợi tạo xong 100%...`,
     );
 
     let waitRes = await this.waitForCurrentImageGenerationComplete(

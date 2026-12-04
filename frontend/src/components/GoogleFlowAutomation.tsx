@@ -123,7 +123,17 @@ function toStudioAspectRatio(
   ratio: FlowTask1Config['aspectRatio'],
 ): StudioAspectRatio {
   if (ratio === 'Gốc') return 'original';
-  return ratio;
+  if (
+    ratio === '16:9' ||
+    ratio === '4:3' ||
+    ratio === '3:2' ||
+    ratio === '1:1' ||
+    ratio === '9:16' ||
+    ratio === '3:4'
+  ) {
+    return ratio;
+  }
+  return '16:9';
 }
 
 interface SavedTask1Settings {
@@ -1488,8 +1498,11 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
                       onChange={(e) => setModel(e.target.value)}
                       className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900"
                     >
-                      <option value="Nano Banana Pro">Nano Banana Pro</option>
-                      <option value="Nano Banana 2.1">Nano Banana 2.1</option>
+                      <option value="Nano Banana Pro">🍌 Nano Banana Pro</option>
+                      <option value="Nano Banana 2 Lite">
+                        🍌 Nano Banana 2 Lite
+                      </option>
+                      <option value="Nano Banana 2.1">🍌 Nano Banana 2.1</option>
                       <option value="Imagen 4">Imagen 4</option>
                     </select>
                   </label>
@@ -1508,12 +1521,14 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
                       }
                       className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900"
                     >
-                      <option value="16:9">16:9 (Mặc định)</option>
-                      <option value="Gốc">Gốc</option>
-                      <option value="4:3">4:3</option>
-                      <option value="1:1">1:1</option>
-                      <option value="3:4">3:4</option>
-                      <option value="9:16">9:16</option>
+                      <option value="16:9">16:9 Màn hình rộng (Mặc định)</option>
+                      <option value="Gốc">Gốc (Original)</option>
+                      <option value="3:2">3:2 Ảnh</option>
+                      <option value="4:3">4:3 TV</option>
+                      <option value="21:9">21:9 Điện ảnh</option>
+                      <option value="1:1">1:1 Ảnh đại diện</option>
+                      <option value="3:4">3:4 Chân dung</option>
+                      <option value="9:16">9:16 Tin bài</option>
                     </select>
                   </label>
 

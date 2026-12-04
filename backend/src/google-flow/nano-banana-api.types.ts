@@ -2,9 +2,17 @@ import { SceneCategoryKey } from '../image-tools/scene-classifier.types';
 
 export type BananaSlot = 'banana_pro' | 'banana_2_1';
 
-export type BananaRoutingMode = 'smart_hybrid' | 'eco_2_1' | 'quality_pro';
+export type BananaRoutingMode =
+  | 'smart_hybrid'
+  | 'eco_2_1'
+  | 'eco_2_lite'
+  | 'quality_pro';
 
-export type FolderModelOverride = 'auto' | 'banana_2_1' | 'banana_pro';
+export type FolderModelOverride =
+  | 'auto'
+  | 'banana_2_1'
+  | 'banana_2_lite'
+  | 'banana_pro';
 
 export type StudioAspectRatio =
   | '16:9'

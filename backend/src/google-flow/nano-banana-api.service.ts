@@ -1013,7 +1013,10 @@ export class NanoBananaApiService {
     if (this.state.budgetDowngraded) {
       return 'banana_2_1';
     }
-    if (task.folderConfig.modelOverride === 'banana_2_1') {
+    if (
+      task.folderConfig.modelOverride === 'banana_2_1' ||
+      task.folderConfig.modelOverride === 'banana_2_lite'
+    ) {
       return 'banana_2_1';
     }
     if (task.folderConfig.modelOverride === 'banana_pro') {
@@ -1023,7 +1026,7 @@ export class NanoBananaApiService {
       return 'banana_pro';
     }
 
-    if (routingMode === 'eco_2_1') {
+    if (routingMode === 'eco_2_1' || routingMode === 'eco_2_lite') {
       return 'banana_2_1';
     }
     if (routingMode === 'quality_pro') {

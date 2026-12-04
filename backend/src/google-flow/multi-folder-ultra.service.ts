@@ -568,8 +568,9 @@ export class MultiFolderUltraService {
   }
 
   /**
-   * Selects Model FIRST (if drifted) -> waits 400ms -> selects Aspect Ratio SECOND
-   * with popover state & DOM active-state verification before closing.
+   * Delegates to GoogleFlowService's 2-level nested Popover automation:
+   * opens Settings Popover -> verifies/selects Model (if drifted) -> opens
+   * Ratio dropdown ("Gốc") and selects target aspect ratio (`16:9` default) -> closes cleanly.
    */
   async ensureFlowModelAndAspectRatio(
     page: Page,
@@ -577,134 +578,23 @@ export class MultiFolderUltraService {
     targetAspectRatio: string,
   ): Promise<void> {
     if (!/\/edit\//i.test(page.url())) return;
-
-    try {
-      const pillInfo = await page
-        .evaluate(() => {
-          const excludedRe = /Chào\s+|Mô tả mục tiêu|What are we making/i;
-          const btns = Array.from(
-            document.querySelectorAll('button, [role="button"]'),
-          );
-          for (let i = 0; i < btns.length; i++) {
-            const b = btns[i] as HTMLElement;
-            if (b.closest('.cdk-overlay-container, flow-editor-header')) {
-              continue;
-            }
-            const r = b.getBoundingClientRect();
-            if (r.width <= 0 || r.height <= 0) continue;
-            const txt = (b.innerText || b.textContent || '').trim();
-            if (!/Nano Banana|Imagen/i.test(txt)) continue;
-
-            let excluded = false;
-            let parent: HTMLElement | null = b.parentElement;
-            for (let d = 0; d < 6 && parent; d++) {
-              const pTxt = (parent.innerText || parent.textContent || '').trim();
-              if (excludedRe.test(pTxt)) {
-                excluded = true;
-                break;
-              }
-              parent = parent.parentElement;
-            }
-            if (!excluded) return { idx: i, text: txt };
-          }
-          return { idx: -1, text: '' };
-        })
-        .catch(() => ({ idx: -1, text: '' }));
-
-      if (pillInfo.idx < 0) return;
-
-      const currentNorm = pillInfo.text.toLowerCase();
-      const wantsModelNorm = targetModel.toLowerCase();
-      const modelAlreadyOk = currentNorm.includes(wantsModelNorm);
-      const wantsRatio =
-        Boolean(targetAspectRatio) && targetAspectRatio !== 'Gốc';
-
-      const panel = page
-        .locator(
-          '.cdk-overlay-container .flow-model-picker-panel, .cdk-overlay-container [role="dialog"], .cdk-overlay-container [role="menu"]',
-        )
-        .first();
-      if (!(await panel.isVisible().catch(() => false))) {
-        const pillBtn = page.locator('button, [role="button"]').nth(pillInfo.idx);
-        await pillBtn.click({ force: true, timeout: 4000 }).catch(() => undefined);
-        await new Promise((r) => setTimeout(r, 400));
-        await panel.waitFor({ state: 'visible', timeout: 3000 }).catch(() => undefined);
-      }
-
-      // 1. Chọn Model TRƯỚC (nếu chưa khớp) -> chờ 400ms để Flow ổn định
-      if (targetModel && !modelAlreadyOk) {
-        const modelDropdown = page
-          .locator('.cdk-overlay-container mat-select, .cdk-overlay-container [role="combobox"], .cdk-overlay-container .flow-model-picker-panel button')
-          .filter({ hasText: /Nano Banana|Imagen|arrow_drop_down/i })
-          .first();
-        if (await modelDropdown.isVisible({ timeout: 1000 }).catch(() => false)) {
-          await modelDropdown.click({ force: true }).catch(() => undefined);
-          await new Promise((r) => setTimeout(r, 350));
-          const opt = page
-            .locator('.cdk-overlay-container [role="option"], .cdk-overlay-container mat-option, .cdk-overlay-container [role="menuitem"], .cdk-overlay-container button')
-            .filter({ hasText: targetModel })
-            .last();
-          if (await opt.isVisible({ timeout: 1200 }).catch(() => false)) {
-            await opt.click({ force: true }).catch(() => undefined);
-            await new Promise((r) => setTimeout(r, 400));
-          }
-        }
-      }
-
-      // 2. Chọn Khung hình SAU khi Model đã ổn định + xác nhận trạng thái active
-      if (wantsRatio) {
-        for (let attempt = 0; attempt < 2; attempt++) {
-          const isRatioActive = await page
-            .evaluate((ratio) => {
-              const c = document.querySelector('.cdk-overlay-container');
-              if (!c) return false;
-              const btns = Array.from(
-                c.querySelectorAll('mat-button-toggle, button, [role="radio"], [role="tab"]'),
-              ) as HTMLElement[];
-              for (const b of btns) {
-                const t = (b.innerText || b.textContent || '').trim();
-                if (!t.includes(ratio) || /Nano|Imagen/i.test(t)) continue;
-                const active =
-                  b.getAttribute('aria-checked') === 'true' ||
-                  b.getAttribute('aria-selected') === 'true' ||
-                  b.getAttribute('aria-pressed') === 'true' ||
-                  ['checked', 'on', 'active'].includes(
-                    (b.getAttribute('data-state') || '').toLowerCase(),
-                  ) ||
-                  (b.className || '').toString().includes('mat-button-toggle-checked');
-                if (active) return true;
-              }
-              return false;
-            }, targetAspectRatio)
-            .catch(() => false);
-
-          if (isRatioActive) break;
-
-          const ratioBtn = page
-            .locator(
-              '.cdk-overlay-container mat-button-toggle, .cdk-overlay-container button, .cdk-overlay-container [role="radio"], .cdk-overlay-container [role="tab"], .cdk-overlay-container [role="button"]',
-            )
-            .filter({ hasText: targetAspectRatio })
-            .last();
-          if (await ratioBtn.isVisible({ timeout: 1000 }).catch(() => false)) {
-            await ratioBtn.click({ force: true }).catch(() => undefined);
-            await new Promise((r) => setTimeout(r, 250));
-          }
-        }
-      }
-
-      await page
-        .evaluate(() => {
-          const bd = document.querySelector(
-            '.cdk-overlay-backdrop-showing, .cdk-overlay-backdrop',
-          ) as HTMLElement | null;
-          if (bd) bd.click();
-        })
-        .catch(() => undefined);
-      await page.keyboard.press('Escape').catch(() => undefined);
-      await new Promise((r) => setTimeout(r, 250));
-    } catch {
-      // startTask1 enforces model + aspectRatio per image
+    const res = await this.googleFlowService.configureEditorModelAndAspectRatio(
+      page,
+      {
+        targetModel,
+        targetAspectRatio,
+        isFirstImage: true,
+        enforceAspectRatio: true,
+      },
+    );
+    if (res.summaryStepLog) {
+      this.addLog(
+        res.ratioConfirmed ? 'info' : 'warn',
+        `🎛️ [Chuẩn bị khung] ${res.summaryStepLog}`,
+      );
+    }
+    if (res.warning) {
+      this.addLog('warn', `⚠️ ${res.warning}`);
     }
   }
 
@@ -867,8 +757,10 @@ export class MultiFolderUltraService {
     config: MultiStationConfig,
   ): string {
     if (folder.modelOverride === 'banana_pro') return 'Nano Banana Pro';
+    if (folder.modelOverride === 'banana_2_lite') return 'Nano Banana 2 Lite';
     if (folder.modelOverride === 'banana_2_1') return 'Nano Banana 2.1';
     if (config.routingMode === 'quality_pro') return 'Nano Banana Pro';
+    if (config.routingMode === 'eco_2_lite') return 'Nano Banana 2 Lite';
     if (config.routingMode === 'eco_2_1') return 'Nano Banana 2.1';
     return PRO_CORE_CATEGORIES.has(folder.category)
       ? 'Nano Banana Pro'
@@ -879,6 +771,7 @@ export class MultiFolderUltraService {
     if (
       ratio === '16:9' ||
       ratio === '4:3' ||
+      ratio === '3:2' ||
       ratio === '1:1' ||
       ratio === '3:4' ||
       ratio === '9:16'

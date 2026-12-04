@@ -599,7 +599,9 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
                 ? '⚖️ Smart Hybrid (Pro phòng chính + 2.1 phòng phụ)'
                 : config.routingMode === 'quality_pro'
                   ? '💎 100% Nano Banana Pro'
-                  : '⚡ 100% Nano Banana 2.1'}
+                  : config.routingMode === 'eco_2_lite'
+                    ? '🍌 100% Nano Banana 2 Lite'
+                    : '⚡ 100% Nano Banana 2.1'}
             </span>
             <span
               className={`rounded-lg border px-2.5 py-1 font-semibold ${
@@ -805,6 +807,9 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
                     ⚖️ Smart Hybrid (Pro chính + 2.1 phụ)
                   </option>
                   <option value="quality_pro">💎 100% Nano Banana Pro</option>
+                  <option value="eco_2_lite">
+                    🍌 100% Nano Banana 2 Lite
+                  </option>
                   <option value="eco_2_1">⚡ 100% Nano Banana 2.1</option>
                 </select>
               </label>
@@ -1074,6 +1079,9 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
                             {row.recommendedSlot === 'banana_pro' ? 'Pro' : '2.1'})
                           </option>
                           <option value="banana_pro">💎 Nano Banana Pro</option>
+                          <option value="banana_2_lite">
+                            🍌 Nano Banana 2 Lite
+                          </option>
                           <option value="banana_2_1">⚡ Nano Banana 2.1</option>
                         </select>
 

@@ -21,7 +21,18 @@ export interface FlowTask1Config {
   targetTabId?: string;
   prompt: string;
   model: string;
-  aspectRatio: 'Gốc' | '16:9' | '4:3' | '1:1' | '3:4' | '9:16';
+  aspectRatio:
+    | 'Gốc'
+    | '16:9'
+    | '4:3'
+    | '3:2'
+    | '1:1'
+    | '3:4'
+    | '9:16'
+    | '21:9'
+    | '5:4'
+    | '4:5'
+    | '2:3';
   delayMs: number;
   skipAiAndExisting: boolean;
   startFromFirstInFilmstrip?: boolean;

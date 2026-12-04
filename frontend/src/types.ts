@@ -503,7 +503,18 @@ export interface FlowTask1Config {
   targetTabId?: string;
   prompt: string;
   model: string;
-  aspectRatio: 'Gốc' | '16:9' | '4:3' | '1:1' | '3:4' | '9:16';
+  aspectRatio:
+    | 'Gốc'
+    | '16:9'
+    | '4:3'
+    | '3:2'
+    | '1:1'
+    | '3:4'
+    | '9:16'
+    | '21:9'
+    | '5:4'
+    | '4:5'
+    | '2:3';
   delayMs: number;
   skipAiAndExisting: boolean;
   startFromFirstInFilmstrip?: boolean;
@@ -897,8 +908,16 @@ export interface PinterestSearchResponse {
 // ==================== NANO BANANA 2K API STUDIO TYPES ====================
 
 export type BananaSlot = 'banana_pro' | 'banana_2_1';
-export type BananaRoutingMode = 'smart_hybrid' | 'eco_2_1' | 'quality_pro';
-export type FolderModelOverride = 'auto' | 'banana_2_1' | 'banana_pro';
+export type BananaRoutingMode =
+  | 'smart_hybrid'
+  | 'eco_2_1'
+  | 'eco_2_lite'
+  | 'quality_pro';
+export type FolderModelOverride =
+  | 'auto'
+  | 'banana_2_1'
+  | 'banana_2_lite'
+  | 'banana_pro';
 
 export type StudioAspectRatio =
   | '16:9'
