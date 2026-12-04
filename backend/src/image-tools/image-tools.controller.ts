@@ -2,7 +2,10 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
+  Param,
+  Patch,
   Post,
   Query,
   Req,
@@ -214,6 +217,41 @@ export class ImageToolsController {
   @Post('gemini-test')
   testGeminiKey(@Body() body?: { geminiApiKey?: string }) {
     return this.geminiClientService.testKey(body?.geminiApiKey);
+  }
+
+  @Get('gemini-pool')
+  getGeminiPoolStatus() {
+    return this.geminiClientService.getPoolStatus();
+  }
+
+  @Post('gemini-pool/keys')
+  addGeminiPoolKey(
+    @Body()
+    body: {
+      label?: string;
+      apiKey: string;
+      projectNumber?: string;
+    },
+  ) {
+    return this.geminiClientService.addManagedKey(body);
+  }
+
+  @Patch('gemini-pool/keys/:id')
+  toggleGeminiPoolKey(
+    @Param('id') id: string,
+    @Body() body: { enabled?: boolean; label?: string },
+  ) {
+    return this.geminiClientService.toggleManagedKey(id, body);
+  }
+
+  @Delete('gemini-pool/keys/:id')
+  removeGeminiPoolKey(@Param('id') id: string) {
+    return this.geminiClientService.removeManagedKey(id);
+  }
+
+  @Post('gemini-test-pool')
+  testGeminiKeyPool() {
+    return this.geminiClientService.testKeyPool();
   }
 
   @Post('classify-scan')

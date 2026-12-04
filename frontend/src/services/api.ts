@@ -26,6 +26,8 @@ import {
   FlowTask2Config,
   FlowTaskState,
   GeminiConfigStatus,
+  GeminiPoolStatusResponse,
+  GeminiPoolTestResponse,
   SelectWrinkledOnAgodaPayload,
   SelectWrinkledOnAgodaResponse,
   StartBeddingAuditPayload,
@@ -1081,6 +1083,84 @@ export async function testGeminiKey(
   if (!res.ok) {
     throw new Error(
       await parseHttpErrorDetail(res, 'Không kiểm tra được Gemini Key.'),
+    );
+  }
+  return res.json();
+}
+
+export async function getGeminiPoolStatus(): Promise<GeminiPoolStatusResponse> {
+  const res = await fetch('/api/image-tools/gemini-pool');
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không tải được trạng thái Pool 6 Keys.'),
+    );
+  }
+  return res.json();
+}
+
+export async function addGeminiPoolKey(payload: {
+  label?: string;
+  apiKey: string;
+  projectNumber?: string;
+}): Promise<GeminiPoolStatusResponse> {
+  const res = await fetch('/api/image-tools/gemini-pool/keys', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không thêm được API Key vào Pool.'),
+    );
+  }
+  return res.json();
+}
+
+export async function toggleGeminiPoolKey(
+  id: string,
+  updates: { enabled?: boolean; label?: string },
+): Promise<GeminiPoolStatusResponse> {
+  const res = await fetch(
+    `/api/image-tools/gemini-pool/keys/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(updates),
+    },
+  );
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không cập nhật được trạng thái Key.'),
+    );
+  }
+  return res.json();
+}
+
+export async function removeGeminiPoolKey(
+  id: string,
+): Promise<GeminiPoolStatusResponse> {
+  const res = await fetch(
+    `/api/image-tools/gemini-pool/keys/${encodeURIComponent(id)}`,
+    { method: 'DELETE' },
+  );
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không xóa được API Key khỏi Pool.'),
+    );
+  }
+  return res.json();
+}
+
+export async function testGeminiKeyPool(): Promise<GeminiPoolTestResponse> {
+  const res = await fetch('/api/image-tools/gemini-test-pool', {
+    method: 'POST',
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(
+        res,
+        'Không kiểm tra được sức khỏe toàn bộ Pool Key.',
+      ),
     );
   }
   return res.json();

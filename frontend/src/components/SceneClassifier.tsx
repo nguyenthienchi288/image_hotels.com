@@ -57,6 +57,7 @@ import {
   SceneStructureMode,
   ToastMessage,
 } from '../types';
+import { GeminiKeyPoolModal } from './GeminiKeyPoolModal';
 import { ListPaginationBar } from './ListPaginationBar';
 
 export const SCENE_CATEGORIES: SceneCategoryMeta[] = [
@@ -288,6 +289,7 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
   const [useCenterCrop, setUseCenterCrop] = useState(true);
   const [enableGemini, setEnableGemini] = useState(false);
   const [geminiApiKey, setGeminiApiKey] = useState('');
+  const [showKeyPoolModal, setShowKeyPoolModal] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [visibleCount, setVisibleCount] = useState(60);
   const [applyProgress, setApplyProgress] = useState<{
@@ -1060,7 +1062,9 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
               {geminiConfig?.hasDefaultKey ? (
                 <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800">
                   <KeyRound className="h-3.5 w-3.5 text-emerald-600" />
-                  ✅ Đã nạp sẵn khóa Gemini từ máy chủ ({geminiConfig.maskedKey})
+                  ✅{' '}
+                  {geminiConfig.loadBalanceBanner ||
+                    `Đã nạp sẵn khóa Gemini (${geminiConfig.maskedKey})`}
                 </span>
               ) : geminiConfigError ? (
                 <span
@@ -1079,9 +1083,19 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
 
               <button
                 type="button"
+                disabled={scanning}
+                onClick={() => setShowKeyPoolModal(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-[11px] font-semibold text-indigo-800 shadow-xs transition hover:bg-indigo-100 disabled:opacity-50 cursor-pointer"
+              >
+                <KeyRound className="h-3.5 w-3.5 text-indigo-600" />
+                🔑 Quản lý 6 API Keys
+              </button>
+
+              <button
+                type="button"
                 disabled={testingKey || scanning}
                 onClick={handleTestGeminiKey}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
               >
                 {testingKey ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
@@ -2063,6 +2077,29 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
           </button>
         </div>
       )}
+      <GeminiKeyPoolModal
+        open={showKeyPoolModal}
+        onClose={() => setShowKeyPoolModal(false)}
+        overrideApiKey={geminiApiKey}
+        onOverrideApiKeyChange={setGeminiApiKey}
+        onPoolUpdated={(st) =>
+          setGeminiConfig((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  hasDefaultKey: st.telemetry.enabledKeys > 0,
+                  totalKeys: st.telemetry.totalKeys,
+                  enabledKeys: st.telemetry.enabledKeys,
+                  totalModels: st.telemetry.totalModels,
+                  totalSlots: st.telemetry.totalSlots,
+                  healthySlots: st.telemetry.healthySlots,
+                  loadBalanceBanner: st.telemetry.summaryBanner,
+                }
+              : prev,
+          )
+        }
+        onNotify={onNotify}
+      />
     </div>
   );
 };

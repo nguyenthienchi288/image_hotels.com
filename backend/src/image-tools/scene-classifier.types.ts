@@ -340,18 +340,120 @@ export interface GeminiConfigStatus {
   maskedKey: string;
   projectNumber: string;
   keyType: 'vertex_aq' | 'aiza' | 'other' | 'none';
+  totalKeys?: number;
+  enabledKeys?: number;
+  totalModels?: number;
+  totalSlots?: number;
+  healthySlots?: number;
+  loadBalanceBanner?: string;
 }
 
 export interface GeminiTestResult {
   ok: boolean;
   provider?: string;
   model?: string;
+  keyId?: string;
+  keyLabel?: string;
   maskedKey: string;
   latencyMs: number;
   error?: string;
   activeModels?: string[];
   activeShortLabels?: string[];
   poolSummary?: string;
+}
+
+export interface ManagedGeminiKeyInfo {
+  id: string;
+  label: string;
+  maskedKey: string;
+  keyType: 'vertex_aq' | 'aiza' | 'other';
+  projectNumber?: string;
+  enabled: boolean;
+  createdAt: number;
+  lastTestedAt?: number;
+  lastTestOk?: boolean;
+  lastTestLatencyMs?: number;
+  lastTestModel?: string;
+  lastTestError?: string;
+  dailyRequests: number;
+  activeSlots: number;
+  coolingSlots: number;
+  unsupportedSlots: number;
+}
+
+export interface GeminiPerKeyTelemetry {
+  keyId: string;
+  label: string;
+  maskedKey: string;
+  enabled: boolean;
+  keyType: 'vertex_aq' | 'aiza' | 'other';
+  projectNumber?: string;
+  dailyRequests: number;
+  inFlight: number;
+  healthySlots: number;
+  coolingSlots: number;
+  unsupportedSlots: number;
+  loadPct: number;
+}
+
+export interface GeminiPerModelTelemetry {
+  modelId: string;
+  activeModelId: string;
+  shortLabel: string;
+  tier: 1 | 2;
+  taskType: 'vision' | 'text';
+  softCapRpm: number;
+  rpmLimit: number;
+  minSpacingMs: number;
+  dailyRequests: number;
+  inFlight: number;
+  healthySlots: number;
+  coolingSlots: number;
+  unsupportedSlots: number;
+  loadPct: number;
+}
+
+export interface GeminiMatrixTelemetry {
+  dateKey: string;
+  totalKeys: number;
+  enabledKeys: number;
+  totalModels: number;
+  totalSlots: number;
+  healthySlots: number;
+  coolingSlots: number;
+  unsupportedSlots: number;
+  avgLoadPct: number;
+  totalDailyRequests: number;
+  totalInFlight: number;
+  perKeyStats: GeminiPerKeyTelemetry[];
+  perModelStats: GeminiPerModelTelemetry[];
+  summaryBanner: string;
+}
+
+export interface GeminiPoolStatusResponse {
+  keys: ManagedGeminiKeyInfo[];
+  telemetry: GeminiMatrixTelemetry;
+}
+
+export interface GeminiPoolKeyHealthResult {
+  id: string;
+  label: string;
+  maskedKey: string;
+  enabled: boolean;
+  ok: boolean;
+  provider?: string;
+  model?: string;
+  latencyMs: number;
+  error?: string;
+}
+
+export interface GeminiPoolTestResponse {
+  testedAt: number;
+  totalKeys: number;
+  healthyKeys: number;
+  failedKeys: number;
+  results: GeminiPoolKeyHealthResult[];
+  telemetry: GeminiMatrixTelemetry;
 }
 
 export interface SceneClassifyApplyItem {

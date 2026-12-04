@@ -1393,14 +1393,17 @@ export class SceneClassifierService {
       }
 
       let usedGeminiFallback = false;
-      if (geminiApiKey && req.geminiApiKey !== undefined) {
+      if (
+        this.geminiClient.hasAnyActiveKey(explicitKey) &&
+        req.geminiApiKey !== undefined
+      ) {
         const hardItems = items.filter((it) => it.needsReview);
         if (hardItems.length > 0) {
           usedGeminiFallback = await this.refineHardItemsWithGemini(
             scanId,
             modelId,
             hardItems,
-            geminiApiKey,
+            explicitKey || geminiApiKey,
           );
         }
       }
@@ -1548,9 +1551,9 @@ export class SceneClassifierService {
       startedAt,
     } = params;
 
-    if (!geminiApiKey) {
+    if (!this.geminiClient.hasAnyActiveKey(geminiApiKey)) {
       throw new BadRequestException(
-        'Chưa có Gemini API Key (trong .env hoặc ô nhập) để chạy chế độ Gemini Turbo.',
+        'Chưa có API Key Gemini nào được kích hoạt trong Pool 6 Keys hoặc ô nhập để chạy chế độ Gemini Turbo.',
       );
     }
 
@@ -1670,8 +1673,9 @@ export class SceneClassifierService {
 
         try {
           const resp = await this.geminiClient.generateJsonContent(parts, {
-            apiKey: geminiApiKey,
+            apiKey: geminiApiKey || undefined,
             timeoutMs: 18_000,
+            maxAttempts: 12,
             temperature: 0,
             maxOutputTokens: 600,
             disableThinking: true,
@@ -1946,8 +1950,9 @@ export class SceneClassifierService {
         }
 
         const resp = await this.geminiClient.generateJsonContent(parts, {
-          apiKey,
+          apiKey: apiKey || undefined,
           timeoutMs: 18_000,
+          maxAttempts: 12,
           temperature: 0,
           maxOutputTokens: 600,
           disableThinking: true,

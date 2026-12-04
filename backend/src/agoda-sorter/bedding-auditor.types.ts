@@ -1,5 +1,10 @@
 import { AgodaSorterLogEntry } from './agoda-sorter.types';
 
+export type BeddingAuditMode =
+  | 'balanced_6keys'
+  | 'hybrid_saver'
+  | 'offline_only';
+
 export type BeddingAuditStatus =
   | 'not_bedroom'
   | 'pass_flat'
@@ -61,10 +66,13 @@ export interface BeddingRoomSectionSummary {
 export interface BeddingAuditState {
   jobId: string;
   status: BeddingAuditJobStatus;
+  auditMode: BeddingAuditMode;
   agodaUrl: string;
   propertyId: string;
   hotelTitle: string;
   step: string;
+  loadBalanceBanner?: string;
+  offlineFallbackCount?: number;
   totalRoomSections: number;
   totalPhotos: number;
   auditedPhotos: number;
@@ -92,6 +100,7 @@ export interface StartBeddingAuditDto {
   cdpUrl?: string;
   targetTabId?: string;
   geminiApiKey?: string;
+  auditMode?: BeddingAuditMode;
 }
 
 export interface SelectWrinkledOnAgodaDto {

@@ -2130,10 +2130,9 @@ export class AgodaSorterService {
                 const resp = await this.geminiClient.generateJsonContent(
                   parts,
                   {
-                    apiKey,
+                    apiKey: apiKey || undefined,
                     timeoutMs: 8_000,
-                    circuitBreakerCooldownMs: 10 * 60_000,
-                    maxAttempts: 6,
+                    maxAttempts: 12,
                     temperature: 0,
                     maxOutputTokens: 1200,
                     disableThinking: true,
@@ -2141,7 +2140,7 @@ export class AgodaSorterService {
                     onCongestion: ({ model, status, reason }) => {
                       this.addLog(
                         'warn',
-                        `🔌 [Circuit Breaker • Batch ${b + 1}/${totalBatches}] Model ${model} (${status ?? reason}) → khóa 10 phút, chuyển thẳng model khỏe...`,
+                        `🔌 [Ma trận Batch ${b + 1}/${totalBatches}] Slot ${model} (${status ?? reason}) → khóa tạm slot đó, chuyển ngay sang Key/Model khỏe...`,
                       );
                     },
                   },
@@ -2229,10 +2228,9 @@ export class AgodaSorterService {
                 const resp = await this.geminiClient.generateJsonContent(
                   parts,
                   {
-                    apiKey,
+                    apiKey: apiKey || undefined,
                     timeoutMs: 8_000,
-                    circuitBreakerCooldownMs: 10 * 60_000,
-                    maxAttempts: 6,
+                    maxAttempts: 12,
                     temperature: 0,
                     maxOutputTokens: 1200,
                     disableThinking: true,
@@ -2240,7 +2238,7 @@ export class AgodaSorterService {
                     onCongestion: ({ model, status, reason }) => {
                       this.addLog(
                         'warn',
-                        `🔌 [Circuit Breaker • Batch ${b + 1}/${totalBatches}] Model ${model} (${status ?? reason}) → khóa 10 phút, chuyển thẳng model khỏe...`,
+                        `🔌 [Ma trận Batch ${b + 1}/${totalBatches}] Slot ${model} (${status ?? reason}) → khóa tạm slot đó, chuyển ngay sang Key/Model khỏe...`,
                       );
                     },
                   },
@@ -2355,10 +2353,11 @@ export class AgodaSorterService {
     dto: ScanAndRankAgodaDto,
   ): Promise<AgodaSorterState> {
     this.assertNotBusy();
-    const apiKey = this.geminiClient.resolveEffectiveKey(dto?.geminiApiKey);
-    if (!apiKey) {
+    const explicitKey = (dto?.geminiApiKey || '').trim();
+    const apiKey = this.geminiClient.resolveEffectiveKey(explicitKey);
+    if (!this.geminiClient.hasAnyActiveKey(explicitKey)) {
       throw new BadRequestException(
-        'Chưa cấu hình GEMINI_API_KEY trong backend/.env và chưa nhập Key tùy chỉnh.',
+        'Chưa có API Key Gemini nào được kích hoạt. Vui lòng bật hoặc thêm Key trong Quản lý 6 API Keys.',
       );
     }
 
@@ -2624,10 +2623,11 @@ export class AgodaSorterService {
       );
     }
 
-    const apiKey = this.geminiClient.resolveEffectiveKey(dto?.geminiApiKey);
-    if (!apiKey) {
+    const explicitKey = (dto?.geminiApiKey || '').trim();
+    const apiKey = this.geminiClient.resolveEffectiveKey(explicitKey);
+    if (!this.geminiClient.hasAnyActiveKey(explicitKey)) {
       throw new BadRequestException(
-        'Chưa cấu hình GEMINI_API_KEY trong backend/.env và chưa nhập Key tùy chỉnh.',
+        'Chưa có API Key Gemini nào được kích hoạt. Vui lòng bật hoặc thêm Key trong Quản lý 6 API Keys.',
       );
     }
 

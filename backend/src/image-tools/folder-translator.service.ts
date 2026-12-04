@@ -1,7 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import axios from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
+import { GeminiClientService } from './gemini-client.service';
 
 export interface TranslateFolderItem {
   original: string;
@@ -132,7 +133,9 @@ export class FolderTranslatorService {
   );
   private cache: Record<string, string> = {};
 
-  constructor() {
+  constructor(
+    @Optional() private readonly geminiClient?: GeminiClientService,
+  ) {
     this.loadCache();
   }
 
@@ -223,9 +226,14 @@ export class FolderTranslatorService {
       const slice = pendingApi.slice(i, i + batchSize);
       await Promise.all(
         slice.map(async (item) => {
-          const translatedRaw = await this.callGoogleTranslateWithRetry(
+          let translatedRaw = await this.callGoogleTranslateWithRetry(
             item.apiInput,
           );
+          if (!translatedRaw && this.geminiClient?.hasAnyActiveKey()) {
+            translatedRaw = await this.translateFolderNameWithGemmaFallback(
+              item.apiInput,
+            );
+          }
           const formatted = this.formatEnglishFolderName(
             translatedRaw || item.apiInput,
           );
@@ -428,7 +436,7 @@ export class FolderTranslatorService {
       }
     }
 
-    // Endpoint 3: MyMemory fallback cuối cùng
+    // Endpoint 3: MyMemory fallback
     try {
       const srcLang = this.detectSourceLangForMyMemory(text);
       const res = await axios.get('https://api.mymemory.translated.net/get', {
@@ -451,6 +459,43 @@ export class FolderTranslatorService {
       );
     }
 
+    return null;
+  }
+
+  /**
+   * Pure-text Gemma 4 (`30 RPM`) fallback routed via `taskType: 'text'` so folder
+   * translation never consumes Vision model quota.
+   */
+  private async translateFolderNameWithGemmaFallback(
+    text: string,
+  ): Promise<string | null> {
+    if (!this.geminiClient?.hasAnyActiveKey()) return null;
+    try {
+      const res = await this.geminiClient.generateJsonContent(
+        [
+          {
+            text: `Translate this hotel room/space name into concise natural English (1-5 words). Reply ONLY JSON {"en":"..."}. Input: ${JSON.stringify(text)}`,
+          },
+        ],
+        {
+          taskType: 'text',
+          timeoutMs: 12_000,
+          temperature: 0,
+          maxOutputTokens: 80,
+          disableThinking: true,
+        },
+      );
+      const en = (res.json as { en?: string } | null)?.en;
+      if (typeof en === 'string' && en.trim()) {
+        return en.trim();
+      }
+    } catch (err) {
+      this.logger.debug(
+        `Gemma text fallback skipped for "${text}": ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
     return null;
   }
 

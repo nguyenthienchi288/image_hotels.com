@@ -28,6 +28,7 @@ import {
   getActiveAgodaTab,
   getAgodaSorterStatus,
   getAgodaThumbProxyUrl,
+  getGeminiConfig,
   launchAgodaWorkingChrome,
   rankAgodaSection,
   startAgodaApplyOrder,
@@ -46,6 +47,7 @@ import {
   ToastMessage,
 } from '../types';
 import { AgodaBeddingAuditorPanel } from './AgodaBeddingAuditorPanel';
+import { GeminiKeyPoolModal } from './GeminiKeyPoolModal';
 import { ListPaginationBar } from './ListPaginationBar';
 
 interface AgodaPhotoSorterProps {
@@ -326,7 +328,8 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
     }
   });
   const [geminiApiKey, setGeminiApiKey] = useState('');
-  const [showKeyInput, setShowKeyInput] = useState(false);
+  const [showKeyPoolModal, setShowKeyPoolModal] = useState(false);
+  const [poolBanner, setPoolBanner] = useState('');
   const [forceReanalyze, setForceReanalyze] = useState(false);
   const [clearingCache, setClearingCache] = useState(false);
 
@@ -358,6 +361,14 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
   useEffect(() => {
     setVisiblePhotoCount(60);
   }, [activeSectionId, filterTier, filterRoomTier, sorterState.propertyId]);
+
+  useEffect(() => {
+    getGeminiConfig()
+      .then((cfg) => {
+        if (cfg.loadBalanceBanner) setPoolBanner(cfg.loadBalanceBanner);
+      })
+      .catch(() => undefined);
+  }, []);
 
   const hasSyncedInitialRef = useRef(false);
   const urlPropertyId = useMemo(
@@ -1097,12 +1108,12 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setShowKeyInput((p) => !p)}
-              className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-              title="Nhập Gemini Key riêng (tùy chọn)"
+              onClick={() => setShowKeyPoolModal(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
+              title="Quản lý Pool 6 API Keys & theo dõi Ma trận Cân bằng tải"
             >
-              <KeyRound className="h-3.5 w-3.5 text-slate-500" />
-              API Key
+              <KeyRound className="h-3.5 w-3.5 text-indigo-600" />
+              {poolBanner ? `🔑 ${poolBanner}` : '🔑 Quản lý 6 API Keys'}
             </button>
 
             <button
@@ -1166,21 +1177,6 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
                 Xóa cache KS này
               </button>
             </div>
-          </div>
-        )}
-
-        {showKeyInput && (
-          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
-            <span className="font-semibold text-slate-700">
-              Gemini API Key tùy chỉnh:
-            </span>
-            <input
-              type="password"
-              value={geminiApiKey}
-              onChange={(e) => setGeminiApiKey(e.target.value)}
-              placeholder="Để trống nếu dùng GEMINI_API_KEY mặc định trong backend/.env"
-              className="min-w-[260px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
-            />
           </div>
         )}
 
@@ -1874,6 +1870,15 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
           onGoToGoogleFlow={onGoToGoogleFlow}
         />
       </div>
+
+      <GeminiKeyPoolModal
+        open={showKeyPoolModal}
+        onClose={() => setShowKeyPoolModal(false)}
+        overrideApiKey={geminiApiKey}
+        onOverrideApiKeyChange={setGeminiApiKey}
+        onPoolUpdated={(st) => setPoolBanner(st.telemetry.summaryBanner)}
+        onNotify={onNotify}
+      />
     </div>
   );
 };

@@ -26,6 +26,7 @@ import {
   exportWrinkledPhotos,
   getAgodaThumbProxyUrl,
   getBeddingAuditStatus,
+  getGeminiConfig,
   markBeddingPhotoAsPass,
   openBeddingExportFolder,
   selectWrinkledOnAgoda,
@@ -34,12 +35,14 @@ import {
 } from '../services/api';
 import {
   AgodaCdpStatus,
+  BeddingAuditMode,
   BeddingAuditPhotoItem,
   BeddingAuditState,
   BeddingDefectZone,
   ExportWrinkledResponse,
   ToastMessage,
 } from '../types';
+import { GeminiKeyPoolModal } from './GeminiKeyPoolModal';
 import { ListPaginationBar } from './ListPaginationBar';
 
 interface AgodaBeddingAuditorPanelProps {
@@ -76,10 +79,13 @@ const ZONE_LABELS_VI: Record<BeddingDefectZone, string> = {
 const DEFAULT_AUDIT_STATE: BeddingAuditState = {
   jobId: '',
   status: 'idle',
+  auditMode: 'balanced_6keys',
   agodaUrl: '',
   propertyId: '',
   hotelTitle: '',
   step: 'Sẵn sàng quét các Hạng phòng trên Agoda để kiểm tra độ phẳng ga giường.',
+  loadBalanceBanner: '',
+  offlineFallbackCount: 0,
   totalRoomSections: 0,
   totalPhotos: 0,
   auditedPhotos: 0,
@@ -116,7 +122,10 @@ export const AgodaBeddingAuditorPanel: React.FC<
 }) => {
   const [auditState, setAuditState] =
     useState<BeddingAuditState>(DEFAULT_AUDIT_STATE);
-  const [showKeyInput, setShowKeyInput] = useState(false);
+  const [auditMode, setAuditMode] =
+    useState<BeddingAuditMode>('balanced_6keys');
+  const [showKeyPoolModal, setShowKeyPoolModal] = useState(false);
+  const [poolBanner, setPoolBanner] = useState('');
   const [logsExpanded, setLogsExpanded] = useState(true);
 
   const [activeFilter, setActiveFilter] =
@@ -142,6 +151,12 @@ export const AgodaBeddingAuditorPanel: React.FC<
   const [zoomPct, setZoomPct] = useState<100 | 150 | 225 | 300>(150);
 
   useEffect(() => {
+    getGeminiConfig()
+      .then((cfg) => {
+        if (cfg.loadBalanceBanner) setPoolBanner(cfg.loadBalanceBanner);
+      })
+      .catch(() => undefined);
+
     getBeddingAuditStatus()
       .then((st) => {
         setAuditState(st);
@@ -274,6 +289,7 @@ export const AgodaBeddingAuditorPanel: React.FC<
         cdpUrl,
         targetTabId: selectedTabId || undefined,
         geminiApiKey: geminiApiKey.trim() || undefined,
+        auditMode,
       });
       setAuditState(next);
     } catch (err) {
@@ -559,11 +575,14 @@ export const AgodaBeddingAuditorPanel: React.FC<
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setShowKeyInput((p) => !p)}
-              className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              onClick={() => setShowKeyPoolModal(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
+              title="Quản lý Pool 6 API Keys & theo dõi Ma trận Cân bằng tải"
             >
-              <KeyRound className="h-3.5 w-3.5 text-slate-500" />
-              API Key
+              <KeyRound className="h-3.5 w-3.5 text-indigo-600" />
+              {auditState.loadBalanceBanner || poolBanner
+                ? `🔑 ${auditState.loadBalanceBanner || poolBanner}`
+                : '🔑 Quản lý 6 API Keys'}
             </button>
 
             <button
@@ -594,20 +613,54 @@ export const AgodaBeddingAuditorPanel: React.FC<
           </div>
         </div>
 
-        {showKeyInput && (
-          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
-            <span className="font-semibold text-slate-700">
-              Gemini API Key tùy chỉnh:
-            </span>
-            <input
-              type="password"
-              value={geminiApiKey}
-              onChange={(e) => onGeminiApiKeyChange(e.target.value)}
-              placeholder="Để trống nếu dùng GEMINI_API_KEY mặc định trong backend/.env"
-              className="min-w-[260px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
-            />
+        {/* 3 Chế độ quét & Cân bằng tải 48 Ngăn */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-bold text-slate-700 mr-1">Chế độ AI:</span>
+            {(
+              [
+                {
+                  id: 'balanced_6keys',
+                  label: '⚖️ Cân bằng 6 Keys (Mặc định)',
+                  desc: 'Ma trận 48 ô + Cứu hộ Offline',
+                },
+                {
+                  id: 'hybrid_saver',
+                  label: '⚡ Hybrid Siêu Tiết Kiệm',
+                  desc: 'SigLIP lọc phòng 0 token trước',
+                },
+                {
+                  id: 'offline_only',
+                  label: '📴 100% Offline 0 Token',
+                  desc: 'Local SigLIP + DoG không tốn Quota',
+                },
+              ] as const
+            ).map((opt) => {
+              const active = auditMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => setAuditMode(opt.id)}
+                  title={opt.desc}
+                  className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition cursor-pointer disabled:opacity-50 ${
+                    active
+                      ? 'border-indigo-500 bg-indigo-600 text-white shadow-xs'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
           </div>
-        )}
+          {(auditState.offlineFallbackCount ?? 0) > 0 && (
+            <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-800">
+              🛟 Đã cứu hộ Offline: {auditState.offlineFallbackCount} ảnh
+            </span>
+          )}
+        </div>
 
         {auditState.status === 'login_required' && (
           <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950">
@@ -1154,6 +1207,14 @@ export const AgodaBeddingAuditorPanel: React.FC<
           </div>
         </div>
       )}
+      <GeminiKeyPoolModal
+        open={showKeyPoolModal}
+        onClose={() => setShowKeyPoolModal(false)}
+        overrideApiKey={geminiApiKey}
+        onOverrideApiKeyChange={onGeminiApiKeyChange}
+        onPoolUpdated={(st) => setPoolBanner(st.telemetry.summaryBanner)}
+        onNotify={onNotify}
+      />
     </div>
   );
 };

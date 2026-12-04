@@ -224,37 +224,28 @@ NHIỆM VỤ KIỂM TRA TỪNG ẢNH THEO ĐÚNG 2 BƯỚC:
 
 BƯỚC 1 — PHÂN LOẠI KHÔNG GIAN RÕ RÀNG (hasBed):
 - Xác định ảnh có nhìn thấy rõ BỀ MẶT GIƯỜNG NGỦ / nệm / ga trải giường / chăn đắp / gối ngủ hay không.
-- MỌI ảnh chụp nhà bếp, kệ bếp, tủ lạnh, máy giặt, bàn ăn, phòng khách/sofa KHÔNG thấy rõ mặt giường, phòng tắm, ban công, hành lang, hồ bơi hoặc view bên ngoài → BẮT BUỘC trả về:
-  hasBed = false, status = "not_bedroom", flatnessScore = 100, zones = [], issueVi = "Không thấy giường ngủ (không gian khác)".
+- MỌI ảnh chụp nhà bếp, kệ bếp, tủ lạnh, máy giặt, bàn ăn, phòng khách/sofa KHÔNG thấy rõ mặt giường, phòng tắm, ban công, hành lang, hồ bơi hoặc view bên ngoài → BẮT BUỘC trả về: b = 0, s = "n", p = 100, z = [], m = "Không thấy giường ngủ".
 
-BƯỚC 2 — NẾU CÓ GIƯỜNG NGỦ (hasBed = true), CHẤM ĐỘ PHẲNG CHUẨN THƯƠNG MẠI OTA THỰC TẾ:
+BƯỚC 2 — NẾU CÓ GIƯỜNG NGỦ (b = 1), CHẤM ĐỘ PHẲNG CHUẨN THƯƠNG MẠI OTA THỰC TẾ:
 CẤM TRỪ ĐIỂM CÁC YẾU TỐ HỢP LỆ SAU (TUYỆT ĐỐI KHÔNG BẮT LỖI NHẦM):
 1. Ánh sáng vàng ấm, vùng chuyển sáng - tối (lighting/shadow gradients) từ đèn cây đứng cạnh giường, đèn đầu giường, đèn hắt trần hoặc ánh sáng cửa sổ chiếu lên mặt chăn/ga trắng.
 2. Độ phồng căng 3D tự nhiên của ruột gối bông êm ái, đường viền may vỏ gối, và nếp gấp vuông góc tiêu chuẩn ở góc nệm (neat hospital corners).
 3. Họa tiết sọc dệt vải tự nhiên (satin/jacquard), đường may chần bông hoặc độ nén hạt nhẹ JPEG từ CDN.
 
-CHUẨN PHÂN LOẠI 3 CẤP ĐỘ THỰC TẾ:
-1. "pass_flat" (flatnessScore 85..100 — Đạt chuẩn phẳng): Giường đã được dọn gọn gàng, phẳng phiu, sạch đẹp theo tiêu chuẩn đăng bán OTA thực tế. Nếu tổng thể mặt ga/chăn phẳng căng tươm tất → MẶC ĐỊNH CHẤM >= 88 ("pass_flat")!
-2. "warn_wavy" (flatnessScore 62..84 — Hơi gợn sóng): Mặt chăn/ga bị chùng võng hoặc lượn nhiều sóng lớn nhìn thấy rõ ràng ngay từ xa (không bắt lỗi gợn nhẹ tự nhiên dưới gối hoặc ánh đèn).
-3. "fail_wrinkled" (flatnessScore 0..61 — Nhăn rõ): CHỈ đánh dấu khi mặt ga/chăn hoặc gối bị nhàu nát rõ rệt, có nhiều đường nếp gấp gãy rối mắt như giường chưa dọn sau khi có người nằm/ngồi, hoặc ga xô lệch đùn cục.
+CHUẨN PHÂN LOẠI 3 CẤP ĐỘ:
+- "p" (pass_flat, p = 85..100): Giường dọn gọn gàng phẳng đẹp theo chuẩn OTA thực tế (mặc định >= 88 nếu tổng thể phẳng tươm tất).
+- "w" (warn_wavy, p = 62..84): Mặt chăn/ga bị chùng võng hoặc lượn nhiều sóng lớn nhìn thấy rõ từ xa.
+- "f" (fail_wrinkled, p = 0..61): CHỈ đánh dấu khi ga/chăn hoặc gối nhàu nát rõ rệt, nhiều nếp gấp gãy rối mắt như giường chưa dọn, hoặc xô lệch đùn cục.
 
-TRẢ VỀ JSON HỢP LỆ DUY NHẤT (KHÔNG MARKDOWN, KHÔNG GIẢI THÍCH THÊM):
-{
-  "results": [
-    {
-      "idx": 0,
-      "hasBed": true,
-      "status": "pass_flat",
-      "flatnessScore": 94,
-      "zones": [],
-      "issueVi": "Giường phẳng gọn đạt chuẩn thương mại OTA"
-    }
-  ]
-}
-Yêu cầu:
-- Trả đủ chính xác ${batchMeta.length} phần tử ứng với idx 0..${batchMeta.length - 1}.
-- "zones" chỉ gồm các giá trị trong ["sheet", "duvet", "pillow", "edge"] (để rỗng [] nếu pass_flat hoặc not_bedroom).
-- "issueVi" viết Tiếng Việt tối đa 12 từ.`;
+TRẢ VỀ ĐÚNG JSON RÚT GỌN KHÓA 1 KÝ TỰ (KHÔNG MARKDOWN):
+{"r":[{"i":0,"b":1,"s":"p","p":94,"z":[],"m":"Giường phẳng gọn đạt chuẩn OTA"}]}
+Quy ước:
+- Đủ chính xác ${batchMeta.length} phần tử i = 0..${batchMeta.length - 1}.
+- "b": 1 (có giường) hoặc 0 (không có giường).
+- "s": "p" | "w" | "f" | "n".
+- "p": điểm 0..100.
+- "z": mảng vùng lỗi con của ["sheet","duvet","pillow","edge"] (rỗng [] nếu "p" hoặc "n").
+- "m": mô tả Tiếng Việt tối đa 10 từ.`;
 }
 
 export function buildSecondPassVerificationPrompt(
@@ -318,12 +309,12 @@ function normalizeBeddingStatus(
   const s = String(rawStatus || '')
     .trim()
     .toLowerCase();
-  if (!hasBed || s === 'not_bedroom' || s === 'no_bed' || s === 'other') {
+  if (!hasBed || s === 'n' || s === 'not_bedroom' || s === 'no_bed' || s === 'other') {
     return 'not_bedroom';
   }
-  if (s === 'pass_flat' || s === 'pass' || s === 'flat') return 'pass_flat';
-  if (s === 'warn_wavy' || s === 'warn' || s === 'wavy') return 'warn_wavy';
-  if (s === 'fail_wrinkled' || s === 'fail' || s === 'wrinkled') {
+  if (s === 'p' || s === 'pass_flat' || s === 'pass' || s === 'flat') return 'pass_flat';
+  if (s === 'w' || s === 'warn_wavy' || s === 'warn' || s === 'wavy') return 'warn_wavy';
+  if (s === 'f' || s === 'fail_wrinkled' || s === 'fail' || s === 'wrinkled') {
     return 'fail_wrinkled';
   }
   if (flatnessScore >= 85) return 'pass_flat';
@@ -370,7 +361,8 @@ export function decodeBeddingAuditBatchResponse(
     rows = rawJson;
   } else if (typeof rawJson === 'object') {
     const obj = rawJson as Record<string, unknown>;
-    if (Array.isArray(obj.results)) rows = obj.results;
+    if (Array.isArray(obj.r)) rows = obj.r;
+    else if (Array.isArray(obj.results)) rows = obj.results;
     else if (Array.isArray(obj.items)) rows = obj.items;
     else if (Array.isArray(obj.photos)) rows = obj.photos;
   }
@@ -380,25 +372,30 @@ export function decodeBeddingAuditBatchResponse(
     if (!row || typeof row !== 'object') continue;
     const rec = row as Record<string, unknown>;
 
-    const rawIdx = rec.idx ?? rec.index ?? i;
+    const rawIdx = rec.i ?? rec.idx ?? rec.index ?? i;
     const idx = Number(rawIdx);
     if (!Number.isInteger(idx) || idx < 0 || idx >= batchLen) continue;
 
-    const rawHasBed = rec.hasBed;
-    const rawStatusStr = String(rec.status || '')
+    const rawHasBed = rec.b ?? rec.hasBed;
+    const rawStatusStr = String(rec.s ?? rec.status ?? '')
       .trim()
       .toLowerCase();
     const hasBed =
-      rawHasBed === false || rawStatusStr === 'not_bedroom' ? false : true;
+      rawHasBed === false ||
+      rawHasBed === 0 ||
+      rawStatusStr === 'n' ||
+      rawStatusStr === 'not_bedroom'
+        ? false
+        : true;
 
-    const parsedScore = Number(rec.flatnessScore ?? rec.score);
+    const parsedScore = Number(rec.p ?? rec.flatnessScore ?? rec.score);
     let score = Number.isFinite(parsedScore)
       ? Math.min(100, Math.max(0, Math.round(parsedScore)))
       : hasBed
         ? 88
         : 100;
 
-    const status = normalizeBeddingStatus(rec.status, hasBed, score);
+    const status = normalizeBeddingStatus(rec.s ?? rec.status, hasBed, score);
     if (status === 'not_bedroom') {
       score = 100;
     } else if (status === 'pass_flat' && score < 85) {
@@ -409,7 +406,11 @@ export function decodeBeddingAuditBatchResponse(
       score = Math.min(61, score);
     }
 
-    const rawZones = Array.isArray(rec.zones) ? rec.zones : [];
+    const rawZones = Array.isArray(rec.z)
+      ? rec.z
+      : Array.isArray(rec.zones)
+        ? rec.zones
+        : [];
     const zones: BeddingDefectZone[] =
       status === 'not_bedroom' || status === 'pass_flat'
         ? []
@@ -434,11 +435,13 @@ export function decodeBeddingAuditBatchResponse(
             : 'Ga giường hoặc gối bị nhăn rõ';
 
     const issueVi = clampIssueWords(
-      typeof rec.issueVi === 'string'
-        ? rec.issueVi
-        : typeof rec.issue === 'string'
-          ? rec.issue
-          : '',
+      typeof rec.m === 'string'
+        ? rec.m
+        : typeof rec.issueVi === 'string'
+          ? rec.issueVi
+          : typeof rec.issue === 'string'
+            ? rec.issue
+            : '',
       defaultIssue,
     );
 

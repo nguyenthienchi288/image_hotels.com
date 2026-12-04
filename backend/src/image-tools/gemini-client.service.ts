@@ -1,39 +1,69 @@
-import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import axios from 'axios';
 import * as crypto from 'crypto';
+import * as fs from 'fs';
+import * as path from 'path';
 import {
+  ActiveKeyDescriptor,
   GeminiModelRouter,
   GeminiProviderType,
-  KeyPoolState,
+  GeminiTaskType,
+  MatrixSlotState,
   MODEL_POOL_SPECS,
-  ModelRuntimeState,
+  resolveBackendDataDir,
 } from './gemini-model-router.service';
 import {
   GeminiConfigStatus,
+  GeminiMatrixTelemetry,
+  GeminiPoolKeyHealthResult,
+  GeminiPoolStatusResponse,
+  GeminiPoolTestResponse,
   GeminiTestResult,
+  ManagedGeminiKeyInfo,
 } from './scene-classifier.types';
 
 export type { GeminiProviderType } from './gemini-model-router.service';
 
-interface CandidateEndpoint {
-  provider: GeminiProviderType;
-  model: string;
-  url: string;
+interface PersistedKeyRecord {
+  id: string;
+  label: string;
+  apiKey: string;
+  projectNumber?: string;
+  enabled: boolean;
+  createdAt: number;
+  lastTestedAt?: number;
+  lastTestOk?: boolean;
+  lastTestLatencyMs?: number;
+  lastTestModel?: string;
+  lastTestError?: string;
+}
+
+interface ApiKeysStoreFile {
+  version: number;
+  keys: PersistedKeyRecord[];
 }
 
 export interface GenerateGeminiJsonOptions {
   apiKey?: string;
   projectNumber?: string;
+  taskType?: GeminiTaskType;
+  preferTier?: 1 | 2;
   timeoutMs?: number;
   temperature?: number;
   maxOutputTokens?: number;
   disableThinking?: boolean;
-  preferTier?: 1 | 2;
   maxAttempts?: number;
   circuitBreakerCooldownMs?: number;
+  estimatedTokens?: number;
   signal?: AbortSignal;
   onCongestion?: (info: {
     model: string;
+    keyId?: string;
     status?: number;
     reason: string;
   }) => void;
@@ -46,6 +76,9 @@ export interface GenerateGeminiJsonResult {
   model: string;
   shortLabel: string;
   tier: 1 | 2;
+  keyId: string;
+  keyLabel: string;
+  slotId: string;
 }
 
 /** Extracts and parses JSON (object or array) from raw Gemini model text. */
@@ -77,26 +110,149 @@ export function extractJsonFromGeminiText(raw: string): unknown {
 export class GeminiClientService {
   private readonly logger = new Logger(GeminiClientService.name);
   private readonly modelRouter: GeminiModelRouter;
+  private readonly keysFilePath = path.join(
+    resolveBackendDataDir(),
+    'api-keys.json',
+  );
+  private keyRecords: PersistedKeyRecord[] = [];
 
   constructor(@Optional() router?: GeminiModelRouter) {
     this.modelRouter = router ?? new GeminiModelRouter();
+    this.loadOrSeedKeyStore();
   }
 
   getRouter(): GeminiModelRouter {
     return this.modelRouter;
   }
 
+  private sanitizeKeyRecords(records: PersistedKeyRecord[]): PersistedKeyRecord[] {
+    const seenKeys = new Set<string>();
+    const out: PersistedKeyRecord[] = [];
+    for (const rec of records) {
+      const cleanApiKey = String(rec.apiKey || '').trim();
+      if (!cleanApiKey || seenKeys.has(cleanApiKey)) continue;
+      seenKeys.add(cleanApiKey);
+      const cleanProj = String(rec.projectNumber || '').trim() || undefined;
+      out.push({
+        id:
+          String(rec.id || '').trim() ||
+          `key_${crypto.createHash('sha1').update(cleanApiKey).digest('hex').slice(0, 8)}`,
+        label: String(rec.label || '').trim() || 'API Key',
+        apiKey: cleanApiKey,
+        projectNumber: cleanProj,
+        enabled: rec.enabled !== false,
+        createdAt: rec.createdAt || Date.now(),
+        lastTestedAt: rec.lastTestedAt,
+        lastTestOk: rec.lastTestOk,
+        lastTestLatencyMs: rec.lastTestLatencyMs,
+        lastTestModel: rec.lastTestModel,
+        lastTestError: rec.lastTestError,
+      });
+    }
+    return out;
+  }
+
+  private loadOrSeedKeyStore(): void {
+    try {
+      fs.mkdirSync(path.dirname(this.keysFilePath), { recursive: true });
+      if (fs.existsSync(this.keysFilePath)) {
+        const raw = fs.readFileSync(this.keysFilePath, 'utf8');
+        const parsed = JSON.parse(raw) as Partial<ApiKeysStoreFile>;
+        if (Array.isArray(parsed?.keys) && parsed.keys.length > 0) {
+          this.keyRecords = this.sanitizeKeyRecords(parsed.keys);
+          return;
+        }
+      }
+    } catch (err) {
+      this.logger.warn(
+        `Could not read api-keys.json, falling back to env seed: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+
+    // Seed from environment variables (GEMINI_API_KEYS + GEMINI_API_KEY)
+    const rawPool = [
+      ...(process.env.GEMINI_API_KEYS || '').split(','),
+      process.env.GEMINI_API_KEY || '',
+    ]
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const uniqueEnvKeys = Array.from(new Set(rawPool));
+    const defaultProj = (process.env.GEMINI_PROJECT_NUMBER || '').trim();
+
+    this.keyRecords = uniqueEnvKeys.map((apiKey, idx) => ({
+      id: idx === 0 ? 'key_primary' : `key_env_${idx}`,
+      label: idx === 0 ? 'Key mặc định (.env)' : `Key ${idx + 1}`,
+      apiKey,
+      // Only attach GEMINI_PROJECT_NUMBER automatically if explicitly paired on legacy single-key setup
+      projectNumber:
+        uniqueEnvKeys.length === 1 && defaultProj ? defaultProj : undefined,
+      enabled: true,
+      createdAt: Date.now() + idx,
+    }));
+
+    if (this.keyRecords.length > 0) {
+      this.saveKeyStore();
+    }
+  }
+
+  private saveKeyStore(): void {
+    try {
+      fs.mkdirSync(path.dirname(this.keysFilePath), { recursive: true });
+      const payload: ApiKeysStoreFile = {
+        version: 1,
+        keys: this.keyRecords,
+      };
+      fs.writeFileSync(
+        this.keysFilePath,
+        JSON.stringify(payload, null, 2),
+        'utf8',
+      );
+    } catch (err) {
+      this.logger.warn(
+        `Could not persist api-keys.json: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  }
+
+  private toDescriptor(rec: PersistedKeyRecord): ActiveKeyDescriptor {
+    const detected = this.detectKeyType(rec.apiKey);
+    return {
+      id: rec.id,
+      label: rec.label,
+      maskedKey: this.maskKey(rec.apiKey),
+      apiKey: rec.apiKey,
+      keyType: detected === 'none' ? 'other' : detected,
+      projectNumber: rec.projectNumber,
+      enabled: rec.enabled,
+    };
+  }
+
   getDefaultApiKey(): string {
-    return (process.env.GEMINI_API_KEY || '').trim();
+    const active = this.keyRecords.find((k) => k.enabled) || this.keyRecords[0];
+    return active?.apiKey || (process.env.GEMINI_API_KEY || '').trim();
   }
 
   getDefaultProjectNumber(): string {
-    return (process.env.GEMINI_PROJECT_NUMBER || '').trim();
+    const withProj = this.keyRecords.find((k) => Boolean(k.projectNumber));
+    return (
+      withProj?.projectNumber ||
+      (process.env.GEMINI_PROJECT_NUMBER || '').trim()
+    );
   }
 
   resolveEffectiveKey(overrideKey?: string): string {
     const custom = (overrideKey || '').trim();
     return custom || this.getDefaultApiKey();
+  }
+
+  hasAnyActiveKey(overrideKey?: string): boolean {
+    if ((overrideKey || '').trim()) return true;
+    return this.keyRecords.some((k) => k.enabled && k.apiKey.trim().length > 0);
   }
 
   detectKeyType(apiKey: string): 'vertex_aq' | 'aiza' | 'other' | 'none' {
@@ -114,17 +270,6 @@ export class GeminiClientService {
     return `${clean.slice(0, 8)}...${clean.slice(-5)}`;
   }
 
-  getConfigStatus(): GeminiConfigStatus {
-    const defaultKey = this.getDefaultApiKey();
-    const projectNumber = this.getDefaultProjectNumber();
-    return {
-      hasDefaultKey: Boolean(defaultKey),
-      maskedKey: this.maskKey(defaultKey),
-      projectNumber,
-      keyType: this.detectKeyType(defaultKey),
-    };
-  }
-
   getKeyCacheHash(apiKey: string, projectNumber: string): string {
     return crypto
       .createHash('sha256')
@@ -133,79 +278,233 @@ export class GeminiClientService {
       .slice(0, 16);
   }
 
+  getActiveKeyDescriptors(overrideKey?: string): ActiveKeyDescriptor[] {
+    const custom = (overrideKey || '').trim();
+    const managedMatch = custom
+      ? this.keyRecords.find((r) => r.apiKey === custom)
+      : undefined;
+
+    // If no override OR override already belongs to the managed pool -> use full enabled pool
+    if (!custom || managedMatch) {
+      const enabled = this.keyRecords
+        .filter((k) => k.enabled && k.apiKey.trim().length > 0)
+        .map((k) => this.toDescriptor(k));
+      if (enabled.length > 0) return enabled;
+    }
+
+    if (custom) {
+      const dt = this.detectKeyType(custom);
+      return [
+        {
+          id: `custom_${this.getKeyCacheHash(custom, '').slice(0, 6)}`,
+          label: 'Custom Key',
+          maskedKey: this.maskKey(custom),
+          apiKey: custom,
+          keyType: dt === 'none' ? 'other' : dt,
+          enabled: true,
+        },
+      ];
+    }
+
+    return [];
+  }
+
+  getAllDescriptors(): ActiveKeyDescriptor[] {
+    return this.keyRecords.map((r) => this.toDescriptor(r));
+  }
+
+  getMatrixTelemetry(taskType: GeminiTaskType = 'vision'): GeminiMatrixTelemetry {
+    return this.modelRouter.getMatrixTelemetry(
+      this.getAllDescriptors(),
+      taskType,
+    );
+  }
+
+  listManagedKeys(): ManagedGeminiKeyInfo[] {
+    const telemetry = this.getMatrixTelemetry('vision');
+    const byId = new Map(telemetry.perKeyStats.map((s) => [s.keyId, s]));
+    return this.keyRecords.map((rec) => {
+      const st = byId.get(rec.id);
+      const dt = this.detectKeyType(rec.apiKey);
+      return {
+        id: rec.id,
+        label: rec.label,
+        maskedKey: this.maskKey(rec.apiKey),
+        keyType: dt === 'none' ? 'other' : dt,
+        projectNumber: rec.projectNumber,
+        enabled: rec.enabled,
+        createdAt: rec.createdAt,
+        lastTestedAt: rec.lastTestedAt,
+        lastTestOk: rec.lastTestOk,
+        lastTestLatencyMs: rec.lastTestLatencyMs,
+        lastTestModel: rec.lastTestModel,
+        lastTestError: rec.lastTestError,
+        dailyRequests: st?.dailyRequests ?? 0,
+        activeSlots: st?.healthySlots ?? 0,
+        coolingSlots: st?.coolingSlots ?? 0,
+        unsupportedSlots: st?.unsupportedSlots ?? 0,
+      };
+    });
+  }
+
+  getPoolStatus(): GeminiPoolStatusResponse {
+    return {
+      keys: this.listManagedKeys(),
+      telemetry: this.getMatrixTelemetry('vision'),
+    };
+  }
+
+  addManagedKey(input: {
+    label?: string;
+    apiKey: string;
+    projectNumber?: string;
+  }): GeminiPoolStatusResponse {
+    const cleanKey = String(input?.apiKey || '').trim();
+    if (!cleanKey || cleanKey.length < 16) {
+      throw new BadRequestException('API Key không hợp lệ (quá ngắn).');
+    }
+    const existing = this.keyRecords.find((r) => r.apiKey === cleanKey);
+    if (existing) {
+      existing.enabled = true;
+      if (input.label?.trim()) existing.label = input.label.trim();
+      if (input.projectNumber?.trim()) {
+        existing.projectNumber = input.projectNumber.trim();
+      }
+      this.saveKeyStore();
+      return this.getPoolStatus();
+    }
+
+    const id = `key_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    this.keyRecords.push({
+      id,
+      label:
+        String(input.label || '').trim() || `Key ${this.keyRecords.length + 1}`,
+      apiKey: cleanKey,
+      projectNumber: String(input.projectNumber || '').trim() || undefined,
+      enabled: true,
+      createdAt: Date.now(),
+    });
+    this.keyRecords = this.sanitizeKeyRecords(this.keyRecords);
+    this.saveKeyStore();
+    return this.getPoolStatus();
+  }
+
+  toggleManagedKey(
+    id: string,
+    updates: { enabled?: boolean; label?: string },
+  ): GeminiPoolStatusResponse {
+    const rec = this.keyRecords.find((r) => r.id === id);
+    if (!rec) {
+      throw new BadRequestException(`Không tìm thấy Key "${id}".`);
+    }
+    if (typeof updates.enabled === 'boolean') {
+      rec.enabled = updates.enabled;
+    }
+    if (typeof updates.label === 'string' && updates.label.trim()) {
+      rec.label = updates.label.trim();
+    }
+    this.saveKeyStore();
+    return this.getPoolStatus();
+  }
+
+  removeManagedKey(id: string): GeminiPoolStatusResponse {
+    const idx = this.keyRecords.findIndex((r) => r.id === id);
+    if (idx < 0) {
+      throw new BadRequestException(`Không tìm thấy Key "${id}".`);
+    }
+    if (this.keyRecords.length <= 1) {
+      throw new BadRequestException(
+        'Cần giữ lại ít nhất 1 API Key trong hệ thống.',
+      );
+    }
+    this.keyRecords.splice(idx, 1);
+    this.saveKeyStore();
+    return this.getPoolStatus();
+  }
+
+  getConfigStatus(): GeminiConfigStatus {
+    const defaultKey = this.getDefaultApiKey();
+    const projectNumber = this.getDefaultProjectNumber();
+    const telemetry = this.getMatrixTelemetry('vision');
+    return {
+      hasDefaultKey: this.hasAnyActiveKey(),
+      maskedKey: this.maskKey(defaultKey),
+      projectNumber,
+      keyType: this.detectKeyType(defaultKey),
+      totalKeys: telemetry.totalKeys,
+      enabledKeys: telemetry.enabledKeys,
+      totalModels: telemetry.totalModels,
+      totalSlots: telemetry.totalSlots,
+      healthySlots: telemetry.healthySlots,
+      loadBalanceBanner: telemetry.summaryBanner,
+    };
+  }
+
   private buildModelUrl(
     provider: GeminiProviderType,
     model: string,
-    apiKey: string,
-    projectNumber: string,
+    key: ActiveKeyDescriptor,
   ): string | null {
-    const encodedKey = encodeURIComponent(apiKey);
+    const encodedKey = encodeURIComponent(key.apiKey);
     if (provider === 'vertex-express') {
       return `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${encodedKey}`;
     }
     if (provider === 'vertex-project') {
-      if (!projectNumber) return null;
-      return `https://aiplatform.googleapis.com/v1beta1/projects/${encodeURIComponent(projectNumber)}/locations/global/publishers/google/models/${model}:generateContent?key=${encodedKey}`;
+      // STRICT: Only attach projectNumber if THIS exact key record explicitly owns one!
+      if (!key.projectNumber) return null;
+      return `https://aiplatform.googleapis.com/v1beta1/projects/${encodeURIComponent(key.projectNumber)}/locations/global/publishers/google/models/${model}:generateContent?key=${encodedKey}`;
     }
     return `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodedKey}`;
   }
 
   private buildProviderOrder(
-    apiKey: string,
-    pool?: KeyPoolState,
+    key: ActiveKeyDescriptor,
+    slot: MatrixSlotState,
   ): GeminiProviderType[] {
-    const base: GeminiProviderType[] = apiKey.startsWith('AQ.')
-      ? ['vertex-express', 'vertex-project', 'generativelanguage']
-      : ['generativelanguage', 'vertex-express'];
+    let base: GeminiProviderType[];
+    if (key.keyType === 'vertex_aq') {
+      base = key.projectNumber
+        ? ['generativelanguage', 'vertex-express', 'vertex-project']
+        : ['generativelanguage', 'vertex-express'];
+    } else if (key.keyType === 'aiza') {
+      base = ['generativelanguage', 'vertex-express'];
+    } else {
+      base = ['vertex-express', 'generativelanguage'];
+    }
 
-    const filtered = pool
-      ? base.filter((p) => !pool.disabledProviders.has(p))
-      : base;
+    const filtered = base.filter((p) => !slot.disabledProviders.has(p));
     const ordered = filtered.length > 0 ? filtered : base;
 
     if (
-      pool?.preferredProvider &&
-      !pool.disabledProviders.has(pool.preferredProvider)
+      slot.preferredProvider &&
+      !slot.disabledProviders.has(slot.preferredProvider) &&
+      ordered.includes(slot.preferredProvider)
     ) {
       return [
-        pool.preferredProvider,
-        ...ordered.filter((p) => p !== pool.preferredProvider),
+        slot.preferredProvider,
+        ...ordered.filter((p) => p !== slot.preferredProvider),
       ];
     }
     return ordered;
   }
 
-  buildCandidateEndpoints(
-    apiKey: string,
-    projectNumber: string,
-  ): CandidateEndpoint[] {
-    const endpoints: CandidateEndpoint[] = [];
-    const providers = this.buildProviderOrder(apiKey);
-    for (const provider of providers) {
-      for (const spec of MODEL_POOL_SPECS) {
-        const url = this.buildModelUrl(provider, spec.id, apiKey, projectNumber);
-        if (url) {
-          endpoints.push({ provider, model: spec.id, url });
-        }
-      }
-    }
-    return endpoints;
-  }
-
   private buildPayload(
     parts: unknown[],
-    state: ModelRuntimeState,
+    slot: MatrixSlotState,
     opts?: GenerateGeminiJsonOptions,
   ) {
     const generationConfig: Record<string, unknown> = {
       temperature: opts?.temperature ?? 0,
       maxOutputTokens: opts?.maxOutputTokens ?? 600,
-      responseMimeType: 'application/json',
     };
 
+    if (slot.spec.supportsJsonMimeType) {
+      generationConfig.responseMimeType = 'application/json';
+    }
+
     if (
-      state.spec.supportsThinkingBudget &&
-      !state.disableThinkingConfig &&
+      slot.spec.supportsThinkingBudget &&
+      !slot.disableThinkingConfig &&
       opts?.disableThinking !== false
     ) {
       generationConfig.thinkingConfig = { thinkingBudget: 0 };
@@ -237,6 +536,16 @@ export class GeminiClientService {
       .map((p) => (typeof p?.text === 'string' ? p.text : ''))
       .join('')
       .trim();
+  }
+
+  private extractTotalTokens(data: unknown): number | undefined {
+    const usage = (
+      data as { usageMetadata?: { totalTokenCount?: number } }
+    )?.usageMetadata;
+    const total = usage?.totalTokenCount;
+    return typeof total === 'number' && Number.isFinite(total)
+      ? total
+      : undefined;
   }
 
   private extractErrorInfo(err: unknown): {
@@ -310,29 +619,36 @@ export class GeminiClientService {
   }
 
   /**
-   * Executes a JSON Gemini request using `GeminiModelRouter` with sliding-window
-   * balancing across Tier 1/Tier 2 models and instant failover on 404/409/429/500/503/timeout.
+   * Executes a JSON Gemini request balanced across the `N Keys × M Models` matrix
+   * with per-slot circuit breakers and zero-delay cross-key/cross-model failover.
    */
   async generateJsonContent(
     parts: unknown[],
     options?: GenerateGeminiJsonOptions,
   ): Promise<GenerateGeminiJsonResult> {
-    const apiKey = this.resolveEffectiveKey(options?.apiKey);
-    if (!apiKey) {
+    return this.executeMatrixRequest(
+      parts,
+      this.getActiveKeyDescriptors(options?.apiKey),
+      options,
+    );
+  }
+
+  private async executeMatrixRequest(
+    parts: unknown[],
+    activeKeys: ActiveKeyDescriptor[],
+    options?: GenerateGeminiJsonOptions,
+  ): Promise<GenerateGeminiJsonResult> {
+    if (activeKeys.length === 0) {
       throw new BadRequestException(
-        'Chưa cấu hình GEMINI_API_KEY trên máy chủ và chưa nhập Key tùy chỉnh.',
+        'Chưa có API Key Gemini nào được kích hoạt. Vui lòng bật hoặc thêm Key trong Quản lý Pool API Key.',
       );
     }
-    const projectNumber =
-      (options?.projectNumber || '').trim() || this.getDefaultProjectNumber();
-    const timeoutMs = options?.timeoutMs ?? 18_000;
-    const maxAttempts = options?.maxAttempts ?? 8;
-    const cacheHash = this.getKeyCacheHash(apiKey, projectNumber);
-    const pool = this.modelRouter.getOrCreatePool(cacheHash);
 
-    await this.modelRouter.syncModelsList(cacheHash, apiKey);
-
-    const triedModelIds = new Set<string>();
+    const timeoutMs = options?.timeoutMs ?? 20_000;
+    const maxAttempts =
+      options?.maxAttempts ?? Math.min(24, Math.max(10, activeKeys.length * 4));
+    const taskType: GeminiTaskType = options?.taskType ?? 'vision';
+    const triedSlotIds = new Set<string>();
     const errorNotes: string[] = [];
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -340,36 +656,32 @@ export class GeminiClientService {
         throw new Error('Tiến trình gọi Gemini đã bị hủy.');
       }
 
-      const state = await this.modelRouter.acquireBestModel(cacheHash, {
-        excludeIds: triedModelIds,
-        signal: options?.signal,
+      const acquired = await this.modelRouter.acquireBalancedSlot(activeKeys, {
+        taskType,
+        excludeSlotIds: triedSlotIds,
         preferTier: options?.preferTier,
+        estimatedTokens: options?.estimatedTokens,
+        signal: options?.signal,
       });
-      if (!state) {
-        break;
-      }
+      if (!acquired) break;
+
+      const { slot, key } = acquired;
 
       try {
-        const providers = this.buildProviderOrder(apiKey, pool);
-        let handledToNextModel = false;
-        let lastErrForModel = '';
+        const providers = this.buildProviderOrder(key, slot);
+        let handledToNextSlot = false;
+        let lastErrForSlot = '';
 
         for (const provider of providers) {
-          if (pool.disabledProviders.has(provider)) continue;
+          if (slot.disabledProviders.has(provider)) continue;
 
-          // Cho phép thử tối đa 2 lần trên cùng provider nếu cần đổi alias 404 hoặc bỏ thinkingConfig 400
           for (let subTry = 0; subTry < 2; subTry++) {
-            const currentModelId = state.activeModelId;
-            const url = this.buildModelUrl(
-              provider,
-              currentModelId,
-              apiKey,
-              projectNumber,
-            );
+            const currentModelId = slot.activeModelId;
+            const url = this.buildModelUrl(provider, currentModelId, key);
             if (!url) break;
 
             try {
-              const payload = this.buildPayload(parts, state, options);
+              const payload = this.buildPayload(parts, slot, options);
               const data = await this.postOnce(
                 url,
                 payload,
@@ -378,15 +690,21 @@ export class GeminiClientService {
               );
               const rawText = this.extractTextFromResponse(data);
               const json = extractJsonFromGeminiText(rawText);
-              this.modelRouter.reportSuccess(state);
-              pool.preferredProvider = provider;
+              this.modelRouter.reportSlotSuccess(
+                slot,
+                this.extractTotalTokens(data),
+              );
+              slot.preferredProvider = provider;
               return {
                 json,
                 rawText,
                 provider,
                 model: currentModelId,
-                shortLabel: state.spec.shortLabel,
-                tier: state.spec.tier,
+                shortLabel: slot.spec.shortLabel,
+                tier: slot.spec.tier,
+                keyId: key.id,
+                keyLabel: key.label,
+                slotId: slot.slotId,
               };
             } catch (err) {
               if (options?.signal?.aborted) {
@@ -394,129 +712,105 @@ export class GeminiClientService {
               }
               const { status, message, retryAfterSec, isTimeout } =
                 this.extractErrorInfo(err);
-              const compactMsg = message.replace(/\s+/g, ' ').trim().slice(0, 160);
-              lastErrForModel = compactMsg;
-              const note = `${provider}/${currentModelId}${status ? ` (HTTP ${status})` : ''}: ${compactMsg}`;
-              if (!errorNotes.includes(note)) {
-                errorNotes.push(note);
-              }
+              const compactMsg = message
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, 160);
+              lastErrForSlot = compactMsg;
+              const note = `${key.id}/${currentModelId}${status ? ` (HTTP ${status})` : ''}: ${compactMsg}`;
+              if (!errorNotes.includes(note)) errorNotes.push(note);
 
-              // 403 API disabled trên provider (vd Vertex chưa bật API) -> bỏ qua provider, giữ nguyên model
               if (
                 status === 403 &&
-                /not been used|disabled|service_blocked/i.test(message)
+                /not been used|disabled|service_blocked|permission/i.test(
+                  message,
+                )
               ) {
-                pool.disabledProviders.add(provider);
+                slot.disabledProviders.add(provider);
                 break;
               }
 
-              // 400 do thinkingConfig / mediaResolution -> tắt cờ tương ứng và thử lại ngay
               if (
                 status === 400 &&
-                this.modelRouter.reportBadRequestCompat(state, message)
+                this.modelRouter.reportSlotBadRequestCompat(slot, message)
               ) {
                 continue;
               }
 
-              // 404 model không tồn tại trên provider này: thử alias -preview nếu cùng provider ưa thích, hoặc sang provider kế
               if (status === 404) {
-                const remainingProviders = providers.filter(
-                  (p) => p !== provider && !pool.disabledProviders.has(p),
+                const res404 = this.modelRouter.reportSlotNotFound(
+                  slot,
+                  compactMsg,
                 );
-                if (remainingProviders.length === 0 || provider === pool.preferredProvider) {
-                  const res404 = this.modelRouter.reportNotFound(state, compactMsg);
-                  if (res404 === 'switched_alias') {
-                    continue;
-                  }
-                  triedModelIds.add(state.spec.id);
-                  handledToNextModel = true;
+                if (res404 === 'switched_alias') {
+                  continue;
                 }
+                triedSlotIds.add(slot.slotId);
+                handledToNextSlot = true;
                 break;
               }
 
-              // 409 Conflict / 500 / 503 / Timeout -> nghỉ 15s (hoặc Circuit Breaker) & failover tức thì sang model khác
               if (
                 status === 409 ||
                 status === 500 ||
                 status === 503 ||
                 isTimeout
               ) {
-                if (
-                  options?.circuitBreakerCooldownMs &&
-                  options.circuitBreakerCooldownMs > 0
-                ) {
-                  this.modelRouter.reportCircuitBreak(
-                    state,
-                    compactMsg,
-                    options.circuitBreakerCooldownMs,
-                  );
-                } else {
-                  this.modelRouter.reportConflictOrServerErr(state, compactMsg);
-                }
+                this.modelRouter.reportSlotServerErr(slot, compactMsg);
                 options?.onCongestion?.({
                   model: currentModelId,
+                  keyId: key.id,
                   status,
                   reason: compactMsg,
                 });
-                triedModelIds.add(state.spec.id);
-                handledToNextModel = true;
+                triedSlotIds.add(slot.slotId);
+                handledToNextSlot = true;
                 break;
               }
 
-              // 429 Rate Limit -> đọc Retry-After (hoặc Circuit Breaker) & failover tức thì
               if (status === 429) {
-                if (
-                  options?.circuitBreakerCooldownMs &&
-                  options.circuitBreakerCooldownMs > 0
-                ) {
-                  this.modelRouter.reportCircuitBreak(
-                    state,
-                    compactMsg,
-                    options.circuitBreakerCooldownMs,
-                  );
-                } else {
-                  this.modelRouter.reportRateLimit(
-                    state,
-                    retryAfterSec,
-                    compactMsg,
-                  );
-                }
+                this.modelRouter.reportSlotRateLimit(
+                  slot,
+                  retryAfterSec,
+                  compactMsg,
+                );
                 options?.onCongestion?.({
                   model: currentModelId,
+                  keyId: key.id,
                   status: 429,
                   reason: compactMsg,
                 });
-                triedModelIds.add(state.spec.id);
-                handledToNextModel = true;
+                triedSlotIds.add(slot.slotId);
+                handledToNextSlot = true;
                 break;
               }
 
-              // Lỗi khác (vd 401/403 key sai) -> thử provider tiếp theo, rồi chuyển model
               break;
             }
           }
 
-          if (handledToNextModel) {
-            break;
-          }
+          if (handledToNextSlot) break;
         }
 
-        if (!handledToNextModel && !state.unsupported && lastErrForModel) {
-          this.modelRouter.reportConflictOrServerErr(state, lastErrForModel);
+        if (!handledToNextSlot && !slot.unsupported404 && lastErrForSlot) {
+          this.modelRouter.reportSlotServerErr(slot, lastErrForSlot);
         }
-        triedModelIds.add(state.spec.id);
+        triedSlotIds.add(slot.slotId);
       } finally {
-        this.modelRouter.releaseInFlight(state);
+        this.modelRouter.releaseSlotInFlight(slot);
       }
     }
 
     throw new Error(
       errorNotes.length > 0
         ? errorNotes.slice(0, 4).join(' | ')
-        : 'Không kết nối được tới bất kỳ model Gemini nào trong Router Pool.',
+        : 'Không kết nối được tới bất kỳ ô Key × Model Gemini nào trong Ma trận.',
     );
   }
 
+  /**
+   * Tests a single key (or default pool's first key if omitted).
+   */
   async testKey(overrideKey?: string): Promise<GeminiTestResult> {
     const apiKey = this.resolveEffectiveKey(overrideKey);
     const maskedKey = this.maskKey(apiKey);
@@ -529,23 +823,36 @@ export class GeminiClientService {
       };
     }
 
-    const projectNumber = this.getDefaultProjectNumber();
-    const cacheHash = this.getKeyCacheHash(apiKey, projectNumber);
+    const existing = this.keyRecords.find((r) => r.apiKey === apiKey);
+    const targetDesc: ActiveKeyDescriptor = existing
+      ? this.toDescriptor({ ...existing, enabled: true })
+      : {
+          id: 'custom_test',
+          label: 'Custom Key',
+          maskedKey,
+          apiKey,
+          keyType: this.detectKeyType(apiKey) === 'aiza' ? 'aiza' : 'vertex_aq',
+          enabled: true,
+        };
+
     const startedAt = Date.now();
     try {
-      const res = await this.generateJsonContent(
+      const res = await this.executeMatrixRequest(
         [{ text: 'Reply ONLY valid JSON: {"ok":true}' }],
+        [targetDesc],
         {
-          apiKey,
           timeoutMs: 18_000,
           maxOutputTokens: 64,
+          maxAttempts: Math.min(8, MODEL_POOL_SPECS.length),
         },
       );
-      const summary = this.modelRouter.getPoolSummary(cacheHash);
+      const summary = this.modelRouter.getSingleKeySummary(targetDesc.id);
       return {
         ok: true,
         provider: res.provider,
         model: res.model,
+        keyId: res.keyId,
+        keyLabel: res.keyLabel,
         maskedKey,
         latencyMs: Date.now() - startedAt,
         activeModels: summary.activeModels,
@@ -554,7 +861,7 @@ export class GeminiClientService {
       };
     } catch (err) {
       const { message } = this.extractErrorInfo(err);
-      const summary = this.modelRouter.getPoolSummary(cacheHash);
+      const summary = this.modelRouter.getSingleKeySummary(targetDesc.id);
       return {
         ok: false,
         maskedKey,
@@ -565,5 +872,88 @@ export class GeminiClientService {
         poolSummary: summary.poolSummary,
       };
     }
+  }
+
+  /**
+   * Tests ALL configured keys individually in parallel (without cross-fallback hiding errors),
+   * proving `key_personal` and `key2..key5` work cleanly via Global Publisher Endpoint.
+   */
+  async testKeyPool(): Promise<GeminiPoolTestResponse> {
+    const testedAt = Date.now();
+    const results = await Promise.all(
+      this.keyRecords.map(async (rec): Promise<GeminiPoolKeyHealthResult> => {
+        const maskedKey = this.maskKey(rec.apiKey);
+        if (!rec.enabled) {
+          return {
+            id: rec.id,
+            label: rec.label,
+            maskedKey,
+            enabled: false,
+            ok: false,
+            latencyMs: 0,
+            error: 'Key đang tắt',
+          };
+        }
+
+        const desc = this.toDescriptor(rec);
+        const started = Date.now();
+        try {
+          const res = await this.executeMatrixRequest(
+            [{ text: 'Reply ONLY valid JSON: {"ok":true}' }],
+            [desc],
+            {
+              timeoutMs: 18_000,
+              maxOutputTokens: 64,
+              maxAttempts: MODEL_POOL_SPECS.length,
+            },
+          );
+          const latencyMs = Date.now() - started;
+          rec.lastTestedAt = Date.now();
+          rec.lastTestOk = true;
+          rec.lastTestLatencyMs = latencyMs;
+          rec.lastTestModel = res.model;
+          rec.lastTestError = undefined;
+          return {
+            id: rec.id,
+            label: rec.label,
+            maskedKey,
+            enabled: true,
+            ok: true,
+            provider: res.provider,
+            model: res.model,
+            latencyMs,
+          };
+        } catch (err) {
+          const latencyMs = Date.now() - started;
+          const { message } = this.extractErrorInfo(err);
+          rec.lastTestedAt = Date.now();
+          rec.lastTestOk = false;
+          rec.lastTestLatencyMs = latencyMs;
+          rec.lastTestError = message;
+          return {
+            id: rec.id,
+            label: rec.label,
+            maskedKey,
+            enabled: true,
+            ok: false,
+            latencyMs,
+            error: message,
+          };
+        }
+      }),
+    );
+
+    this.saveKeyStore();
+    const healthyKeys = results.filter((r) => r.enabled && r.ok).length;
+    const enabledTotal = results.filter((r) => r.enabled).length;
+
+    return {
+      testedAt,
+      totalKeys: results.length,
+      healthyKeys,
+      failedKeys: Math.max(0, enabledTotal - healthyKeys),
+      results,
+      telemetry: this.getMatrixTelemetry('vision'),
+    };
   }
 }

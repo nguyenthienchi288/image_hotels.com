@@ -5,12 +5,14 @@ import { AgodaSorterController } from './agoda-sorter.controller';
 import { AgodaSorterGateway } from './agoda-sorter.gateway';
 import { AgodaSorterService } from './agoda-sorter.service';
 import { BeddingAuditorService } from './bedding-auditor.service';
+import { OfflineBeddingAnalyzer } from './offline-bedding-analyzer';
 
 @Module({
   imports: [ImageToolsModule],
   controllers: [AgodaSorterController],
   providers: [
     AgodaSorterService,
+    OfflineBeddingAnalyzer,
     BeddingAuditorService,
     AgodaSorterGateway,
     AgodaSorterCacheService,

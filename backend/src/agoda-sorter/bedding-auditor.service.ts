@@ -22,6 +22,7 @@ import {
   parseSectionHeadingText,
 } from './agoda-sorter.utils';
 import {
+  BeddingAuditMode,
   BeddingAuditPhotoItem,
   BeddingAuditState,
   ExportWrinkledDto,
@@ -30,6 +31,7 @@ import {
   SelectWrinkledOnAgodaResponse,
   StartBeddingAuditDto,
 } from './bedding-auditor.types';
+import { OfflineBeddingAnalyzer } from './offline-bedding-analyzer';
 import {
   buildBeddingAuditPrompt,
   buildSecondPassVerificationPrompt,
@@ -69,10 +71,13 @@ interface ScannedDomSection {
 const EMPTY_BEDDING_STATE = (): BeddingAuditState => ({
   jobId: '',
   status: 'idle',
+  auditMode: 'balanced_6keys',
   agodaUrl: '',
   propertyId: '',
   hotelTitle: '',
   step: 'Sẵn sàng quét các Hạng phòng trên Agoda để kiểm tra độ phẳng ga giường.',
+  loadBalanceBanner: '',
+  offlineFallbackCount: 0,
   totalRoomSections: 0,
   totalPhotos: 0,
   auditedPhotos: 0,
@@ -101,6 +106,7 @@ export class BeddingAuditorService {
   constructor(
     private readonly gateway: AgodaSorterGateway,
     private readonly geminiClient: GeminiClientService,
+    private readonly offlineAnalyzer: OfflineBeddingAnalyzer,
     @Optional() private readonly activityLog?: ActivityLogService,
   ) {
     this.gateway.registerBeddingAuditProvider(() => this.getState());
@@ -1103,20 +1109,118 @@ export class BeddingAuditorService {
   }
 
   /**
-   * 2-Pass AI Bedding Flatness Audit:
-   * - Pass 1 (15% -> 76%): 4 photos/request at 960px/Q84 using fast balanced models.
-   * - Pass 2 (76% -> 98%): Every suspected photo (`fail_wrinkled` or `warn_wavy`, < 85)
-   *   is re-verified in batches of `PASS2_BATCH_SIZE = 2` at `1024px`/Q88 preferring Tier 2
-   *   full `Flash` models to eliminate false positives from lighting shadows or pillow loft.
+   * Executes Offline SigLIP + DoG rescue scoring on prepared image buffers when
+   * running in `offline_only` mode or when online Gemini slots are exhausted.
+   */
+  private async applyOfflineAuditForEntry(
+    item: BeddingAuditPhotoItem,
+    buffer: Buffer,
+    modelSet: Set<string>,
+    isRescue: boolean,
+  ): Promise<void> {
+    const verdict = await this.offlineAnalyzer.analyzeBufferOffline(buffer);
+    const engineLabel =
+      verdict.engine === 'offline_siglip_dog'
+        ? isRescue
+          ? 'Offline SigLIP+DoG (Cứu hộ)'
+          : 'Offline SigLIP+DoG'
+        : isRescue
+          ? 'Offline DoG (Cứu hộ)'
+          : 'Offline DoG';
+    item.hasBed = verdict.hasBed;
+    item.status = verdict.status;
+    item.severityLevel = verdict.severityLevel;
+    item.flatnessScore = verdict.flatnessScore;
+    item.zones = verdict.zones;
+    item.issueVi = verdict.issueVi;
+    item.modelUsed = engineLabel;
+    modelSet.add(engineLabel);
+    if (isRescue) {
+      this.state.offlineFallbackCount =
+        (this.state.offlineFallbackCount ?? 0) + 1;
+    }
+  }
+
+  /**
+   * 2-Pass AI & Hybrid Bedding Flatness Audit:
+   * - `balanced_6keys`: Pass 1 sends BATCH_SIZE=8 (640px/Q78) across 48 slots (concurrency=4),
+   *   Pass 2 verifies suspected photos (<85) at 960px/Q86 (`PASS2_BATCH_SIZE=2`, `preferTier:2`),
+   *   and automatically rescues failed batches via `OfflineBeddingAnalyzer`.
+   * - `hybrid_saver`: Pre-filters non-bedrooms offline via SigLIP (`0 tokens`), then sends
+   *   remaining bedrooms through the 6-key matrix + Pass 2.
+   * - `offline_only`: Pure local SigLIP + Sharp DoG scoring at 640px/Q82 (`0 tokens`).
    */
   private async auditBeddingFlatness(
     apiKey: string,
+    auditMode: BeddingAuditMode,
     signal: AbortSignal,
   ): Promise<void> {
     const items = this.state.items;
     if (items.length === 0) return;
 
-    const BATCH_SIZE = 4;
+    const downloadLimit = pLimit(5);
+    const modelSet = new Set<string>(this.state.modelsUsed);
+
+    if (auditMode === 'offline_only') {
+      const OFFLINE_BATCH = 6;
+      const offlineBatches: number[][] = [];
+      for (let i = 0; i < items.length; i += OFFLINE_BATCH) {
+        const slice: number[] = [];
+        for (let k = i; k < Math.min(items.length, i + OFFLINE_BATCH); k++) {
+          slice.push(k);
+        }
+        offlineBatches.push(slice);
+      }
+
+      let donePhotos = 0;
+      await runWithConcurrencyPool(offlineBatches, 2, async (indices) => {
+        this.checkStop();
+        const buffers = await Promise.all(
+          indices.map((globalIdx) =>
+            downloadLimit(() =>
+              this.downloadAndNormalizeHighResJpeg(
+                items[globalIdx],
+                signal,
+                640,
+                82,
+              ),
+            ),
+          ),
+        );
+        this.checkStop();
+
+        for (let pos = 0; pos < indices.length; pos++) {
+          const globalIdx = indices[pos];
+          const buf = buffers[pos];
+          if (!buf || buf.length === 0) {
+            items[globalIdx].status = 'error';
+            items[globalIdx].severityLevel = -1;
+            items[globalIdx].issueVi = 'Không tải được ảnh HD từ CDN';
+          } else {
+            await this.applyOfflineAuditForEntry(
+              items[globalIdx],
+              buf,
+              modelSet,
+              false,
+            );
+          }
+        }
+
+        donePhotos = Math.min(items.length, donePhotos + indices.length);
+        this.state.auditedPhotos = donePhotos;
+        this.state.progressPct = Math.min(
+          98,
+          15 + Math.round((donePhotos / items.length) * 83),
+        );
+        this.state.modelsUsed = Array.from(modelSet);
+        this.recomputeSummaryMetrics();
+        this.state.step = `📴 [Offline 0 Token] Đã soi ${donePhotos}/${items.length} ảnh (Nhăn: ${this.state.failCount} • Gợn: ${this.state.warnCount})...`;
+        this.emitState();
+      });
+      return;
+    }
+
+    const BATCH_SIZE = 8;
     const batches: Array<{ batchIndex: number; indices: number[] }> = [];
     for (let start = 0; start < items.length; start += BATCH_SIZE) {
       const indices: number[] = [];
@@ -1126,14 +1230,13 @@ export class BeddingAuditorService {
       batches.push({ batchIndex: batches.length, indices });
     }
 
-    const downloadLimit = pLimit(5);
-    const modelSet = new Set<string>(this.state.modelsUsed);
     const totalBatches = batches.length;
     let donePhotos = 0;
     let doneBatches = 0;
+    let hybridFilteredNonBed = 0;
 
-    // PASS 1
-    await runWithConcurrencyPool(batches, 2, async (batch) => {
+    // PASS 1 (640px Q78, 8 photos/request, concurrency=4 across 48 slots)
+    await runWithConcurrencyPool(batches, 4, async (batch) => {
       this.checkStop();
 
       const preparedImages = await Promise.all(
@@ -1142,8 +1245,8 @@ export class BeddingAuditorService {
             this.downloadAndNormalizeHighResJpeg(
               items[globalIdx],
               signal,
-              960,
-              84,
+              640,
+              78,
             ),
           ),
         ),
@@ -1157,11 +1260,45 @@ export class BeddingAuditorService {
         buffer: Buffer;
         roomTitle: string;
         indexInRoom: number;
+        offlineCache?: Awaited<ReturnType<OfflineBeddingAnalyzer['analyzeBufferOffline']>>;
       }> = [];
 
-      batch.indices.forEach((globalIdx, posInBatch) => {
+      for (let posInBatch = 0; posInBatch < batch.indices.length; posInBatch++) {
+        const globalIdx = batch.indices[posInBatch];
         const buf = preparedImages[posInBatch];
-        if (buf && buf.length > 0) {
+        if (!buf || buf.length === 0) {
+          items[globalIdx].status = 'error';
+          items[globalIdx].severityLevel = -1;
+          items[globalIdx].issueVi = 'Không tải được ảnh HD từ CDN';
+          continue;
+        }
+
+        if (auditMode === 'hybrid_saver') {
+          const preVerdict = await this.offlineAnalyzer.analyzeBufferOffline(
+            buf,
+            { skipSiglipIfUnavailable: false },
+          );
+          if (!preVerdict.hasBed) {
+            items[globalIdx].hasBed = false;
+            items[globalIdx].status = 'not_bedroom';
+            items[globalIdx].severityLevel = -1;
+            items[globalIdx].flatnessScore = 100;
+            items[globalIdx].zones = [];
+            items[globalIdx].issueVi = preVerdict.issueVi;
+            items[globalIdx].modelUsed = 'Offline Filter (0 Token)';
+            modelSet.add('Offline Filter (0 Token)');
+            hybridFilteredNonBed += 1;
+            continue;
+          }
+          validEntries.push({
+            localIdx: validEntries.length,
+            globalIdx,
+            buffer: buf,
+            roomTitle: items[globalIdx].roomBaseName,
+            indexInRoom: items[globalIdx].indexInRoom,
+            offlineCache: preVerdict,
+          });
+        } else {
           validEntries.push({
             localIdx: validEntries.length,
             globalIdx,
@@ -1169,18 +1306,14 @@ export class BeddingAuditorService {
             roomTitle: items[globalIdx].roomBaseName,
             indexInRoom: items[globalIdx].indexInRoom,
           });
-        } else {
-          items[globalIdx].status = 'error';
-          items[globalIdx].severityLevel = -1;
-          items[globalIdx].issueVi = 'Không tải được ảnh HD từ CDN';
         }
-      });
+      }
 
       if (validEntries.length > 0) {
         const parts: unknown[] = [];
         for (const entry of validEntries) {
           parts.push({
-            text: `Ảnh idx ${entry.localIdx} — Hạng phòng "${entry.roomTitle}" • Ảnh #${entry.indexInRoom}:`,
+            text: `Ảnh idx ${entry.localIdx} — "${entry.roomTitle}" #${entry.indexInRoom}:`,
           });
           parts.push({
             inlineData: {
@@ -1199,24 +1332,19 @@ export class BeddingAuditorService {
           ),
         });
 
-        validEntries.forEach((e) => {
-          (e as { buffer: Buffer | null }).buffer = null;
-        });
-
         try {
           const resp = await this.geminiClient.generateJsonContent(parts, {
-            apiKey,
-            timeoutMs: 25_000,
-            circuitBreakerCooldownMs: 10 * 60_000,
-            maxAttempts: 8,
+            apiKey: apiKey || undefined,
+            timeoutMs: 22_000,
+            maxAttempts: 12,
             temperature: 0,
-            maxOutputTokens: 1400,
+            maxOutputTokens: 1200,
             disableThinking: true,
             signal,
             onCongestion: ({ model, status, reason }) => {
               this.addLog(
                 'warn',
-                `🔌 [Vòng 1 • Lô ${batch.batchIndex + 1}/${totalBatches}] Model ${model} (${status ?? reason}) → chuyển model khỏe...`,
+                `🔌 [Vòng 1 • Lô ${batch.batchIndex + 1}/${totalBatches}] Slot ${model} (${status ?? reason}) → chuyển Key/Model khỏe...`,
               );
             },
           });
@@ -1233,10 +1361,24 @@ export class BeddingAuditorService {
             const target = items[entry.globalIdx];
             const ai = decoded.get(entry.localIdx);
             if (!ai) {
-              target.status = 'error';
-              target.severityLevel = -1;
-              target.issueVi = 'AI không trả về kết quả cho ảnh này';
-              target.modelUsed = modelLabel;
+              if (entry.offlineCache) {
+                target.hasBed = entry.offlineCache.hasBed;
+                target.status = entry.offlineCache.status;
+                target.severityLevel = entry.offlineCache.severityLevel;
+                target.flatnessScore = entry.offlineCache.flatnessScore;
+                target.zones = entry.offlineCache.zones;
+                target.issueVi = `${entry.offlineCache.issueVi} (Cứu hộ)`;
+                target.modelUsed = 'Offline SigLIP+DoG (Cứu hộ)';
+                this.state.offlineFallbackCount =
+                  (this.state.offlineFallbackCount ?? 0) + 1;
+              } else {
+                await this.applyOfflineAuditForEntry(
+                  target,
+                  entry.buffer,
+                  modelSet,
+                  true,
+                );
+              }
             } else {
               target.hasBed = ai.hasBed;
               target.status = ai.status;
@@ -1252,13 +1394,34 @@ export class BeddingAuditorService {
           const msg = err instanceof Error ? err.message : String(err);
           this.addLog(
             'warn',
-            `⚠️ [Vòng 1 • Lô ${batch.batchIndex + 1}/${totalBatches}] lỗi Gemini: ${msg}`,
+            `🛟 [Vòng 1 • Lô ${batch.batchIndex + 1}/${totalBatches}] Gemini nghẽn (${msg}) → kích hoạt Cứu hộ Offline 0 Token cho ${validEntries.length} ảnh.`,
           );
           for (const entry of validEntries) {
-            items[entry.globalIdx].status = 'error';
-            items[entry.globalIdx].severityLevel = -1;
-            items[entry.globalIdx].issueVi = 'Lỗi gọi AI kiểm tra ảnh này';
+            const target = items[entry.globalIdx];
+            if (entry.offlineCache) {
+              target.hasBed = entry.offlineCache.hasBed;
+              target.status = entry.offlineCache.status;
+              target.severityLevel = entry.offlineCache.severityLevel;
+              target.flatnessScore = entry.offlineCache.flatnessScore;
+              target.zones = entry.offlineCache.zones;
+              target.issueVi = `${entry.offlineCache.issueVi} (Cứu hộ)`;
+              target.modelUsed = 'Offline SigLIP+DoG (Cứu hộ)';
+              modelSet.add('Offline SigLIP+DoG (Cứu hộ)');
+              this.state.offlineFallbackCount =
+                (this.state.offlineFallbackCount ?? 0) + 1;
+            } else {
+              await this.applyOfflineAuditForEntry(
+                target,
+                entry.buffer,
+                modelSet,
+                true,
+              );
+            }
           }
+        } finally {
+          validEntries.forEach((e) => {
+            (e as { buffer: Buffer | null }).buffer = null;
+          });
         }
       }
 
@@ -1270,14 +1433,19 @@ export class BeddingAuditorService {
         15 + Math.round((donePhotos / items.length) * 61),
       );
       this.state.modelsUsed = Array.from(modelSet);
+      this.state.loadBalanceBanner =
+        this.geminiClient.getMatrixTelemetry('vision').summaryBanner;
       this.recomputeSummaryMetrics();
-      this.state.step = `🔬 [Vòng 1] Đã soi ${donePhotos}/${items.length} ảnh (Lô ${doneBatches}/${totalBatches} • Nghi ngờ: ${this.state.failCount + this.state.warnCount})...`;
+      this.state.step =
+        auditMode === 'hybrid_saver'
+          ? `⚡ [Hybrid • Lô ${doneBatches}/${totalBatches}] Đã soi ${donePhotos}/${items.length} (Lọc ${hybridFilteredNonBed} ảnh không giường 0 token • Nghi ngờ: ${this.state.failCount + this.state.warnCount})...`
+          : `🔬 [Vòng 1 • Lô ${doneBatches}/${totalBatches}] Đã soi ${donePhotos}/${items.length} ảnh (Nghi ngờ: ${this.state.failCount + this.state.warnCount})...`;
       this.emitState();
     });
 
     this.checkStop();
 
-    // PASS 2: Mandatory Second-Pass Verification for every item scored < 85
+    // PASS 2: Second-Pass Verification for every suspected item scored < 85
     const suspectIndices: number[] = [];
     items.forEach((it, idx) => {
       if (
@@ -1292,7 +1460,7 @@ export class BeddingAuditorService {
     if (suspectIndices.length > 0) {
       this.addLog(
         'info',
-        `🔎 [Xác minh Vòng 2] Kiểm chứng lại ${suspectIndices.length} ảnh nghi ngờ ở độ phân giải 1024px (ưu tiên Flash đầy đủ) để loại bỏ lỗi nhận nhầm ánh đèn vàng / độ phồng gối...`,
+        `🔎 [Xác minh Vòng 2] Kiểm chứng lại ${suspectIndices.length} ảnh nghi ngờ ở độ phân giải 960px (ưu tiên Flash đầy đủ Tier 2) để loại bỏ lỗi nhận nhầm ánh đèn vàng / độ phồng gối...`,
       );
 
       const PASS2_BATCH_SIZE = 2;
@@ -1307,7 +1475,7 @@ export class BeddingAuditorService {
       let verifiedCount = 0;
       let clearedFalsePositives = 0;
 
-      await runWithConcurrencyPool(pass2Batches, 2, async (batch) => {
+      await runWithConcurrencyPool(pass2Batches, 3, async (batch) => {
         this.checkStop();
 
         const hdBuffers = await Promise.all(
@@ -1316,8 +1484,8 @@ export class BeddingAuditorService {
               this.downloadAndNormalizeHighResJpeg(
                 items[globalIdx],
                 signal,
-                1024,
-                88,
+                960,
+                86,
               ),
             ),
           ),
@@ -1385,19 +1553,18 @@ export class BeddingAuditorService {
 
           try {
             const resp = await this.geminiClient.generateJsonContent(parts, {
-              apiKey,
+              apiKey: apiKey || undefined,
               preferTier: 2,
-              timeoutMs: 30_000,
-              circuitBreakerCooldownMs: 10 * 60_000,
-              maxAttempts: 8,
+              timeoutMs: 25_000,
+              maxAttempts: 10,
               temperature: 0,
-              maxOutputTokens: 1200,
+              maxOutputTokens: 1000,
               disableThinking: true,
               signal,
               onCongestion: ({ model, status, reason }) => {
                 this.addLog(
                   'warn',
-                  `🔌 [Vòng 2 • Lô ${batch.batchIndex + 1}/${pass2Batches.length}] Model ${model} (${status ?? reason}) → chuyển model khỏe...`,
+                  `🔌 [Vòng 2 • Lô ${batch.batchIndex + 1}/${pass2Batches.length}] Slot ${model} (${status ?? reason}) → chuyển Key/Model khỏe...`,
                 );
               },
             });
@@ -1449,6 +1616,8 @@ export class BeddingAuditorService {
           76 + Math.round((verifiedCount / suspectIndices.length) * 22),
         );
         this.state.modelsUsed = Array.from(modelSet);
+        this.state.loadBalanceBanner =
+          this.geminiClient.getMatrixTelemetry('vision').summaryBanner;
         this.recomputeSummaryMetrics();
         this.state.step = `🔎 [Xác minh Vòng 2] ${verifiedCount}/${suspectIndices.length} ảnh (đã minh oan ${clearedFalsePositives} ảnh phẳng đẹp)...`;
         this.emitState();
@@ -1466,10 +1635,16 @@ export class BeddingAuditorService {
   ): Promise<BeddingAuditState> {
     this.assertNotBusy();
 
-    const apiKey = this.geminiClient.resolveEffectiveKey(dto?.geminiApiKey);
-    if (!apiKey) {
+    const auditMode: BeddingAuditMode = dto?.auditMode || 'balanced_6keys';
+    const explicitKey = (dto?.geminiApiKey || '').trim();
+    const apiKey = this.geminiClient.resolveEffectiveKey(explicitKey);
+
+    if (
+      auditMode !== 'offline_only' &&
+      !this.geminiClient.hasAnyActiveKey(explicitKey)
+    ) {
       throw new BadRequestException(
-        'Chưa cấu hình GEMINI_API_KEY trong backend/.env và chưa nhập API Key tùy chỉnh.',
+        'Chưa có API Key Gemini nào được kích hoạt. Vui lòng bật/thêm Key trong Quản lý 6 API Keys hoặc chọn chế độ Offline 0 Token.',
       );
     }
 
@@ -1478,31 +1653,45 @@ export class BeddingAuditorService {
 
     const cleanUrl = (dto?.agodaUrl || '').trim();
     const initialPropId = extractAgodaPropertyId(cleanUrl);
+    const loadBalanceBanner =
+      auditMode === 'offline_only'
+        ? 'Offline SigLIP+DoG • 0 Token'
+        : this.geminiClient.getMatrixTelemetry('vision').summaryBanner;
 
     this.expectedCountsBySection.clear();
     this.state = {
       ...EMPTY_BEDDING_STATE(),
       jobId: `bed_audit_${Date.now()}`,
       status: 'scanning',
+      auditMode,
       agodaUrl: cleanUrl,
       propertyId: initialPropId,
+      loadBalanceBanner,
+      offlineFallbackCount: 0,
       step: '🔌 Đang kết nối Chrome Port 9222 và quét toàn bộ khối Ảnh phòng...',
       progressPct: 4,
       startedAt: Date.now(),
     };
+    const modeLabel =
+      auditMode === 'offline_only'
+        ? 'Offline 0 Token'
+        : auditMode === 'hybrid_saver'
+          ? 'Hybrid Tiết kiệm'
+          : 'Ma trận 6 Keys × 8 Models';
     this.addLog(
       'info',
-      `🛏️ Bắt đầu Kiểm tra Ga Giường Nhăn${initialPropId ? ` cho KS #${initialPropId}` : ''}...`,
+      `🛏️ Bắt đầu Kiểm tra Ga Giường Nhăn [${modeLabel}]${initialPropId ? ` cho KS #${initialPropId}` : ''}...`,
     );
     this.emitState();
 
-    void this.runBeddingAuditScan(dto || {}, apiKey);
+    void this.runBeddingAuditScan(dto || {}, apiKey, auditMode);
     return this.getState();
   }
 
   private async runBeddingAuditScan(
     dto: StartBeddingAuditDto,
     apiKey: string,
+    auditMode: BeddingAuditMode,
   ): Promise<void> {
     let session: {
       browser: Browser;
@@ -1569,14 +1758,22 @@ export class BeddingAuditorService {
 
       this.state.status = 'auditing';
       this.state.progressPct = 15;
-      this.state.step = `🔬 Đã gom ${items.length} ảnh từ ${roomSections.length} khối phòng. Đang tải nét cao (960px) & soi ga giường (Vòng 1)...`;
+      this.state.step =
+        auditMode === 'offline_only'
+          ? `📴 Đã gom ${items.length} ảnh từ ${roomSections.length} khối phòng. Đang chạy phân tích Offline 0 Token (640px)...`
+          : `🔬 Đã gom ${items.length} ảnh từ ${roomSections.length} khối phòng. Đang tải 640px & soi ga giường qua Ma trận 6 Keys...`;
       this.emitState();
 
       const signal =
         this.activeAbortController?.signal ?? new AbortController().signal;
-      await this.auditBeddingFlatness(apiKey, signal);
+      await this.auditBeddingFlatness(apiKey, auditMode, signal);
 
       this.checkStop();
+
+      if (auditMode !== 'offline_only') {
+        this.state.loadBalanceBanner =
+          this.geminiClient.getMatrixTelemetry('vision').summaryBanner;
+      }
 
       this.recomputeSummaryMetrics();
       this.state.status = 'ready';
