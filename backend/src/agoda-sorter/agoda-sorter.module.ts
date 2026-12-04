@@ -4,10 +4,16 @@ import { AgodaSorterCacheService } from './agoda-sorter-cache.service';
 import { AgodaSorterController } from './agoda-sorter.controller';
 import { AgodaSorterGateway } from './agoda-sorter.gateway';
 import { AgodaSorterService } from './agoda-sorter.service';
+import { BeddingAuditorService } from './bedding-auditor.service';
 
 @Module({
   imports: [ImageToolsModule],
   controllers: [AgodaSorterController],
-  providers: [AgodaSorterService, AgodaSorterGateway, AgodaSorterCacheService],
+  providers: [
+    AgodaSorterService,
+    BeddingAuditorService,
+    AgodaSorterGateway,
+    AgodaSorterCacheService,
+  ],
 })
 export class AgodaSorterModule {}

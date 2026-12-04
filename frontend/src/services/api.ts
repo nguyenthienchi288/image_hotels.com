@@ -9,12 +9,15 @@ import {
   ApplyAgodaOrderPayload,
   ApplyRenameDiskResult,
   AutoRenameConfig,
+  BeddingAuditState,
   CdpStatusResponse,
   CleanDuplicatesDiskResponse,
   CreateActivityLogPayload,
   CreatePromptTemplatePayload,
   DeduplicateScope,
   DownloadedHotelSummary,
+  ExportWrinkledPayload,
+  ExportWrinkledResponse,
   FinalizeNaverMapPayload,
   FinalizeNaverMapResponse,
   FlowFallbackRecord,
@@ -23,6 +26,9 @@ import {
   FlowTask2Config,
   FlowTaskState,
   GeminiConfigStatus,
+  SelectWrinkledOnAgodaPayload,
+  SelectWrinkledOnAgodaResponse,
+  StartBeddingAuditPayload,
   GeminiTestResult,
   ImportPromptLibraryPayload,
   JobState,
@@ -1734,6 +1740,108 @@ export async function clearAgodaSorterCache(
   if (!res.ok) {
     throw new Error(
       await parseHttpErrorDetail(res, 'Không xóa được cache Agoda Sorter.'),
+    );
+  }
+  return res.json();
+}
+
+
+export async function getBeddingAuditStatus(): Promise<BeddingAuditState> {
+  const res = await fetch('/api/agoda-sorter/bedding-audit/status');
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(
+        res,
+        'Không lấy được trạng thái Kiểm tra Ga Giường Agoda.',
+      ),
+    );
+  }
+  return res.json();
+}
+
+export async function startBeddingAuditScan(
+  payload: StartBeddingAuditPayload,
+): Promise<BeddingAuditState> {
+  const res = await fetch('/api/agoda-sorter/bedding-audit/scan', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(
+        res,
+        'Không bắt đầu được Kiểm tra Ga Giường Agoda.',
+      ),
+    );
+  }
+  return res.json();
+}
+
+export async function stopBeddingAuditJob(): Promise<BeddingAuditState> {
+  const res = await fetch('/api/agoda-sorter/bedding-audit/stop', {
+    method: 'POST',
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không dừng được Kiểm tra Ga Giường.'),
+    );
+  }
+  return res.json();
+}
+
+export async function selectWrinkledOnAgoda(
+  payload: SelectWrinkledOnAgodaPayload,
+): Promise<SelectWrinkledOnAgodaResponse> {
+  const res = await fetch('/api/agoda-sorter/bedding-audit/select-on-agoda', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(
+        res,
+        'Không tích chọn được ảnh lỗi trên Agoda Extranet.',
+      ),
+    );
+  }
+  return res.json();
+}
+
+export async function exportWrinkledPhotos(
+  payload: ExportWrinkledPayload,
+): Promise<ExportWrinkledResponse> {
+  const res = await fetch('/api/agoda-sorter/bedding-audit/export-wrinkled', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(
+        res,
+        'Không xuất được thư mục ảnh ga nhăn.',
+      ),
+    );
+  }
+  return res.json();
+}
+
+export async function openBeddingExportFolder(
+  folderPath?: string,
+): Promise<{ opened: boolean; path: string }> {
+  const res = await fetch('/api/agoda-sorter/bedding-audit/open-folder', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ folderPath }),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(
+        res,
+        'Không mở được thư mục ảnh vừa xuất.',
+      ),
     );
   }
   return res.json();

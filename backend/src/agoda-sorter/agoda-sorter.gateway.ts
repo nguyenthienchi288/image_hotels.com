@@ -10,6 +10,7 @@ import {
   AgodaSorterState,
   AgodaSorterSyncPayload,
 } from './agoda-sorter.types';
+import { BeddingAuditState } from './bedding-auditor.types';
 
 @WebSocketGateway({
   namespace: '/agoda-sorter',
@@ -22,14 +23,22 @@ export class AgodaSorterGateway implements OnGatewayConnection {
   server!: Server;
 
   private syncProvider?: () => AgodaSorterSyncPayload;
+  private beddingAuditProvider?: () => BeddingAuditState;
 
   registerStateProvider(provider: () => AgodaSorterSyncPayload) {
     this.syncProvider = provider;
   }
 
+  registerBeddingAuditProvider(provider: () => BeddingAuditState) {
+    this.beddingAuditProvider = provider;
+  }
+
   handleConnection(client: Socket) {
     if (this.syncProvider) {
       client.emit('agoda-sorter:sync', this.syncProvider());
+    }
+    if (this.beddingAuditProvider) {
+      client.emit('agoda-sorter:bedding-sync', this.beddingAuditProvider());
     }
   }
 
@@ -43,5 +52,13 @@ export class AgodaSorterGateway implements OnGatewayConnection {
 
   emitCdp(cdp: AgodaCdpStatus) {
     this.server.emit('agoda-sorter:cdp', cdp);
+  }
+
+  emitBeddingState(state: BeddingAuditState) {
+    this.server.emit('agoda-sorter:bedding-state', state);
+  }
+
+  emitBeddingLog(entry: AgodaSorterLogEntry) {
+    this.server.emit('agoda-sorter:bedding-log', entry);
   }
 }

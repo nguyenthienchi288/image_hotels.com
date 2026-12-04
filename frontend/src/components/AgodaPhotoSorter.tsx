@@ -45,10 +45,12 @@ import {
   AgodaTierMeta,
   ToastMessage,
 } from '../types';
+import { AgodaBeddingAuditorPanel } from './AgodaBeddingAuditorPanel';
 import { ListPaginationBar } from './ListPaginationBar';
 
 interface AgodaPhotoSorterProps {
   onNotify: (type: ToastMessage['type'], text: string) => void;
+  onGoToGoogleFlow?: (folderPath: string) => void;
 }
 
 const AGODA_URL_STORAGE_KEY = 'agoda_sorter_last_url_v1';
@@ -305,7 +307,11 @@ const DEFAULT_STATE: AgodaSorterState = {
 
 export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
   onNotify,
+  onGoToGoogleFlow,
 }) => {
+  const [activeToolTab, setActiveToolTab] = useState<
+    'sort_7_tiers' | 'bedding_audit'
+  >('sort_7_tiers');
   const [cdpUrl] = useState('http://127.0.0.1:9222');
   const [cdp, setCdp] = useState<AgodaCdpStatus>(DEFAULT_CDP);
   const [selectedTabId, setSelectedTabId] = useState('');
@@ -982,6 +988,34 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
 
   return (
     <div className="space-y-5">
+      {/* BỘ CHUYỂN 2 SUB-TAB ĐỘC LẬP */}
+      <div className="flex flex-wrap gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm">
+        <button
+          type="button"
+          onClick={() => setActiveToolTab('sort_7_tiers')}
+          className={`flex-1 min-w-[240px] rounded-xl px-4 py-2.5 text-left text-xs font-bold transition cursor-pointer ${
+            activeToolTab === 'sort_7_tiers'
+              ? 'bg-rose-600 text-white shadow-xs'
+              : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+          }`}
+        >
+          ↕️ Sắp xếp thứ tự 7 tầng
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveToolTab('bedding_audit')}
+          className={`flex-1 min-w-[240px] rounded-xl px-4 py-2.5 text-left text-xs font-bold transition cursor-pointer ${
+            activeToolTab === 'bedding_audit'
+              ? 'bg-indigo-600 text-white shadow-xs'
+              : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+          }`}
+        >
+          🛏️ Kiểm tra Ga Giường Nhăn (Ảnh trong Phòng)
+        </button>
+      </div>
+
+      {/* TAB 1: Sắp xếp thứ tự 7 tầng */}
+      <div className={activeToolTab === 'sort_7_tiers' ? 'block space-y-5' : 'hidden'}>
       {/* 1. KẾT NỐI CHROME PORT 9222 & QUÉT TRANG AGODA EXTRANET */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1819,6 +1853,27 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
           />
         </section>
       )}
+      </div>
+
+      {/* TAB 2: Kiểm tra Ga Giường Nhăn (Ảnh trong Phòng) */}
+      <div className={activeToolTab === 'bedding_audit' ? 'block space-y-5' : 'hidden'}>
+        <AgodaBeddingAuditorPanel
+          agodaUrl={agodaUrl}
+          onAgodaUrlChange={handleUrlInputChange}
+          cdp={cdp}
+          cdpUrl={cdpUrl}
+          selectedTabId={selectedTabId}
+          geminiApiKey={geminiApiKey}
+          onGeminiApiKeyChange={setGeminiApiKey}
+          launchingChrome={launchingChrome}
+          checkingCdp={checkingCdp}
+          onLaunchChrome={handleLaunchChrome}
+          onCheckCdp={handleCheckCdp}
+          onCaptureActiveAgodaTab={handleCaptureActiveAgodaTab}
+          onNotify={onNotify}
+          onGoToGoogleFlow={onGoToGoogleFlow}
+        />
+      </div>
     </div>
   );
 };

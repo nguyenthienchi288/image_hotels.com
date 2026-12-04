@@ -850,7 +850,10 @@ export function App() {
 
         {/* CÔNG CỤ: Sắp xếp ảnh Agoda Extranet */}
         <div className={activeStep === 'agoda-sorter' ? 'block' : 'hidden'}>
-          <AgodaPhotoSorter onNotify={pushToast} />
+          <AgodaPhotoSorter
+            onNotify={pushToast}
+            onGoToGoogleFlow={handleClassifierToGoogleFlow}
+          />
         </div>
       </main>
 

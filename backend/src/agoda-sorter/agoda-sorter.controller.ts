@@ -7,10 +7,19 @@ import {
   RankAgodaSectionDto,
   ScanAndRankAgodaDto,
 } from './agoda-sorter.types';
+import {
+  ExportWrinkledDto,
+  SelectWrinkledOnAgodaDto,
+  StartBeddingAuditDto,
+} from './bedding-auditor.types';
+import { BeddingAuditorService } from './bedding-auditor.service';
 
 @Controller('api/agoda-sorter')
 export class AgodaSorterController {
-  constructor(private readonly agodaSorterService: AgodaSorterService) {}
+  constructor(
+    private readonly agodaSorterService: AgodaSorterService,
+    private readonly beddingAuditorService: BeddingAuditorService,
+  ) {}
 
   @Get('status')
   getStatus() {
@@ -74,5 +83,35 @@ export class AgodaSorterController {
     @Query('propertyId') propertyId?: string,
   ): AgodaCacheClearResponse {
     return this.agodaSorterService.clearHotelCache(propertyId);
+  }
+
+  @Get('bedding-audit/status')
+  getBeddingAuditStatus() {
+    return this.beddingAuditorService.getState();
+  }
+
+  @Post('bedding-audit/scan')
+  async startBeddingAuditScan(@Body() body: StartBeddingAuditDto) {
+    return this.beddingAuditorService.startBeddingAuditScan(body || {});
+  }
+
+  @Post('bedding-audit/stop')
+  stopBeddingAudit() {
+    return this.beddingAuditorService.stopCurrentJob();
+  }
+
+  @Post('bedding-audit/select-on-agoda')
+  async selectWrinkledOnAgoda(@Body() body: SelectWrinkledOnAgodaDto) {
+    return this.beddingAuditorService.selectWrinkledOnAgoda(body || {});
+  }
+
+  @Post('bedding-audit/export-wrinkled')
+  async exportWrinkledPhotos(@Body() body: ExportWrinkledDto) {
+    return this.beddingAuditorService.exportWrinkledPhotos(body || {});
+  }
+
+  @Post('bedding-audit/open-folder')
+  openBeddingExportFolder(@Body() body?: { folderPath?: string }) {
+    return this.beddingAuditorService.openExportFolder(body?.folderPath);
   }
 }
