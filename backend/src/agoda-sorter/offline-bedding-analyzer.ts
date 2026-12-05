@@ -1,8 +1,9 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
 import sharp from 'sharp';
 import { pLimit } from '../common/concurrency.util';
+import { ImageWorkerPoolService } from '../workers/image-worker-pool.service';
 import {
   BeddingAuditStatus,
   BeddingDefectZone,
@@ -61,6 +62,10 @@ export class OfflineBeddingAnalyzer {
     null;
   private cachedPipe: { pipe: any; RawImage: any } | null = null;
 
+  constructor(
+    @Optional() private readonly workerPool?: ImageWorkerPoolService,
+  ) {}
+
   /**
    * Computes bandpass Difference-of-Gaussians (DoG) wrinkle energy on the lower-center
    * linen region of the room photo. Smooth lamp illumination gradients vary slowly
@@ -69,6 +74,16 @@ export class OfflineBeddingAnalyzer {
   async computeDoGWrinkleMetrics(
     jpegBuffer: Buffer,
   ): Promise<{ dogEnergy: number; creaseRatio: number; brightRatio: number }> {
+    if (this.workerPool?.isWorkerScriptAvailable()) {
+      try {
+        return await this.workerPool.computeDogWrinkle(
+          { jpegBase64: jpegBuffer.toString('base64') },
+          'normal',
+        );
+      } catch {
+        // fallback to inline Sharp computation below
+      }
+    }
     const baseW = 320;
     const baseRaw = await sharp(jpegBuffer)
       .rotate()

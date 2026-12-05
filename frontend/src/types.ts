@@ -11,7 +11,8 @@ export type WorkspaceStep =
   | 'step2-process'
   | 'step3-flow'
   | 'naver-map'
-  | 'agoda-sorter';
+  | 'agoda-sorter'
+  | 'media-hub';
 export type DownloadSourceTab = 'batch' | 'hotels' | 'yanolja';
 export type ProcessSubTab =
   | 'converter'
@@ -2094,4 +2095,212 @@ export interface OvernightSyncPayload {
   queue: OvernightQueueState;
   latestReport: MorningReport | null;
   reports: MorningReport[];
+}
+
+export type AsyncJobStatus =
+  | 'idle'
+  | 'running'
+  | 'finished_early'
+  | 'completed'
+  | 'cancelled'
+  | 'error';
+
+export interface AsyncJobSnapshot<T = Record<string, unknown>> {
+  jobId: string;
+  jobType: string;
+  status: AsyncJobStatus;
+  progress: number;
+  processedCount: number;
+  totalCount: number;
+  finishEarly: boolean;
+  cancelRequested: boolean;
+  params: Record<string, unknown> | null;
+  partialResult: T | null;
+  errorText: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface HotelCatalogItem {
+  id: number;
+  rawLine: string;
+  normalizedName: string;
+  sourceHint: string;
+}
+
+export interface HotelCatalogSearchResponse {
+  query: string;
+  normalizedQuery: string;
+  elapsedMs: number;
+  totalIndexed: number;
+  items: HotelCatalogItem[];
+}
+
+export interface AutomationTraceItem {
+  traceId: string;
+  moduleName: string;
+  targetUrl: string | null;
+  errorMessage: string;
+  screenshotUrl: string | null;
+  domSnapshotPath: string | null;
+  networkLogs: string[];
+  createdAt: number;
+}
+
+export interface RemoteOverviewResponse {
+  ok: boolean;
+  timestamp: number;
+  pinRequired: boolean;
+  process: {
+    uptimeSec: number;
+    rssMb: number;
+    heapUsedMb: number;
+    pid: number;
+  };
+  database: {
+    ok: boolean;
+    dbPath: string;
+    dbSizeBytes: number;
+    journalMode: string;
+    tables: Record<string, number>;
+  } | null;
+  workerPool: {
+    maxDayWorkers: number;
+    activeLimit: number;
+    spawnedWorkers: number;
+    busyWorkers: number;
+    queuedTasks: number;
+    completedTasks: number;
+    failedTasks: number;
+    scriptAvailable: boolean;
+  } | null;
+  aiHub: {
+    masterEnabled: boolean;
+    telemetry: {
+      enabledKeys?: number;
+      avgLoadPct?: number;
+      totalTodayRequests?: number;
+    } | null;
+  } | null;
+  overnightMode: {
+    enabled: boolean;
+    keepAwakeEnabled: boolean;
+    activeJobs: Array<{ jobKey: string; label: string; startedAt: number }>;
+  };
+  chrome9222: {
+    connected: boolean;
+    visible: boolean;
+    port: number;
+    tabsCount: number;
+    message: string;
+  };
+  asyncJobs: AsyncJobSnapshot[];
+  recentTraces: AutomationTraceItem[];
+}
+
+export type OtaChannelKey =
+  | 'agoda'
+  | 'booking'
+  | 'expedia'
+  | 'airbnb'
+  | 'direct_web';
+
+export interface CloudStorageConfigMasked {
+  configured: boolean;
+  provider: 's3' | 'r2';
+  endpoint: string;
+  region: string;
+  bucket: string;
+  accessKeyIdMasked: string;
+  hasSecretKey: boolean;
+  publicBaseUrl: string;
+  prefix: string;
+}
+
+export interface CloudStorageConfigInput {
+  provider: 's3' | 'r2';
+  endpoint: string;
+  region: string;
+  bucket: string;
+  accessKeyId: string;
+  secretAccessKey?: string;
+  publicBaseUrl?: string;
+  prefix?: string;
+}
+
+export interface MediaOptimizeResult {
+  ok: boolean;
+  rootFolder: string;
+  otaOutDir: string;
+  webOutDir: string;
+  processedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  finishedEarly: boolean;
+  totalSourceBytes: number;
+  totalOtaBytes: number;
+  totalWebpBytes: number;
+  durationMs: number;
+  items: Array<{
+    fileName: string;
+    otaPath: string;
+    webpPath: string;
+    avifPath?: string;
+    otaWidth: number;
+    otaHeight: number;
+    otaBytes: number;
+    webpBytes: number;
+    sourceBytes: number;
+  }>;
+}
+
+export interface CloudUploadResult {
+  ok: boolean;
+  dryRun: boolean;
+  uploadedCount: number;
+  skippedCachedCount: number;
+  failedCount: number;
+  finishedEarly: boolean;
+  durationMs: number;
+  items: Array<{
+    fileName: string;
+    objectKey: string;
+    sha256: string;
+    status: 'uploaded' | 'skipped_cached' | 'dry_run' | 'failed';
+    publicUrl?: string;
+    error?: string;
+  }>;
+}
+
+export interface OtaManifestResult {
+  ok: boolean;
+  hotelName: string;
+  propertyId: string;
+  targetDir: string;
+  outputJsonPath: string;
+  outputCsvPath: string;
+  totalImages: number;
+  channels: OtaChannelKey[];
+  previewEntries: Array<{
+    channel: OtaChannelKey;
+    recommendedOrder: number;
+    category: string;
+    otaFileName: string;
+    webpFileName: string | null;
+    width: number;
+    height: number;
+    sizeBytes: number;
+    sha256: string;
+    publicUrl: string;
+    webpUrl: string | null;
+  }>;
+}
+
+export interface MediaHubStatusResponse {
+  ok: boolean;
+  cloudConfig: CloudStorageConfigMasked;
+  workerPool: RemoteOverviewResponse['workerPool'];
+  latestOptimizeJob: AsyncJobSnapshot | null;
+  latestUploadJob: AsyncJobSnapshot | null;
+  databaseTables: Record<string, number> | null;
 }

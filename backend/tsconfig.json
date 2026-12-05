@@ -23,11 +23,15 @@
     "dist",
     "downloads",
     "data",
+    "data_backup_pre_upgrade",
+    "scripts",
     ".models-cache",
     "chrome-profile",
     "google-flow-chrome-profile",
     "yanolja-chrome-profile",
     "*chrome-profile*",
-    "_raw_backup"
+    "_raw_backup",
+    "../hotels.txt",
+    "hotels.txt"
   ]
 }

@@ -60,6 +60,9 @@ import {
 import { GeminiKeyPoolModal } from './GeminiKeyPoolModal';
 import { ListPaginationBar } from './ListPaginationBar';
 import { TaskApiToggleBar } from './TaskApiToggleBar';
+import { ClassifierExportSection } from './classifier/ClassifierExportSection';
+import { ClassifierLightboxModal } from './classifier/ClassifierLightboxModal';
+import { JobExecutionBar } from './common/JobExecutionBar';
 
 export const SCENE_CATEGORIES: SceneCategoryMeta[] = [
   {
@@ -942,6 +945,12 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
   return (
     <div ref={rootRef} className="space-y-5">
       <TaskApiToggleBar workflowKey="step2_scene_classify" />
+      <JobExecutionBar
+        jobType="scene_classifier"
+        title="Tien trinh Phan loai Khong gian (Async Job)"
+        active={scanning}
+        onJobAction={(msg, lvl) => onNotify(lvl || 'info', msg)}
+      />
       {/* 1. Thanh điều khiển quét AI Local */}
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="mb-4 flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
@@ -1781,280 +1790,45 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
             </div>
           )}
 
-          {/* 3. Khu vực Xuất thư mục đã phân loại */}
-          <div className="mt-4 space-y-4 rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
-            <div className="flex items-center gap-2 text-sm font-bold text-emerald-950">
-              <FolderTree className="h-4 w-4 text-emerald-600" />
-              Xuất thư mục kết quả đã phân loại
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              <label
-                className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-xs transition ${
-                  structureMode === 'ota_tree'
-                    ? 'border-emerald-600 bg-white shadow-xs'
-                    : 'border-slate-200 bg-white/60 hover:bg-white'
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="structureMode"
-                  checked={structureMode === 'ota_tree'}
-                  onChange={() => setStructureMode('ota_tree')}
-                  className="mt-0.5 text-emerald-600"
-                />
-                <span>
-                  <span className="block font-bold text-slate-900">
-                    Chế độ 1: Cây danh mục chuẩn OTA (Mặc định)
-                  </span>
-                  <span className="mt-0.5 block text-[11px] text-slate-500">
-                    <code>01_Exterior</code>, <code>02_Rooms/Bedroom</code>,{' '}
-                    <code>02_Rooms/Living_Room</code>, <code>03_Dining_Food</code>...
-                  </span>
-                </span>
-              </label>
-
-              <label
-                className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-xs transition ${
-                  structureMode === 'flat_space'
-                    ? 'border-emerald-600 bg-white shadow-xs'
-                    : 'border-slate-200 bg-white/60 hover:bg-white'
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="structureMode"
-                  checked={structureMode === 'flat_space'}
-                  onChange={() => setStructureMode('flat_space')}
-                  className="mt-0.5 text-emerald-600"
-                />
-                <span>
-                  <span className="block font-bold text-slate-900">
-                    Chế độ 2: Phẳng theo không gian (Tiện cho Google Flow)
-                  </span>
-                  <span className="mt-0.5 block text-[11px] text-slate-500">
-                    <code>Exterior</code>, <code>Bedroom</code>,{' '}
-                    <code>Living_Room</code>, <code>Bathroom</code>... (chỉ tạo thư mục có ảnh)
-                  </span>
-                </span>
-              </label>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-4 border-t border-emerald-200/70 pt-3 text-xs">
-              <div className="flex flex-wrap items-center gap-5">
-                <label className="flex cursor-pointer items-center gap-2 select-none text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={keepRoomFolderPrefix}
-                    onChange={(e) => setKeepRoomFolderPrefix(e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300 text-emerald-600"
-                  />
-                  <span>
-                    Giữ tiền tố tên hạng phòng gốc trong tên file (VD:{' '}
-                    <code>Deluxe_Double_Bedroom_001.jpg</code>)
-                  </span>
-                </label>
-
-                <label className="flex items-center gap-2 text-slate-700">
-                  <span className="font-medium">Thao tác:</span>
-                  <select
-                    value={operationMode}
-                    onChange={(e) =>
-                      setOperationMode(e.target.value as SceneOperationMode)
-                    }
-                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800"
-                  >
-                    <option value="copy">
-                      Copy sang thư mục mới (&lt;root&gt;_Classified) — An toàn
-                    </option>
-                    <option value="move">
-                      Move (Di chuyển vào &lt;root&gt;_Classified)
-                    </option>
-                  </select>
-                </label>
-              </div>
-
-              <button
-                type="button"
-                disabled={applying || exportableItems.length === 0}
-                onClick={handleApplyExport}
-                className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:opacity-50"
-              >
-                {applying ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <CheckCircle2 className="h-4 w-4" />
-                )}
-                {applying
-                  ? applyProgress
-                    ? `Đang xuất (${applyProgress.done}/${applyProgress.total})...`
-                    : 'Đang xuất thư mục...'
-                  : `✅ Áp dụng & Xuất thư mục đã phân loại (${exportableItems.length} ảnh sạch${
-                      rejectReasonStats.total > 0
-                        ? `, đã lọc bỏ ${rejectReasonStats.total} ảnh rác`
-                        : ''
-                    })`}
-              </button>
-            </div>
-
-            {applyResult && (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-300 bg-white p-3.5 text-xs text-slate-800">
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="font-bold text-emerald-800">
-                    🎉 Đã xuất {applyResult.totalProcessed} ảnh vào{' '}
-                    {Object.keys(applyResult.folderCounts).length} thư mục!
-                  </div>
-                  <div className="truncate font-mono text-[11px] text-slate-600">
-                    {applyResult.outputDir}
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleCopyOutputPath}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-100"
-                  >
-                    {copiedOutPath ? (
-                      <>
-                        <Check className="h-3.5 w-3.5 text-emerald-600" />
-                        Đã copy
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-3.5 w-3.5" />
-                        Copy đường dẫn
-                      </>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openImageToolsLocalFolder(applyResult.outputDir)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-100"
-                  >
-                    <FolderOpen className="h-3.5 w-3.5 text-amber-500" />
-                    Mở thư mục
-                  </button>
-                  {onGoToGoogleFlow && (
-                    <button
-                      type="button"
-                      onClick={() => onGoToGoogleFlow(applyResult.outputDir)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 font-semibold text-white hover:bg-blue-700"
-                    >
-                      <Wand2 className="h-3.5 w-3.5" />
-                      Chuyển sang Bước 3 (Google Flow)
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
+          <ClassifierExportSection
+            structureMode={structureMode}
+            onChangeStructureMode={setStructureMode}
+            keepRoomFolderPrefix={keepRoomFolderPrefix}
+            onChangeKeepPrefix={setKeepRoomFolderPrefix}
+            operationMode={operationMode}
+            onChangeOperationMode={setOperationMode}
+            applying={applying}
+            applyProgress={applyProgress}
+            exportableCount={exportableItems.length}
+            rejectTotal={rejectReasonStats.total}
+            onApplyExport={handleApplyExport}
+            applyResult={applyResult}
+            copiedOutPath={copiedOutPath}
+            onCopyOutputPath={handleCopyOutputPath}
+            onOpenFolder={(dir) => openImageToolsLocalFolder(dir)}
+            onGoToGoogleFlow={onGoToGoogleFlow}
+          />
         </section>
       )}
 
-      {/* Lightbox xem ảnh lớn & chỉnh nhanh */}
-      {activeLightboxItem && (
-        <div
-          onClick={() => setLightboxIdx(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 p-4 backdrop-blur-xs"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="flex max-h-[94vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-slate-900 text-white shadow-2xl"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-4 py-3">
-              <div className="min-w-0">
-                <div className="truncate text-sm font-bold">
-                  {activeLightboxItem.fileName}
-                </div>
-                <div className="text-xs text-slate-400">
-                  Nguồn: {activeLightboxItem.sourceFolder} •{' '}
-                  {activeLightboxItem.width}×{activeLightboxItem.height} • Tin cậy{' '}
-                  {Math.round(activeLightboxItem.confidence * 100)}%
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleToggleItemExclude(activeLightboxItem)}
-                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
-                    isItemExcluded(activeLightboxItem)
-                      ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                      : 'bg-rose-600 text-white hover:bg-rose-700'
-                  }`}
-                >
-                  {isItemExcluded(activeLightboxItem)
-                    ? '↩️ Khôi phục ảnh'
-                    : '🚫 Loại bỏ ảnh'}
-                </button>
-                <select
-                  value={activeLightboxItem.category}
-                  onChange={(e) =>
-                    changeItemCategory(
-                      activeLightboxItem.id,
-                      e.target.value as SceneCategoryKey,
-                    )
-                  }
-                  className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-white"
-                >
-                  {SCENE_CATEGORIES.map((c) => (
-                    <option key={c.key} value={c.key}>
-                      {c.labelVi}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={() => setLightboxIdx(null)}
-                  className="rounded-lg bg-slate-800 p-1.5 text-slate-300 hover:bg-slate-700 hover:text-white"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-
-            <div className="relative flex flex-1 items-center justify-center bg-black p-4">
-              {filteredItems.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setLightboxIdx(
-                      ((lightboxIdx ?? 0) - 1 + filteredItems.length) %
-                        filteredItems.length,
-                    )
-                  }
-                  className="absolute left-3 top-1/2 -translate-y-1/2 rounded-full bg-slate-900/80 p-2 text-white hover:bg-slate-800"
-                >
-                  <ChevronLeft className="h-6 w-6" />
-                </button>
-              )}
-
-              <img
-                src={getScenePreviewUrl(activeLightboxItem.filePath, {
-                  full: true,
-                })}
-                alt={activeLightboxItem.fileName}
-                className="max-h-[78vh] max-w-full rounded-lg object-contain"
-              />
-
-              {filteredItems.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setLightboxIdx(
-                      ((lightboxIdx ?? 0) + 1) % filteredItems.length,
-                    )
-                  }
-                  className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full bg-slate-900/80 p-2 text-white hover:bg-slate-800"
-                >
-                  <ChevronRight className="h-6 w-6" />
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      <ClassifierLightboxModal
+        item={activeLightboxItem}
+        totalFiltered={filteredItems.length}
+        isExcluded={activeLightboxItem ? isItemExcluded(activeLightboxItem) : false}
+        onToggleExclude={handleToggleItemExclude}
+        onChangeCategory={changeItemCategory}
+        categories={SCENE_CATEGORIES}
+        onClose={() => setLightboxIdx(null)}
+        onPrev={() =>
+          setLightboxIdx(
+            ((lightboxIdx ?? 0) - 1 + filteredItems.length) %
+              filteredItems.length,
+          )
+        }
+        onNext={() =>
+          setLightboxIdx(((lightboxIdx ?? 0) + 1) % filteredItems.length)
+        }
+      />
 
       {/* Toast Hoàn tác */}
       {undoToast && (

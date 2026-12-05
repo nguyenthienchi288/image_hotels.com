@@ -1,9 +1,10 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import axios from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
 import sharp from 'sharp';
 import { resolveAiHubDataDir } from '../ai-hub/ai-hub.service';
+import { SqliteService } from '../database/sqlite.service';
 import { KeepAwakeJigglerService } from './keep-awake-jiggler.service';
 import {
   DEFAULT_OVERNIGHT_SETTINGS,
@@ -37,7 +38,10 @@ export class OvernightModeService implements OnModuleInit {
   private sessionFlowAutoRetriesCount = 0;
   private sessionQuotaWaitCount = 0;
 
-  constructor(private readonly keepAwake: KeepAwakeJigglerService) {
+  constructor(
+    private readonly keepAwake: KeepAwakeJigglerService,
+    @Optional() private readonly sqlite?: SqliteService,
+  ) {
     this.loadSettingsFromDisk();
   }
 
@@ -100,6 +104,7 @@ export class OvernightModeService implements OnModuleInit {
         JSON.stringify(this.settings, null, 2),
         'utf8',
       );
+      this.sqlite?.setKv('overnight_settings', this.settings);
     } catch (err) {
       this.logger.warn(
         `Không thể lưu overnight-settings.json: ${

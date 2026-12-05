@@ -36,8 +36,11 @@ import { StayBatchDownloader } from './components/StayBatchDownloader';
 import { StorageCleanupModal } from './components/StorageCleanupModal';
 import { ToastContainer } from './components/ToastContainer';
 import { YanoljaDownloader } from './components/YanoljaDownloader';
+import { MediaHubPanel } from './components/MediaHubPanel';
+import { RemoteMonitorPanel } from './components/RemoteMonitorPanel';
 import { AI_HUB_UI_CONFIG } from './config/aiHubUiConfig';
 import { OVERNIGHT_MODE_UI_CONFIG } from './config/overnightModeConfig';
+import { PLATFORM_EVOLUTION_UI_CONFIG } from './config/platformEvolutionUiConfig';
 import { AiHubProvider, useAiHub } from './context/AiHubContext';
 import {
   continueAfterVerification,
@@ -92,6 +95,7 @@ export function App() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [overnightOpen, setOvernightOpen] = useState(false);
+  const [remoteMonitorOpen, setRemoteMonitorOpen] = useState(false);
   const [overnightState, setOvernightState] =
     useState<OvernightSyncPayload | null>(null);
   const [overnightBusy, setOvernightBusy] = useState(false);
@@ -468,11 +472,23 @@ export function App() {
       subtitle: 'Xếp thứ tự 7 tầng Extranet',
       icon: <ArrowUpDown className="h-4 w-4" />,
     },
+    ...(PLATFORM_EVOLUTION_UI_CONFIG.visibilityFlags.showMediaHub
+      ? [
+          {
+            id: 'media-hub' as WorkspaceStep,
+            badge: PLATFORM_EVOLUTION_UI_CONFIG.navigation.mediaHubTab.badge,
+            label: PLATFORM_EVOLUTION_UI_CONFIG.navigation.mediaHubTab.label,
+            subtitle:
+              PLATFORM_EVOLUTION_UI_CONFIG.navigation.mediaHubTab.subtitle,
+            icon: <FileImage className="h-4 w-4" />,
+          },
+        ]
+      : []),
   ];
 
   return (
     <AiHubProvider onNotify={pushToast}>
-      <div className="min-h-screen bg-slate-50 text-slate-900">
+      <div className="min-h-screen overflow-x-hidden bg-slate-50 text-slate-900">
       {/* Header + 3 Main Steps */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
         <div className="mx-auto max-w-7xl px-4 py-3.5 sm:px-6">
@@ -532,6 +548,24 @@ export function App() {
 
               <AiHubHeaderButton />
 
+              {PLATFORM_EVOLUTION_UI_CONFIG.visibilityFlags
+                .showRemoteMonitor && (
+                <button
+                  type="button"
+                  onClick={() => setRemoteMonitorOpen(true)}
+                  title={
+                    PLATFORM_EVOLUTION_UI_CONFIG.navigation
+                      .remoteMonitorHeaderTooltip
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-full border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-slate-400 hover:bg-slate-50 cursor-pointer"
+                >
+                  {
+                    PLATFORM_EVOLUTION_UI_CONFIG.navigation
+                      .remoteMonitorHeaderBtn
+                  }
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => setCleanupOpen(true)}
@@ -575,7 +609,7 @@ export function App() {
           {/* 3 Main Workspaces + 2 Standalone Tools */}
           <nav
             aria-label="Không gian làm việc chính"
-            className="mt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5"
+            className="mt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6"
           >
             {mainWorkspaces.map((step) => {
               const active = activeStep === step.id;
@@ -947,6 +981,17 @@ export function App() {
             onGoToGoogleFlow={handleClassifierToGoogleFlow}
           />
         </div>
+
+        {/* KHO MEDIA HUB */}
+        {PLATFORM_EVOLUTION_UI_CONFIG.visibilityFlags.showMediaHub && (
+          <div className={activeStep === 'media-hub' ? 'block' : 'hidden'}>
+            <MediaHubPanel
+              downloadedHotels={downloadedHotels}
+              onNotify={pushToast}
+              onDiskUpdated={refreshDownloadedHotels}
+            />
+          </div>
+        )}
       </main>
 
       {historyOpen && (
@@ -972,6 +1017,12 @@ export function App() {
       />
 
       <AiLoadBalancerDrawer />
+
+      <RemoteMonitorPanel
+        open={remoteMonitorOpen}
+        onClose={() => setRemoteMonitorOpen(false)}
+        onNotify={pushToast}
+      />
 
       <ToastContainer
         toasts={toasts}

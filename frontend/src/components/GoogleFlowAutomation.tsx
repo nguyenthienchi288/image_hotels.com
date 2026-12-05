@@ -1,5 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { TaskApiToggleBar } from './TaskApiToggleBar';
+import { JobExecutionBar } from './common/JobExecutionBar';
+import { FlowAlternativeExportsList } from './flow/FlowAlternativeExportsList';
+import { FlowChromeStatusBar } from './flow/FlowChromeStatusBar';
+import { FlowLogsAndModals } from './flow/FlowLogsAndModals';
 import {
   AlertTriangle,
   Bell,
@@ -1020,126 +1024,35 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
   return (
     <div className="space-y-5">
       <TaskApiToggleBar workflowKey="step3_flow_smart_match" />
-      {/* Thanh trạng thái Chrome CDP mỏng 1 hàng ở đầu trang */}
-      <section className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-            {cdp.connected && (cdp.hwnd || cdp.mainWindowHandle) && selectedTabObj ? (
-              <span className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700">
-                <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-                Chrome (PID={cdp.pid}, HWND={cdp.hwnd || cdp.mainWindowHandle}) • {selectedTabObj.title}
-              </span>
-            ) : cdp.connected && (cdp.hwnd || cdp.mainWindowHandle) ? (
-              <span className="inline-flex items-center gap-2 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800">
-                <span className="h-2 w-2 rounded-full bg-amber-500" />
-                Chrome (PID={cdp.pid}, HWND={cdp.hwnd || cdp.mainWindowHandle}) mở nhưng chưa có tab Google Flow
-              </span>
-            ) : cdp.isGhostProcess || cdp.reason === 'hidden_or_headless_process' ? (
-              <span className="inline-flex items-center gap-2 rounded-full border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-700">
-                <span className="h-2 w-2 rounded-full bg-rose-500" />
-                {cdp.message}
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-2 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800">
-                <span className="h-2 w-2 rounded-full bg-amber-500" />
-                Chưa kết nối Chrome (9222)
-              </span>
-            )}
-
-            {selectedTabObj && (
-              <span className="hidden max-w-sm truncate rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 lg:inline-block">
-                {selectedTabObj.isCollection
-                  ? `🔒 Thư mục: ${task1.lockedCollectionName || task2.lockedCollectionName || selectedTabObj.collectionName || selectedTabObj.title}`
-                  : '⚠️ Hãy mở vào 1 thư mục hoặc /edit/ trên Chrome'}
-              </span>
-            )}
-
-            {cdp.flowTabs.length > 1 && (
-              <select
-                disabled={anyBusy}
-                value={selectedTabId}
-                onChange={(e) => setSelectedTabId(e.target.value)}
-                className="max-w-xs rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-900"
-              >
-                {cdp.flowTabs.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.title}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setShowCdpAdvanced((p) => !p)}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600 hover:bg-slate-50"
-              title="Cài đặt cổng CDP & Thông báo"
-            >
-              <Settings2 className="h-3.5 w-3.5" />
-            </button>
-
-            <button
-              type="button"
-              disabled={isCheckingCdp}
-              onClick={handleCheckCdp}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${isCheckingCdp ? 'animate-spin' : ''}`}
-              />
-              Kiểm tra
-            </button>
-
-            <button
-              type="button"
-              disabled={isLaunchingChrome}
-              onClick={handleLaunchChrome}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
-            >
-              {isLaunchingChrome ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Chrome className="h-3.5 w-3.5" />
-              )}
-              Mở Chrome làm việc
-            </button>
-          </div>
-        </div>
-
-        {showCdpAdvanced && (
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3 text-xs">
-            <label className="flex items-center gap-2">
-              <span className="text-slate-500">Cổng Chrome CDP:</span>
-              <input
-                type="text"
-                value={cdpUrl}
-                disabled={anyBusy}
-                onChange={(e) => setCdpUrl(e.target.value)}
-                className="w-48 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-900"
-              />
-            </label>
-
-            {selectedTabObj && (
-              <span className="max-w-md truncate font-mono text-[11px] text-slate-500">
-                {selectedTabObj.url}
-              </span>
-            )}
-
-            {notifPerm !== 'granted' && notifPerm !== 'unsupported' && (
-              <button
-                type="button"
-                onClick={handleEnableNotifications}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1 font-medium text-blue-700 hover:bg-blue-100"
-              >
-                <Bell className="h-3.5 w-3.5" />
-                Bật Desktop Notification
-              </button>
-            )}
-          </div>
-        )}
-      </section>
+      <JobExecutionBar
+        jobType={activeTaskTab === 'task2' ? 'google_flow_task2' : 'google_flow_task1'}
+        title={
+          activeTaskTab === 'task2'
+            ? 'Tien trinh Google Flow Task 2 (2K/4K)'
+            : 'Tien trinh Google Flow Task 1 (Prompt)'
+        }
+        active={anyBusy}
+        onJobAction={(msg, lvl) => onNotify(lvl || 'info', msg)}
+      />
+      <FlowChromeStatusBar
+        cdp={cdp}
+        selectedTabObj={selectedTabObj}
+        selectedTabId={selectedTabId}
+        onSelectTabId={setSelectedTabId}
+        task1={task1}
+        task2={task2}
+        anyBusy={anyBusy}
+        showCdpAdvanced={showCdpAdvanced}
+        onToggleCdpAdvanced={() => setShowCdpAdvanced((p) => !p)}
+        isCheckingCdp={isCheckingCdp}
+        onCheckCdp={handleCheckCdp}
+        isLaunchingChrome={isLaunchingChrome}
+        onLaunchChrome={handleLaunchChrome}
+        cdpUrl={cdpUrl}
+        onChangeCdpUrl={setCdpUrl}
+        notifPerm={notifPerm}
+        onEnableNotifications={handleEnableNotifications}
+      />
 
       {/* Công tắc gạt tổng (Master Toggle) tách biệt 100% Trạm Đa Thư Mục vs Luồng Đơn Lẻ cũ */}
       <section className="rounded-xl border border-indigo-200/90 bg-gradient-to-r from-indigo-50/70 via-white to-amber-50/60 px-4 py-3 shadow-sm">
@@ -2177,447 +2090,33 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
             </div>
           </section>
 
-          {/* Danh sách file xuất thay thế 1K / 4K */}
-          <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-            <div className="flex flex-col gap-3 border-b border-slate-200 px-5 py-4">
-              <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-                <div>
-                  <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                    <AlertTriangle className="h-4 w-4 text-amber-500" />
-                    Danh sách file xuất thay thế khi nghẽn 2K ({fallbackRecords.length} file)
-                  </h3>
-                  <p className="mt-0.5 text-xs text-slate-500">
-                    Lưu tại <code className="rounded bg-slate-100 px-1">backend/downloads/flow_fallback_files.json</code> và{' '}
-                    <code className="rounded bg-slate-100 px-1">danh_sach_anh_fallback.txt</code>.
-                  </p>
-                </div>
-
-                <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-0.5 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setFallbackFilter('all')}
-                    className={`rounded-lg px-2.5 py-1 font-medium transition ${
-                      fallbackFilter === 'all'
-                        ? 'bg-white text-slate-900 shadow-sm'
-                        : 'text-slate-500 hover:text-slate-900'
-                    }`}
-                  >
-                    Tất cả ({fallbackRecords.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFallbackFilter('1K')}
-                    className={`rounded-lg px-2.5 py-1 font-medium transition ${
-                      fallbackFilter === '1K'
-                        ? 'bg-amber-100 text-amber-800'
-                        : 'text-slate-500 hover:text-amber-700'
-                    }`}
-                  >
-                    Chỉ 1K (
-                    {
-                      fallbackRecords.filter(
-                        (r) => r.exportedResolution === '1K',
-                      ).length
-                    }
-                    )
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFallbackFilter('4K')}
-                    className={`rounded-lg px-2.5 py-1 font-medium transition ${
-                      fallbackFilter === '4K'
-                        ? 'bg-purple-100 text-purple-800'
-                        : 'text-slate-500 hover:text-purple-700'
-                    }`}
-                  >
-                    Chỉ 4K (
-                    {
-                      fallbackRecords.filter(
-                        (r) => r.exportedResolution === '4K',
-                      ).length
-                    }
-                    )
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={anyBusy || pending1KCount === 0}
-                  onClick={handleRetry1KToHigherRes}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-amber-600 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  Tải lại lên 2K/4K cho các file 1K ({pending1KCount})
-                </button>
-
-                <button
-                  type="button"
-                  disabled={filteredFallbackRecords.length === 0}
-                  onClick={() => handleExportFallbackFile('txt')}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                >
-                  <FileText className="h-3.5 w-3.5 text-blue-600" />
-                  Xuất .TXT
-                </button>
-
-                <button
-                  type="button"
-                  disabled={filteredFallbackRecords.length === 0}
-                  onClick={() => handleExportFallbackFile('csv')}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                >
-                  <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
-                  Xuất .CSV
-                </button>
-
-                <button
-                  type="button"
-                  disabled={filteredFallbackRecords.length === 0}
-                  onClick={handleCopyFallbackNames}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                >
-                  <Copy className="h-3.5 w-3.5 text-blue-600" />
-                  Copy tên file
-                </button>
-
-                <button
-                  type="button"
-                  disabled={fallbackRecords.length === 0 || anyBusy}
-                  onClick={handleClearFallbackRecords}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  Xóa lịch sử
-                </button>
-              </div>
-            </div>
-
-            {filteredFallbackRecords.length === 0 ? (
-              <div className="px-5 py-6 text-center text-xs text-slate-400">
-                Chưa có file nào ở bộ lọc này.
-              </div>
-            ) : (
-              <div className="max-h-72 overflow-x-auto overflow-y-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="sticky top-0 border-b border-slate-200 bg-slate-50 text-[11px] uppercase text-slate-500">
-                    <tr>
-                      <th className="px-4 py-2.5">STT</th>
-                      <th className="px-4 py-2.5">Tên ảnh gốc</th>
-                      <th className="px-4 py-2.5">Thư mục</th>
-                      <th className="px-4 py-2.5">Độ phân giải</th>
-                      <th className="px-4 py-2.5">Tên file đã lưu</th>
-                      <th className="px-4 py-2.5">Thời gian</th>
-                      <th className="px-4 py-2.5 text-right">Thao tác</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 text-slate-700">
-                    {filteredFallbackRecords.map((rec, index) => (
-                      <tr key={rec.id} className="hover:bg-slate-50">
-                        <td className="px-4 py-2.5 text-slate-400">
-                          {index + 1}
-                        </td>
-                        <td className="px-4 py-2.5 font-semibold text-slate-900">
-                          {rec.imageName}
-                        </td>
-                        <td className="px-4 py-2.5 text-slate-600">
-                          {rec.collectionName}
-                        </td>
-                        <td className="px-4 py-2.5">
-                          <div className="flex flex-wrap items-center gap-1">
-                            {rec.exportedResolution === '4K' ? (
-                              <span className="inline-flex items-center rounded-full border border-purple-200 bg-purple-50 px-2.5 py-0.5 text-[11px] font-bold text-purple-700">
-                                4K
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
-                                1K
-                              </span>
-                            )}
-                            {rec.resolvedTo2K && (
-                              <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
-                                Đã lên 2K
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td
-                          className="max-w-[220px] truncate px-4 py-2.5 font-mono text-[11px] text-slate-700"
-                          title={rec.savedFileName}
-                        >
-                          {rec.savedFileName}
-                        </td>
-                        <td className="px-4 py-2.5 whitespace-nowrap text-slate-500">
-                          {rec.timestamp}
-                        </td>
-                        <td className="px-4 py-2.5 text-right">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleOpenFallbackUrlOnChrome(rec.editUrl)
-                            }
-                            className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100"
-                          >
-                            <ExternalLink className="h-3 w-3" />
-                            Mở ảnh trên Chrome
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
+          <FlowAlternativeExportsList
+            fallbackRecords={fallbackRecords}
+            filteredFallbackRecords={filteredFallbackRecords}
+            fallbackFilter={fallbackFilter}
+            onChangeFilter={setFallbackFilter}
+            anyBusy={anyBusy}
+            pending1KCount={pending1KCount}
+            onRetry1KToHigherRes={handleRetry1KToHigherRes}
+            onExportFallbackFile={handleExportFallbackFile}
+            onCopyFallbackNames={handleCopyFallbackNames}
+            onClearFallbackRecords={handleClearFallbackRecords}
+            onOpenFallbackUrlOnChrome={handleOpenFallbackUrlOnChrome}
+          />
         </div>
       )}
 
-      {/* Nhật ký Google Flow nền sáng */}
-      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-        <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-          <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-            <Terminal className="h-4 w-4 text-blue-600" />
-            Nhật ký Google Flow
-          </div>
-          <div className="flex items-center gap-3">
-            <span className="text-xs text-slate-500">{logs.length} dòng</span>
-            {logs.length > 0 && (
-              <button
-                type="button"
-                onClick={() => clearGoogleFlowLogs().then(() => setLogs([]))}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-50"
-              >
-                <Trash2 className="h-3 w-3" />
-                Xóa log
-              </button>
-            )}
-          </div>
-        </div>
-
-        <div
-          ref={logBoxRef}
-          className="h-60 overflow-y-auto bg-slate-50 p-4 font-mono text-xs leading-relaxed text-slate-700"
-        >
-          {logs.length === 0 ? (
-            <div className="text-slate-400">
-              Chưa có nhật ký. Hãy gắn vào Chrome làm việc (9222) và nhấn Bắt đầu Công việc 1 hoặc 2...
-            </div>
-          ) : (
-            logs.map((entry, idx) => (
-              <div
-                key={idx}
-                className="mb-1.5 flex items-start gap-2 break-words"
-              >
-                <span
-                  className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
-                    entry.level === 'success'
-                      ? 'bg-emerald-500'
-                      : entry.level === 'warn'
-                        ? 'bg-amber-500'
-                        : entry.level === 'error'
-                          ? 'bg-rose-500'
-                          : 'bg-blue-500'
-                  }`}
-                />
-                <span className="shrink-0 text-slate-400">
-                  [{entry.timestamp}]
-                </span>
-                <span className="shrink-0 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] uppercase text-slate-600">
-                  {entry.task}
-                </span>
-                <span
-                  className={
-                    entry.level === 'success'
-                      ? 'font-medium text-emerald-700'
-                      : entry.level === 'warn'
-                        ? 'text-amber-700'
-                        : entry.level === 'error'
-                          ? 'font-medium text-rose-700'
-                          : 'text-slate-700'
-                  }
-                >
-                  {entry.message}
-                </span>
-              </div>
-            ))
-          )}
-        </div>
-      </section>
-
-      {/* Hộp thoại Báo cáo Hoàn thành */}
-      {completionModal && (
-        <div
-          onClick={() => setCompletionModal(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-sm"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700">
-                  <CheckCircle2 className="h-6 w-6" />
-                </div>
-                <h3 className="text-base font-bold text-slate-900">
-                  {completionModal.title}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setCompletionModal(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <p className="mt-4 text-sm text-slate-700">
-              {completionModal.message}
-            </p>
-
-            <div className="mt-4 grid grid-cols-2 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-center text-xs sm:grid-cols-4">
-              <div>
-                <div className="text-slate-500">Đã xử lý</div>
-                <div className="mt-0.5 text-base font-bold text-emerald-700">
-                  {completionModal.state.savedCount ??
-                    completionModal.state.processed}
-                </div>
-              </div>
-              <div>
-                <div className="text-slate-500">Tải 4K</div>
-                <div className="mt-0.5 text-base font-bold text-purple-700">
-                  {completionModal.state.saved4KCount ?? 0}
-                </div>
-              </div>
-              <div>
-                <div className="text-slate-500">Chỉ 1K</div>
-                <div className="mt-0.5 text-base font-bold text-amber-700">
-                  {completionModal.state.saved1KCount ?? 0}
-                </div>
-              </div>
-              <div>
-                <div className="text-slate-500">Bỏ qua/Lỗi</div>
-                <div className="mt-0.5 text-base font-bold text-blue-700">
-                  {completionModal.state.skipped + completionModal.state.failed}
-                </div>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setCompletionModal(null)}
-              className="mt-5 w-full rounded-xl bg-blue-600 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
-            >
-              Đóng báo cáo
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Hộp thoại Chọn Xuất 1K / 4K Khi 2K Bị Nghẽn */}
-      {pendingFallbackPrompt && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-lg rounded-2xl border-2 border-amber-400 bg-white p-6 shadow-2xl">
-            <div className="flex items-start gap-3">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700">
-                <AlertTriangle className="h-6 w-6" />
-              </div>
-              <div>
-                <h3 className="text-base font-bold text-slate-900">
-                  {pendingFallbackPrompt.fourKAlsoFailed
-                    ? 'Cả 2K và 4K đều đang bị nghẽn trên Google Flow'
-                    : 'Ảnh 2K bị nghẽn — Chọn xuất 1K hoặc 4K thay thế'}
-                </h3>
-                <p className="mt-1 text-xs text-slate-500">
-                  Luồng đang tạm dừng tại tấm ảnh này để chờ quyết định của bạn.
-                </p>
-              </div>
-            </div>
-
-            {pendingFallbackPrompt.fourKAlsoFailed && (
-              <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">
-                ⚠️ Cả 2K và 4K đều đang bị nghẽn trên Google Flow. Khuyên dùng xuất bản 1K (tải ngay không nghẽn) hoặc bỏ qua ảnh này.
-              </div>
-            )}
-
-            <div className="mt-4 space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
-              <div className="flex justify-between gap-2">
-                <span className="text-slate-500">Tên ảnh:</span>
-                <span className="font-bold text-slate-900">
-                  {pendingFallbackPrompt.imageName}
-                </span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-slate-500">Thư mục:</span>
-                <span className="font-medium text-slate-800">
-                  {pendingFallbackPrompt.collectionName}
-                </span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-slate-500">Trạng thái lỗi:</span>
-                <span className="text-right font-medium text-rose-700">
-                  {pendingFallbackPrompt.errorMessage} (sau{' '}
-                  {pendingFallbackPrompt.retryRoundsDone} đợt Refresh)
-                </span>
-              </div>
-            </div>
-
-            <div className="mt-4 flex flex-col gap-2.5">
-              <button
-                type="button"
-                onClick={() => handleReplyResolutionFallback('4K')}
-                className={`w-full rounded-xl px-4 py-2.5 text-left text-xs font-semibold transition ${
-                  pendingFallbackPrompt.fourKAlsoFailed
-                    ? 'border border-purple-200 bg-purple-50 text-purple-800 hover:bg-purple-100'
-                    : 'bg-purple-600 text-white shadow-sm hover:bg-purple-700'
-                }`}
-              >
-                🟣 Xuất bản 4K (Đã tăng độ phân giải)
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleReplyResolutionFallback('1K')}
-                className={`w-full rounded-xl px-4 py-2.5 text-left text-xs font-semibold transition ${
-                  pendingFallbackPrompt.fourKAlsoFailed
-                    ? 'bg-amber-500 text-white ring-2 ring-amber-300 shadow-sm hover:bg-amber-600'
-                    : 'bg-amber-500 text-white hover:bg-amber-600'
-                }`}
-              >
-                🟡 Xuất bản 1K (Kích thước gốc - Tải ngay không nghẽn)
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleReplyResolutionFallback('retry_2K')}
-                className="w-full rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-left text-xs font-semibold text-blue-800 transition hover:bg-blue-100"
-              >
-                🔄 Thử Refresh &amp; tải lại 2K thêm 1 đợt
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleReplyResolutionFallback('skip')}
-                className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-left text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
-              >
-                ⏭️ Bỏ qua ảnh này
-              </button>
-            </div>
-
-            <label className="mt-4 flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-700 select-none">
-              <input
-                type="checkbox"
-                checked={applyToAllFallback}
-                onChange={(e) => setApplyToAllFallback(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-300 text-blue-600"
-              />
-              Áp dụng lựa chọn này tự động cho tất cả các ảnh bị nghẽn 2K tiếp theo
-            </label>
-          </div>
-        </div>
-      )}
+      <FlowLogsAndModals
+        logs={logs}
+        logBoxRef={logBoxRef}
+        onClearLogs={() => clearGoogleFlowLogs().then(() => setLogs([]))}
+        completionModal={completionModal}
+        onCloseCompletion={() => setCompletionModal(null)}
+        pendingFallbackPrompt={pendingFallbackPrompt}
+        applyToAllFallback={applyToAllFallback}
+        onChangeApplyToAll={setApplyToAllFallback}
+        onReplyResolutionFallback={handleReplyResolutionFallback}
+      />
         </>
       )}
 

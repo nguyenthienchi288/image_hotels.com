@@ -6,6 +6,10 @@ import React, {
   useState,
 } from 'react';
 import { TaskApiToggleBar } from './TaskApiToggleBar';
+import { JobExecutionBar } from './common/JobExecutionBar';
+import { NearbyChromeToolbar } from './nearby/NearbyChromeToolbar';
+import { NearbyLightboxModal } from './nearby/NearbyLightboxModal';
+import { NearbyLiveLogsPanel } from './nearby/NearbyLiveLogsPanel';
 import {
   AlertCircle,
   Archive,
@@ -1514,154 +1518,28 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
   return (
     <div ref={rootRef} className="min-w-0 max-w-full space-y-5 overflow-x-clip">
       <TaskApiToggleBar workflowKey="tool_naver_pinterest_wide" />
-      {/* 1. Thanh công cụ Chrome 9222 & Nguồn Bản đồ */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-3">
-            <div
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
-                mapProvider === 'google'
-                  ? 'bg-blue-50 text-blue-600'
-                  : 'bg-emerald-50 text-emerald-600'
-              }`}
-            >
-              {mapProvider === 'google' ? (
-                <Globe className="h-5 w-5" />
-              ) : (
-                <MapPin className="h-5 w-5" />
-              )}
-            </div>
-            <div className="min-w-0">
-              <h2 className="text-base font-bold text-slate-900">
-                {providerCopy.title}
-              </h2>
-              <p className="text-xs text-slate-500">{providerCopy.subtitle}</p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <span
-              className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium ${
-                cdp.connected && (cdp.hwnd || cdp.mainWindowHandle)
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                  : cdp.isGhostProcess ||
-                      cdp.reason === 'hidden_or_headless_process'
-                    ? 'border-rose-200 bg-rose-50 text-rose-700'
-                    : 'border-amber-200 bg-amber-50 text-amber-700'
-              }`}
-            >
-              <span
-                className={`h-2 w-2 shrink-0 rounded-full ${
-                  cdp.connected && (cdp.hwnd || cdp.mainWindowHandle)
-                    ? 'bg-emerald-500'
-                    : cdp.isGhostProcess ||
-                        cdp.reason === 'hidden_or_headless_process'
-                      ? 'bg-rose-500'
-                      : 'bg-amber-500'
-                }`}
-              />
-              <span className="truncate">{cdp.message}</span>
-            </span>
-
-            <button
-              type="button"
-              onClick={handleCheckCdp}
-              disabled={cdpBusy}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-50"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${cdpBusy ? 'animate-spin' : ''}`}
-              />
-              Kiểm tra 9222
-            </button>
-
-            <button
-              type="button"
-              onClick={() =>
-                setPinterestModal({
-                  open: true,
-                  mode: 'free_search',
-                  place: null,
-                })
-              }
-              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700 transition hover:bg-rose-100"
-            >
-              <Pin className="h-3.5 w-3.5" />
-              Tìm tự do Pinterest Web
-            </button>
-
-            <button
-              type="button"
-              onClick={handleOpenNaverChrome}
-              disabled={cdpBusy}
-              className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:opacity-50"
-            >
-              <Chrome className="h-4 w-4" />
-              {providerCopy.chromeButtonLabel}
-            </button>
-          </div>
-        </div>
-
-        {NEARBY_MAP_VISIBILITY_FLAGS.showProviderSwitcher && (
-          <div className="mt-4 border-t border-slate-100 pt-3.5">
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {(['google', 'naver'] as const).map((providerKey) => {
-                const cfg = NEARBY_MAP_PROVIDER_CONFIG[providerKey];
-                const active = mapProvider === providerKey;
-                return (
-                  <button
-                    key={providerKey}
-                    type="button"
-                    disabled={isRunning}
-                    onClick={() => selectMapProvider(providerKey)}
-                    className={`flex min-w-0 items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-left transition disabled:cursor-not-allowed disabled:opacity-60 ${
-                      active
-                        ? 'border-blue-600 bg-blue-50/70 text-blue-950 shadow-xs'
-                        : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100/70'
-                    }`}
-                  >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <span
-                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
-                          active
-                            ? 'bg-blue-600 text-white'
-                            : 'border border-slate-200 bg-white text-slate-500'
-                        }`}
-                      >
-                        {providerKey === 'google' ? (
-                          <Globe className="h-4 w-4" />
-                        ) : (
-                          <MapPin className="h-4 w-4" />
-                        )}
-                      </span>
-                      <div className="min-w-0">
-                        <div className="truncate text-xs font-bold">
-                          {cfg.label}
-                        </div>
-                        <div className="truncate text-[11px] text-slate-500">
-                          {cfg.originSubtitle}
-                        </div>
-                      </div>
-                    </div>
-                    <span
-                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                        active
-                          ? 'bg-blue-600 text-white'
-                          : 'bg-slate-200/80 text-slate-600'
-                      }`}
-                    >
-                      {cfg.regionTag}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-            <p className="mt-2 text-[11px] text-slate-500">
-              {providerCopy.chromeCheckHint}
-            </p>
-          </div>
-        )}
-      </section>
+      <JobExecutionBar
+        jobType="naver_map"
+        title="Tien trinh Quet Xung Quanh (Async Job)"
+        active={isRunning}
+        onJobAction={(msg, lvl) => onNotify?.(lvl || 'info', msg)}
+      />
+      <NearbyChromeToolbar
+        mapProvider={mapProvider}
+        cdp={cdp}
+        cdpBusy={cdpBusy}
+        isRunning={isRunning}
+        onCheckCdp={handleCheckCdp}
+        onOpenChrome={handleOpenNaverChrome}
+        onSelectProvider={selectMapProvider}
+        onOpenFreePinterest={() =>
+          setPinterestModal({
+            open: true,
+            mode: 'free_search',
+            place: null,
+          })
+        }
+      />
 
       {/* 2. Khu vực Điều khiển & Nhập liệu thông minh */}
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
@@ -2096,106 +1974,14 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
         )}
       </section>
 
-      {/* 3. Bảng Nhật ký Hoạt động Trực tiếp (Có thể thu gọn) */}
-      {(job.status !== 'idle' || job.logs.length > 0) && (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="space-y-0.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-                Nhật ký hoạt động trực tiếp
-              </div>
-              <div className="text-sm font-semibold text-slate-900">
-                {job.step}
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              {job.currentCategoryLabel && (
-                <span className="rounded-lg bg-slate-100 px-2.5 py-1 font-medium text-slate-700">
-                  {job.currentCategoryLabel}
-                </span>
-              )}
-              <span className="rounded-lg bg-blue-50 px-2.5 py-1 font-semibold text-blue-700">
-                {job.totalPlacesFound} địa điểm
-              </span>
-              <span className="rounded-lg bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-700">
-                {job.totalPhotosSaved} ảnh .jpg
-              </span>
-              {((job.pinterestPhotosCount || 0) > 0 ||
-                (job.naverPhotosCount || 0) > 0 ||
-                (job.googlePhotosCount || 0) > 0) && (
-                <span className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 font-semibold text-rose-700">
-                  Pinterest: {job.pinterestPhotosCount || 0} •{' '}
-                  {activeJobProvider === 'google' ||
-                  (job.googlePhotosCount || 0) > 0
-                    ? `Google Maps: ${job.googlePhotosCount || 0}`
-                    : `Naver: ${job.naverPhotosCount || 0}`}
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => setLogsExpanded((prev) => !prev)}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-medium text-slate-600 hover:bg-slate-100"
-              >
-                {logsExpanded ? (
-                  <>
-                    Thu gọn <ChevronUp className="h-3.5 w-3.5" />
-                  </>
-                ) : (
-                  <>
-                    Mở log ({job.logs.length}){' '}
-                    <ChevronDown className="h-3.5 w-3.5" />
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-
-          <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-slate-100">
-            <div
-              className={`h-full transition-all duration-300 ${
-                job.status === 'error'
-                  ? 'bg-rose-500'
-                  : job.status === 'completed'
-                    ? 'bg-emerald-500'
-                    : 'bg-blue-600'
-              }`}
-              style={{ width: `${progressPercent}%` }}
-            />
-          </div>
-
-          {logsExpanded && (
-            <div
-              ref={logBoxRef}
-              className="mt-3 max-h-52 space-y-1 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-3 font-mono text-[11px]"
-            >
-              {job.logs.length === 0 ? (
-                <div className="text-slate-400">Chưa có nhật ký...</div>
-              ) : (
-                job.logs.map((entry, idx) => (
-                  <div
-                    key={`${entry.timestamp}_${idx}`}
-                    className={
-                      entry.level === 'error'
-                        ? 'text-rose-600'
-                        : entry.level === 'warn'
-                          ? 'text-amber-700'
-                          : entry.level === 'success'
-                            ? 'text-emerald-700'
-                            : 'text-slate-700'
-                    }
-                  >
-                    <span className="mr-2 text-slate-400">
-                      [{entry.timestamp}]
-                    </span>
-                    {entry.message}
-                  </div>
-                ))
-              )}
-            </div>
-          )}
-        </section>
-      )}
+      <NearbyLiveLogsPanel
+        job={job}
+        activeJobProvider={activeJobProvider}
+        logsExpanded={logsExpanded}
+        onToggleLogs={() => setLogsExpanded((prev) => !prev)}
+        logBoxRef={logBoxRef}
+        progressPercent={progressPercent}
+      />
 
       {/* 4. Không gian Kiểm tra & Duyệt Kết quả Chi tiết */}
       {job.places.length > 0 && (
@@ -2964,97 +2750,14 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
         </section>
       )}
 
-      {/* 5. Modal Lightbox Kiểm tra Ảnh Lớn */}
-      {activeLightboxPlace && activeLightboxPhoto && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 p-4 backdrop-blur-xs"
-          onClick={() => setLightbox(null)}
-        >
-          <div
-            className="relative flex max-h-[94vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-slate-900 text-white shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-4 py-3">
-              <div className="min-w-0">
-                <div className="truncate text-sm font-bold text-white">
-                  {activeLightboxPlace.nameEn}{' '}
-                  {activeLightboxPlace.mapProvider !== 'google' &&
-                    activeLightboxPlace.nameKo &&
-                    activeLightboxPlace.nameKo !==
-                      activeLightboxPlace.nameEn && (
-                      <span className="font-normal text-slate-400">
-                        ({activeLightboxPlace.nameKo})
-                      </span>
-                    )}
-                </div>
-                <div className="text-xs text-slate-400">
-                  Ảnh {(lightbox?.photoIndex ?? 0) + 1}/
-                  {activeLightboxPlace.photos.length} •{' '}
-                  {activeLightboxPhoto.fileName} •{' '}
-                  {activeLightboxPhoto.width}×{activeLightboxPhoto.height}px •{' '}
-                  {activeLightboxPhoto.sizeKB} KB
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleSoftRemovePhoto(
-                      activeLightboxPlace,
-                      activeLightboxPhoto,
-                    )
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-700"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  Loại bỏ ảnh này &amp; chuyển ảnh kế
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLightbox(null)}
-                  className="rounded-lg bg-slate-800 p-1.5 text-slate-300 transition hover:bg-slate-700 hover:text-white"
-                  title="Đóng (Esc)"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-
-            <div className="relative flex flex-1 items-center justify-center bg-black p-4">
-              {activeLightboxPlace.photos.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => stepLightbox(-1)}
-                  className="absolute left-3 top-1/2 -translate-y-1/2 rounded-full bg-slate-900/80 p-2 text-white transition hover:bg-slate-800"
-                  title="Ảnh trước (←)"
-                >
-                  <ChevronLeft className="h-6 w-6" />
-                </button>
-              )}
-
-              <img
-                src={
-                  activeLightboxPhoto.previewUrl || activeLightboxPhoto.localUrl
-                }
-                alt={activeLightboxPhoto.fileName}
-                className="max-h-[76vh] max-w-full rounded-lg object-contain"
-              />
-
-              {activeLightboxPlace.photos.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => stepLightbox(1)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full bg-slate-900/80 p-2 text-white transition hover:bg-slate-800"
-                  title="Ảnh tiếp theo (→)"
-                >
-                  <ChevronRight className="h-6 w-6" />
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      <NearbyLightboxModal
+        place={activeLightboxPlace}
+        photo={activeLightboxPhoto}
+        photoIndex={lightbox?.photoIndex ?? 0}
+        onClose={() => setLightbox(null)}
+        onStep={stepLightbox}
+        onSoftRemove={handleSoftRemovePhoto}
+      />
 
       {/* 6. Modal Bản đồ Vị trí & Khoảng cách Trực quan (Leaflet + OSM) */}
       {job.buildingOrigin && (

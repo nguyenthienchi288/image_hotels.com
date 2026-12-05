@@ -21,6 +21,15 @@ backend/uploads/
 backend/output/
 backend/temp/
 backend/data/
+backend/data_backup_pre_upgrade/
+data_backup_pre_upgrade/
+backend/.env.bak_upgrade
+.env.bak_upgrade
+backend/data/*.sqlite*
+data/*.sqlite*
+backend/data/traces/
+data/traces/
+**/temp_verify*/
 **/data/activity-history.json
 backend/.models-cache/
 **/.models-cache/

@@ -19,6 +19,8 @@ import { Request, Response } from 'express';
 import * as fs from 'fs';
 import * as path from 'path';
 import sharp from 'sharp';
+import { Optional } from '@nestjs/common';
+import { ImageWorkerPoolService } from '../workers/image-worker-pool.service';
 import { FolderTranslatorService } from './folder-translator.service';
 import { GeminiClientService } from './gemini-client.service';
 import {
@@ -49,6 +51,7 @@ export class ImageToolsController {
     private readonly sceneClassifierService: SceneClassifierService,
     private readonly geminiClientService: GeminiClientService,
     private readonly storageMaintenanceService: StorageMaintenanceService,
+    @Optional() private readonly workerPool?: ImageWorkerPoolService,
   ) {}
 
   @Post('convert-to-jpg')
@@ -148,11 +151,25 @@ export class ImageToolsController {
         : 280;
 
     try {
-      const thumbBuffer = await sharp(resolved)
-        .rotate()
-        .resize(safeW, safeW, { fit: 'inside', withoutEnlargement: true })
-        .jpeg({ quality: 72 })
-        .toBuffer();
+      let thumbBuffer: Buffer | null = null;
+      if (this.workerPool?.isWorkerScriptAvailable()) {
+        try {
+          const workerRes = await this.workerPool.generateThumbnail(
+            { filePath: resolved, width: safeW, quality: 72 },
+            'high',
+          );
+          thumbBuffer = Buffer.from(workerRes.jpegBase64, 'base64');
+        } catch {
+          thumbBuffer = null;
+        }
+      }
+      if (!thumbBuffer) {
+        thumbBuffer = await sharp(resolved)
+          .rotate()
+          .resize(safeW, safeW, { fit: 'inside', withoutEnlargement: true })
+          .jpeg({ quality: 72 })
+          .toBuffer();
+      }
       res.setHeader('Content-Type', 'image/jpeg');
       res.setHeader('Content-Length', String(thumbBuffer.length));
       return res.send(thumbBuffer);

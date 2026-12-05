@@ -11,6 +11,7 @@ import { ActivityLogService } from '../activity-log/activity-log.service';
 import { AiHubService } from '../ai-hub/ai-hub.service';
 import { runInBatches } from '../common/concurrency.util';
 import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
+import { AsyncJobService } from '../queue/async-job.service';
 import { GeminiClientService } from './gemini-client.service';
 import { SceneClassifierGateway } from './scene-classifier.gateway';
 import {
@@ -501,6 +502,7 @@ export class SceneClassifierService {
     @Optional() private readonly activityLog?: ActivityLogService,
     @Optional() private readonly aiHub?: AiHubService,
     @Optional() private readonly overnightMode?: OvernightModeService,
+    @Optional() private readonly asyncJob?: AsyncJobService,
   ) {}
 
   getStatus() {
@@ -1270,6 +1272,13 @@ export class SceneClassifierService {
         );
       }
 
+      this.asyncJob?.startJob('scene_classifier', imagePaths.length, {
+        scanId,
+        rootFolderName,
+        useGeminiTurbo,
+        useCenterCrop,
+      });
+
       if (useGeminiTurbo && apiWorkflowEnabled) {
         return await this.scanWithGeminiTurbo({
           scanId,
@@ -1299,8 +1308,13 @@ export class SceneClassifierService {
       const { pipe, modelId, RawImage } = await this.ensureModelLoaded(scanId);
       const items: ClassifiedImageItem[] = [];
       const scanLoopStart = Date.now();
+      let finishedEarly = false;
 
       for (let i = 0; i < imagePaths.length; i++) {
+        if (this.asyncJob?.isFinishEarlyRequested('scene_classifier')) {
+          finishedEarly = true;
+          break;
+        }
         if (this.cancelRequested) {
           this.gateway.emitProgress({
             scanId,
@@ -1316,6 +1330,49 @@ export class SceneClassifierService {
         }
 
         const filePath = imagePaths[i];
+        const cachedDecision = this.asyncJob?.getCachedFileResult<
+          Partial<ClassifiedImageItem> & { category: SceneCategoryKey }
+        >('scene_classify_v1', filePath);
+        if (cachedDecision && cachedDecision.category) {
+          const relCached = path
+            .relative(resolvedRoot, filePath)
+            .split(path.sep)
+            .join('/');
+          const partsCached = relCached.split('/');
+          const fileNameCached = partsCached[partsCached.length - 1];
+          const sourceFolderCached =
+            partsCached.length > 1
+              ? partsCached[partsCached.length - 2]
+              : rootFolderName;
+          items.push({
+            id: `cls_img_${i}_${Buffer.from(relCached).toString('base64url').slice(0, 16)}`,
+            filePath,
+            relativePath: relCached,
+            fileName: fileNameCached,
+            sourceFolder: sourceFolderCached,
+            sizeBytes: cachedDecision.sizeBytes ?? 0,
+            width: cachedDecision.width ?? 0,
+            height: cachedDecision.height ?? 0,
+            category: cachedDecision.category,
+            confidence: cachedDecision.confidence ?? 0.9,
+            runnerUpCategory: cachedDecision.runnerUpCategory ?? 'other',
+            runnerUpConfidence: cachedDecision.runnerUpConfidence ?? 0.1,
+            needsReview: Boolean(cachedDecision.needsReview),
+            isJunk: Boolean(cachedDecision.isRejected),
+            isRejected: Boolean(cachedDecision.isRejected),
+            rejectReason: cachedDecision.rejectReason,
+            engine: cachedDecision.engine ?? 'local',
+            previewUrl: `/api/image-tools/thumb?path=${encodeURIComponent(filePath)}&w=280`,
+          });
+          if ((i + 1) % 10 === 0 || i + 1 === imagePaths.length) {
+            this.asyncJob?.updateCheckpoint('scene_classifier', i + 1, {
+              processed: i + 1,
+              total: imagePaths.length,
+              itemsCount: items.length,
+            });
+          }
+          continue;
+        }
         const rel = path
           .relative(resolvedRoot, filePath)
           .split(path.sep)
@@ -1379,7 +1436,7 @@ export class SceneClassifierService {
           );
         }
 
-        items.push({
+        const classifiedItem: ClassifiedImageItem = {
           id: `cls_img_${i}_${Buffer.from(rel).toString('base64url').slice(0, 16)}`,
           filePath,
           relativePath: rel,
@@ -1398,7 +1455,20 @@ export class SceneClassifierService {
           rejectReason: decision.rejectReason,
           engine: 'local',
           previewUrl: `/api/image-tools/thumb?path=${encodeURIComponent(filePath)}&w=280`,
-        });
+        };
+        items.push(classifiedItem);
+        this.asyncJob?.setCachedFileResult(
+          'scene_classify_v1',
+          filePath,
+          classifiedItem,
+        );
+        if ((i + 1) % 10 === 0 || i + 1 === imagePaths.length) {
+          this.asyncJob?.updateCheckpoint('scene_classifier', i + 1, {
+            processed: i + 1,
+            total: imagePaths.length,
+            itemsCount: items.length,
+          });
+        }
 
         const elapsedSec = Math.max(0.1, (Date.now() - scanLoopStart) / 1000);
         const speed = Number(((i + 1) / elapsedSec).toFixed(2));
@@ -1469,7 +1539,7 @@ export class SceneClassifierService {
         status: 'success',
       });
 
-      return {
+      const scanResp: SceneClassifyScanResponse = {
         scanId,
         rootDirPath: resolvedRoot,
         rootFolderName,
@@ -1486,7 +1556,18 @@ export class SceneClassifierService {
         countsByCategory,
         items,
       };
+      this.asyncJob?.completeJob(
+        'scene_classifier',
+        scanResp,
+        items.length,
+        finishedEarly ? 'finished_early' : 'completed',
+      );
+      return scanResp;
     } catch (err) {
+      this.asyncJob?.failJob(
+        'scene_classifier',
+        err instanceof Error ? err.message : String(err),
+      );
       const durationSec = (Date.now() - startedAt) / 1000;
       if (this.cancelRequested) {
         this.activityLog?.record({
@@ -1631,7 +1712,12 @@ export class SceneClassifierService {
     });
 
     const processBatch = async (batch: { startIdx: number; paths: string[] }) => {
-      if (this.cancelRequested) return;
+      if (
+        this.cancelRequested ||
+        this.asyncJob?.isFinishEarlyRequested('scene_classifier')
+      ) {
+        return;
+      }
 
       const preparedEntries: Array<{
         globalIdx: number;
@@ -1890,10 +1976,24 @@ export class SceneClassifierService {
       { length: Math.min(concurrency, batches.length) },
       async () => {
         while (true) {
-          if (this.cancelRequested) return;
+          if (
+            this.cancelRequested ||
+            this.asyncJob?.isFinishEarlyRequested('scene_classifier')
+          ) {
+            return;
+          }
           const idx = nextBatchCursor++;
           if (idx >= batches.length) return;
           await processBatch(batches[idx]);
+          this.asyncJob?.updateCheckpoint(
+            'scene_classifier',
+            processedCount,
+            {
+              processed: processedCount,
+              total,
+              itemsCount: resultsByIdx.filter(Boolean).length,
+            },
+          );
         }
       },
     );
@@ -2088,7 +2188,10 @@ export class SceneClassifierService {
       status: 'success',
     });
 
-    return {
+    const turboFinishedEarly = Boolean(
+      this.asyncJob?.isFinishEarlyRequested('scene_classifier'),
+    );
+    const turboResp: SceneClassifyScanResponse = {
       scanId,
       rootDirPath: resolvedRoot,
       rootFolderName,
@@ -2105,6 +2208,13 @@ export class SceneClassifierService {
       countsByCategory,
       items,
     };
+    this.asyncJob?.completeJob(
+      'scene_classifier',
+      turboResp,
+      items.length,
+      turboFinishedEarly ? 'finished_early' : 'completed',
+    );
+    return turboResp;
   }
 
   private async refineHardItemsWithGemini(

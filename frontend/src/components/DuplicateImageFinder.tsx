@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import JSZip from 'jszip';
 import { TaskApiToggleBar } from './TaskApiToggleBar';
+import { JobExecutionBar } from './common/JobExecutionBar';
 import {
   ArrowLeft,
   ArrowRight,
@@ -673,6 +674,12 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
   return (
     <div className="space-y-6">
       <TaskApiToggleBar workflowKey="step2_dedup_verify" />
+      <JobExecutionBar
+        jobType="duplicate_finder"
+        title="Tien trinh Loc trung (Async Job)"
+        active={isScanning}
+        onJobAction={(msg, lvl) => onNotify?.(lvl || 'info', msg)}
+      />
       {/* Input Section */}
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">

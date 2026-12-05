@@ -39,6 +39,11 @@ export class NaverMapController {
     return this.naverMapService.checkCdpStatus(cdpUrl);
   }
 
+  @Get('chrome-status')
+  checkChromeStatus(@Query('cdpUrl') cdpUrl?: string) {
+    return this.naverMapService.checkCdpStatus(cdpUrl);
+  }
+
   @Post('open-chrome')
   openChrome(
     @Body()

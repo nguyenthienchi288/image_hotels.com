@@ -9,6 +9,7 @@ import axios from 'axios';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import { SqliteService } from '../database/sqlite.service';
 import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import {
   AiGenerateJsonOptions,
@@ -274,6 +275,7 @@ export class AiHubService implements OnModuleDestroy {
 
   constructor(
     @Optional() private readonly overnightMode?: OvernightModeService,
+    @Optional() private readonly sqlite?: SqliteService,
   ) {
     this.settings = this.loadOrSeedSettings();
     this.loadLedger();
@@ -580,6 +582,7 @@ export class AiHubService implements OnModuleDestroy {
         JSON.stringify(target, null, 2),
         'utf8',
       );
+      this.sqlite?.setKv('ai_hub_settings', target);
     } catch (err) {
       this.logger.warn(
         `Không thể lưu ai-hub-settings.json: ${
@@ -592,11 +595,13 @@ export class AiHubService implements OnModuleDestroy {
   private syncKeyRecordsToLegacyStore(): void {
     try {
       fs.mkdirSync(this.dataDir, { recursive: true });
+      const payload = { version: 2, keys: this.settings.keys };
       fs.writeFileSync(
         this.legacyKeysFilePath,
-        JSON.stringify({ version: 2, keys: this.settings.keys }, null, 2),
+        JSON.stringify(payload, null, 2),
         'utf8',
       );
+      this.sqlite?.setKv('api_keys', payload);
     } catch {
       // ignore
     }
@@ -687,6 +692,25 @@ export class AiHubService implements OnModuleDestroy {
         JSON.stringify(data, null, 2),
         'utf8',
       );
+      if (this.sqlite) {
+        for (const s of this.slots.values()) {
+          if (
+            s.dailyRequests > 0 ||
+            s.dailyTokens > 0 ||
+            s.totalSuccess > 0 ||
+            s.totalErrors > 0 ||
+            s.cooldownUntil > 0
+          ) {
+            this.sqlite.upsertQuotaSlot({
+              slotId: s.slotId,
+              dayKey: this.ledgerDateKey,
+              requestCount: s.dailyRequests,
+              tokenCount: s.dailyTokens,
+              cooldownUntil: s.cooldownUntil,
+            });
+          }
+        }
+      }
     } catch {
       // ignore disk failure
     }

@@ -2,10 +2,15 @@ node_modules/
 dist/
 downloads/
 data/
+data_backup_pre_upgrade/
+data/*.sqlite*
+data/traces/
+temp_verify*/
 .models-cache/
 .env
 .env.*
 !.env.example
+.env.bak_upgrade
 *chrome-profile*/
 google-maps-chrome-profile/
 *.log

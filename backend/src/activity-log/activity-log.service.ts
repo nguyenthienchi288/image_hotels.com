@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
+import { SqliteService } from '../database/sqlite.service';
 import {
   ActivityLogEntry,
   ActivityStatus,
@@ -22,6 +23,7 @@ export class ActivityLogService {
     @Optional()
     @Inject(ACTIVITY_LOG_FILE_PATH)
     customFilePath?: string,
+    @Optional() private readonly sqlite?: SqliteService,
   ) {
     if (customFilePath) {
       this.historyFilePath = path.resolve(customFilePath);
@@ -131,6 +133,18 @@ export class ActivityLogService {
 
     this.entries = [entry, ...this.entries].slice(0, MAX_ACTIVITY_ENTRIES);
     this.persist();
+    try {
+      this.sqlite?.upsertActivityLog({
+        id: entry.id,
+        category: entry.step,
+        title: entry.targetName || entry.toolName,
+        summary: entry.statsText || entry.inputSummary,
+        metadataJson: JSON.stringify(entry),
+        createdAt: entry.createdAt,
+      });
+    } catch {
+      // ignore sqlite mirror error
+    }
     return entry;
   }
 
@@ -141,6 +155,11 @@ export class ActivityLogService {
     const deleted = this.entries.length !== before;
     if (deleted) {
       this.persist();
+      try {
+        this.sqlite?.removeActivityLog(id);
+      } catch {
+        // ignore
+      }
     }
     return { deleted };
   }
@@ -149,6 +168,11 @@ export class ActivityLogService {
     this.loaded = true;
     this.entries = [];
     this.persist();
+    try {
+      this.sqlite?.clearActivityLogs();
+    } catch {
+      // ignore
+    }
     return { cleared: true };
   }
 }

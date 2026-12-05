@@ -5,6 +5,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import sharp from 'sharp';
 import { AppModule } from './app.module';
+import { createRemoteAccessMiddleware } from './automation-core/remote-access.middleware';
 
 function loadEnvFiles(): void {
   const candidates = Array.from(
@@ -74,6 +75,7 @@ async function bootstrap() {
   app.enableCors({ origin: '*' });
   app.use(json({ limit: '50mb' }));
   app.use(urlencoded({ limit: '50mb', extended: true }));
+  app.use(createRemoteAccessMiddleware());
 
   const downloadsDir = path.resolve(process.cwd(), 'downloads');
   fs.mkdirSync(downloadsDir, { recursive: true });

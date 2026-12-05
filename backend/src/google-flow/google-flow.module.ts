@@ -10,6 +10,9 @@ import { NanoBananaApiController } from './nano-banana-api.controller';
 import { NanoBananaApiService } from './nano-banana-api.service';
 import { PromptLibraryController } from './prompt-library.controller';
 import { PromptLibraryService } from './prompt-library.service';
+import { FlowNavigationSubservice } from './subservices/flow-navigation.subservice';
+import { FlowPromptRunnerSubservice } from './subservices/flow-prompt-runner.subservice';
+import { FlowUpscaleDownloaderSubservice } from './subservices/flow-upscale-downloader.subservice';
 
 @Module({
   imports: [ImageToolsModule],
@@ -20,6 +23,9 @@ import { PromptLibraryService } from './prompt-library.service';
     MultiFolderUltraController,
   ],
   providers: [
+    FlowNavigationSubservice,
+    FlowPromptRunnerSubservice,
+    FlowUpscaleDownloaderSubservice,
     GoogleFlowService,
     GoogleFlowGateway,
     FlowFallbackStoreService,

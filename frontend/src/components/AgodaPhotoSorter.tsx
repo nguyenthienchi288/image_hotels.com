@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { TaskApiToggleBar } from './TaskApiToggleBar';
+import { JobExecutionBar } from './common/JobExecutionBar';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -1018,6 +1019,16 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
   return (
     <div className="space-y-5">
       <TaskApiToggleBar workflowKey="tool_agoda_sorter_audit" />
+      <JobExecutionBar
+        jobType={activeToolTab === 'bedding_audit' ? 'bedding_auditor' : 'agoda_sorter'}
+        title={
+          activeToolTab === 'bedding_audit'
+            ? 'Tien trinh Kiem tra Ga giuong Agoda'
+            : 'Tien trinh Sap xep anh Agoda'
+        }
+        active={isBusy}
+        onJobAction={(msg, lvl) => onNotify?.(lvl || 'info', msg)}
+      />
       {/* BỘ CHUYỂN 2 SUB-TAB ĐỘC LẬP */}
       <div className="flex flex-wrap gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm">
         <button

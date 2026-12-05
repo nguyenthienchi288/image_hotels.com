@@ -85,6 +85,16 @@ import {
   OvernightSyncPayload,
   OvernightTestJiggleResult,
   MorningReport,
+  AsyncJobSnapshot,
+  AutomationTraceItem,
+  CloudStorageConfigInput,
+  CloudStorageConfigMasked,
+  CloudUploadResult,
+  HotelCatalogSearchResponse,
+  MediaHubStatusResponse,
+  MediaOptimizeResult,
+  OtaManifestResult,
+  RemoteOverviewResponse,
 } from '../types';
 
 export const DEFAULT_HOTELS_URL =
@@ -2264,6 +2274,231 @@ export async function openOvernightOutputFolder(
     throw new Error(
       await parseHttpErrorDetail(res, 'Không mở được thư mục thành phẩm.'),
     );
+  }
+  return res.json();
+}
+
+const REMOTE_PIN_STORAGE_KEY = 'hotels_suite_remote_pin';
+
+export function getSavedRemotePin(): string {
+  try {
+    return window.sessionStorage.getItem(REMOTE_PIN_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setSavedRemotePin(pin: string): void {
+  try {
+    if (pin.trim()) {
+      window.sessionStorage.setItem(REMOTE_PIN_STORAGE_KEY, pin.trim());
+    } else {
+      window.sessionStorage.removeItem(REMOTE_PIN_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function buildRemoteHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra || {}) };
+  const pin = getSavedRemotePin();
+  if (pin) {
+    headers['x-remote-pin'] = pin;
+  }
+  return headers;
+}
+
+export async function getAsyncJobsList(limit = 20): Promise<{
+  ok: boolean;
+  jobs: AsyncJobSnapshot[];
+}> {
+  const res = await fetch(`/api/async-jobs?limit=${limit}`, {
+    headers: buildRemoteHeaders(),
+  });
+  if (!res.ok) {
+    throw new Error(await parseHttpErrorDetail(res, 'Khong tai duoc danh sach tien trinh.'));
+  }
+  return res.json();
+}
+
+export async function getAsyncJobLatest(jobType: string): Promise<{
+  ok: boolean;
+  found: boolean;
+  job: AsyncJobSnapshot | null;
+}> {
+  const res = await fetch(
+    `/api/async-jobs/${encodeURIComponent(jobType)}/latest`,
+    { headers: buildRemoteHeaders() },
+  );
+  if (!res.ok) {
+    throw new Error(await parseHttpErrorDetail(res, 'Khong doc duoc trang thai tien trinh.'));
+  }
+  return res.json();
+}
+
+export async function requestAsyncJobFinishEarly(jobType: string): Promise<{
+  ok: boolean;
+  job: AsyncJobSnapshot | null;
+  message: string;
+}> {
+  const res = await fetch(
+    `/api/async-jobs/${encodeURIComponent(jobType)}/finish-early`,
+    {
+      method: 'POST',
+      headers: buildRemoteHeaders(),
+    },
+  );
+  if (!res.ok) {
+    throw new Error(await parseHttpErrorDetail(res, 'Khong gui duoc lenh Hoan tat som.'));
+  }
+  return res.json();
+}
+
+export async function requestAsyncJobCancel(jobType: string): Promise<{
+  ok: boolean;
+  job: AsyncJobSnapshot | null;
+  message: string;
+}> {
+  const res = await fetch(
+    `/api/async-jobs/${encodeURIComponent(jobType)}/cancel`,
+    {
+      method: 'POST',
+      headers: buildRemoteHeaders(),
+    },
+  );
+  if (!res.ok) {
+    throw new Error(await parseHttpErrorDetail(res, 'Khong gui duoc lenh Huy bo.'));
+  }
+  return res.json();
+}
+
+export async function searchHotelCatalog(
+  query: string,
+  limit = 20,
+): Promise<HotelCatalogSearchResponse> {
+  const res = await fetch(
+    `/api/database/hotels/search?q=${encodeURIComponent(query)}&limit=${limit}`,
+    { headers: buildRemoteHeaders() },
+  );
+  if (!res.ok) {
+    throw new Error(await parseHttpErrorDetail(res, 'Khong tim kiem duoc danh muc khach san.'));
+  }
+  return res.json();
+}
+
+export async function getRemoteOverview(): Promise<RemoteOverviewResponse> {
+  const res = await fetch('/api/automation-core/remote-overview', {
+    headers: buildRemoteHeaders(),
+  });
+  if (!res.ok) {
+    throw new Error(await parseHttpErrorDetail(res, 'Khong tai duoc thong tin giam sat tu xa.'));
+  }
+  return res.json();
+}
+
+export async function verifyRemoteAccessPin(pin: string): Promise<{
+  ok: boolean;
+  pinRequired: boolean;
+  verified: boolean;
+}> {
+  const res = await fetch('/api/automation-core/remote-auth/verify', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pin }),
+  });
+  if (!res.ok) {
+    throw new Error(await parseHttpErrorDetail(res, 'Ma PIN khong chinh xac.'));
+  }
+  return res.json();
+}
+
+export async function listAutomationTraces(limit = 50): Promise<{
+  ok: boolean;
+  traces: AutomationTraceItem[];
+}> {
+  const res = await fetch(`/api/automation-core/traces?limit=${limit}`, {
+    headers: buildRemoteHeaders(),
+  });
+  if (!res.ok) {
+    throw new Error(await parseHttpErrorDetail(res, 'Khong tai duoc danh sach Trace loi.'));
+  }
+  return res.json();
+}
+
+export async function getMediaHubStatus(): Promise<MediaHubStatusResponse> {
+  const res = await fetch('/api/media-hub/status', {
+    headers: buildRemoteHeaders(),
+  });
+  if (!res.ok) {
+    throw new Error(await parseHttpErrorDetail(res, 'Khong tai duoc trang thai Media Hub.'));
+  }
+  return res.json();
+}
+
+export async function optimizeMediaHubFolder(payload: {
+  hotelFolder?: string;
+  localFolderPath?: string;
+  generateWebp?: boolean;
+  generateAvif?: boolean;
+  generateResponsiveWidths?: boolean;
+}): Promise<MediaOptimizeResult> {
+  const res = await fetch('/api/media-hub/optimize', {
+    method: 'POST',
+    headers: buildRemoteHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(await parseHttpErrorDetail(res, 'Chuan hoa kep that bai.'));
+  }
+  return res.json();
+}
+
+export async function saveCloudStorageConfig(
+  payload: CloudStorageConfigInput,
+): Promise<{ ok: boolean; config: CloudStorageConfigMasked }> {
+  const res = await fetch('/api/media-hub/cloud-config', {
+    method: 'POST',
+    headers: buildRemoteHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(await parseHttpErrorDetail(res, 'Khong luu duoc cau hinh Cloud S3/R2.'));
+  }
+  return res.json();
+}
+
+export async function uploadMediaToCloud(payload: {
+  hotelFolder?: string;
+  localFolderPath?: string;
+  includeWebpSubdir?: boolean;
+  dryRun?: boolean;
+}): Promise<CloudUploadResult> {
+  const res = await fetch('/api/media-hub/upload-cloud', {
+    method: 'POST',
+    headers: buildRemoteHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(await parseHttpErrorDetail(res, 'Dong bo Cloud that bai.'));
+  }
+  return res.json();
+}
+
+export async function generateOtaManifest(payload: {
+  hotelFolder?: string;
+  localFolderPath?: string;
+  hotelName?: string;
+  propertyId?: string;
+  publicBaseUrl?: string;
+}): Promise<OtaManifestResult> {
+  const res = await fetch('/api/media-hub/generate-manifest', {
+    method: 'POST',
+    headers: buildRemoteHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(await parseHttpErrorDetail(res, 'Khong tao duoc OTA Manifest.'));
   }
   return res.json();
 }
