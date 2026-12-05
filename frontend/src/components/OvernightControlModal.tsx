@@ -150,7 +150,7 @@ export const OvernightControlModal: React.FC<OvernightControlModalProps> = ({
     try {
       const res = await testOvernightMouseJiggle();
       setLastTestResult(res);
-      onNotify?.('success', res.message);
+      onNotify?.(res.ok ? 'success' : 'error', res.message);
     } catch (err) {
       onNotify?.(
         'error',

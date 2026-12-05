@@ -1437,8 +1437,15 @@ export class ImageDeduplicatorService {
           .join('/')}`
       : `/api/image-tools/local-preview?filePath=${encodeURIComponent(fullPath)}`;
 
-    const buf = await fs.promises.readFile(fullPath);
-    const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+    let buf: Buffer | null = null;
+    try {
+      buf = await fs.promises.readFile(fullPath);
+    } catch {
+      buf = null;
+    }
+    const sha256 = buf
+      ? crypto.createHash('sha256').update(buf).digest('hex')
+      : crypto.createHash('sha256').update(`unreadable_${relInside}`).digest('hex');
 
     let width = 0;
     let height = 0;
@@ -1451,7 +1458,8 @@ export class ImageDeduplicatorService {
     let rawSharpness = 0;
     let bpp = 0;
 
-    try {
+    if (buf) {
+      try {
       const meta = await sharp(buf).metadata();
       const rawW = meta.width || 0;
       const rawH = meta.height || 0;
@@ -1550,8 +1558,9 @@ export class ImageDeduplicatorService {
           ? sharpRes.effectiveSharpness
           : sig.fallbackSharpness;
       bpp = sharpRes.bpp;
-    } catch {
-      // Giữ SHA-256 fallback nếu file không giải mã được
+      } catch {
+        // Giữ SHA-256 fallback nếu file không giải mã được
+      }
     }
 
     return {
@@ -1560,7 +1569,7 @@ export class ImageDeduplicatorService {
       parentRelDir,
       folderName,
       fileName,
-      sizeBytes: buf.length,
+      sizeBytes: buf?.length ?? 0,
       width,
       height,
       sha256,
@@ -1757,22 +1766,26 @@ export class ImageDeduplicatorService {
         return;
       }
 
-      if (action === 'backup') {
-        const targetInitial = this.imageToolsService.resolveInside(
-          backupRoot,
-          stripped,
-        );
-        await fs.promises.mkdir(path.dirname(targetInitial), {
-          recursive: true,
-        });
-        const finalBackupPath = this.findUniquePath(targetInitial);
-        await this.moveFileSafe(srcPath, finalBackupPath);
-      } else {
-        await fs.promises.unlink(srcPath);
-      }
+      try {
+        if (action === 'backup') {
+          const targetInitial = this.imageToolsService.resolveInside(
+            backupRoot,
+            stripped,
+          );
+          await fs.promises.mkdir(path.dirname(targetInitial), {
+            recursive: true,
+          });
+          const finalBackupPath = this.findUniquePath(targetInitial);
+          await this.moveFileSafe(srcPath, finalBackupPath);
+        } else {
+          await fs.promises.unlink(srcPath);
+        }
 
-      processedCount += 1;
-      freedBytes += stat.size;
+        processedCount += 1;
+        freedBytes += stat.size;
+      } catch {
+        skippedCount += 1;
+      }
     });
 
     let renumberedCount = 0;
@@ -1920,7 +1933,7 @@ export class ImageDeduplicatorService {
           await fs.promises.rename(op.tmpPath, op.newPath);
         }
         totalRenamed += ops.length;
-      } catch (err) {
+      } catch {
         for (const op of moved) {
           if (fs.existsSync(op.tmpPath) && !fs.existsSync(op.oldPath)) {
             await fs.promises
@@ -1928,7 +1941,6 @@ export class ImageDeduplicatorService {
               .catch(() => undefined);
           }
         }
-        throw err;
       }
     }
 

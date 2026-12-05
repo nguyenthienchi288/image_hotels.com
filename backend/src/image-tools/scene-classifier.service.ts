@@ -1348,13 +1348,11 @@ export class SceneClassifierService {
           width = prepared.width;
           height = prepared.height;
 
-          const [fullRes, centerRes, textHeuristic] = await Promise.all([
-            this.scoreRawImage(pipe, prepared.fullImage),
-            prepared.centerImage
-              ? this.scoreRawImage(pipe, prepared.centerImage)
-              : Promise.resolve(null),
-            this.detectTextBannerHeuristic(filePath),
-          ]);
+          const fullRes = await this.scoreRawImage(pipe, prepared.fullImage);
+          const centerRes = prepared.centerImage
+            ? await this.scoreRawImage(pipe, prepared.centerImage)
+            : null;
+          const textHeuristic = await this.detectTextBannerHeuristic(filePath);
 
           const baseDecision = resolveSceneDecision({
             fullCategoryScores: fullRes.categoryScores,
@@ -1415,10 +1413,21 @@ export class SceneClassifierService {
           currentFileName: fileName,
           message: `Đang phân tích ${i + 1}/${imagePaths.length}: ${fileName}`,
         });
+        await this.overnightMode?.maybeFlushMemory(i + 1);
       }
 
       let usedGeminiFallback = false;
-      if (apiWorkflowEnabled && req.geminiApiKey !== undefined) {
+      const wantsGeminiFallback =
+        req.useGeminiFallback !== undefined
+          ? req.useGeminiFallback
+          : req.geminiApiKey !== undefined ||
+            Boolean(this.aiHub) ||
+            this.geminiClient.hasAnyActiveKey();
+      if (
+        wantsGeminiFallback &&
+        apiWorkflowEnabled &&
+        (this.aiHub || this.geminiClient.hasAnyActiveKey(explicitKey || geminiApiKey))
+      ) {
         const hardItems = items.filter((it) => it.needsReview);
         if (hardItems.length > 0) {
           usedGeminiFallback = await this.refineHardItemsWithGemini(
@@ -1856,141 +1865,7 @@ export class SceneClassifierService {
         await this.overnightMode?.maybeFlushMemory(processedCount);
         const elapsedSec = Math.max(0.1, (Date.now() - loopStart) / 1000);
         const speed = Number((processedCount / elapsedSec).toFixed(1));
-        // Dual-Model Consensus trong Chế độ Chạy Kỹ Xuyên Đêm:
-    // Kiểm chứng chéo bằng Model thứ 2 độc lập cho ảnh độ tự tin < 0.90 hoặc nghi vấn rác/chữ/decor
-    if (
-      isOvernight &&
-      deepProfile?.dualModelConsensus &&
-      !this.cancelRequested &&
-      (this.aiHub || this.geminiClient.hasAnyActiveKey(geminiApiKey))
-    ) {
-      const suspectIndices: number[] = [];
-      for (let idx = 0; idx < resultsByIdx.length; idx++) {
-        const it = resultsByIdx[idx];
-        if (!it) continue;
-        if (
-          it.confidence < deepProfile.dualModelConfidenceThreshold ||
-          it.isRejected ||
-          Boolean(it.rejectReason) ||
-          it.category === 'other'
-        ) {
-          suspectIndices.push(idx);
-        }
-      }
-
-      if (suspectIndices.length > 0) {
-        this.gateway.emitProgress({
-          scanId,
-          phase: 'gemini_refining',
-          modelName: buildRotatingLabel(),
-          activeModels: Array.from(usedShortLabels),
-          congestionCount: congestionSwitchCount,
-          processed: total,
-          total,
-          percent: 98,
-          imagesPerSecond: 0,
-          message: `🔎 [Xuyên Đêm • Dual-Model Consensus] Đang kiểm chứng chéo ${suspectIndices.length} ảnh nghi vấn/confidence <90% bằng Model #2 @ 640px...`,
-        });
-
-        for (let i = 0; i < suspectIndices.length; i += 3) {
-          if (this.cancelRequested) break;
-          const chunkIndices = suspectIndices.slice(i, i + 3);
-          const excludeSet = new Set<string>();
-          const buffers: Array<{ globalIdx: number; jpegBuffer: Buffer }> = [];
-          for (const gIdx of chunkIndices) {
-            const it = resultsByIdx[gIdx];
-            if (!it) continue;
-            if (primaryModelByIdx[gIdx]) excludeSet.add(primaryModelByIdx[gIdx]);
-            try {
-              const comp = await this.compressForGemini(it.filePath, 640, 85);
-              buffers.push({ globalIdx: gIdx, jpegBuffer: comp.jpegBuffer });
-            } catch {
-              // ignore
-            }
-          }
-          if (buffers.length === 0) continue;
-
-          const cParts: unknown[] = [
-            { text: buildUltraCompactPrompt(buffers.length) },
-          ];
-          buffers.forEach((b, lIdx) => {
-            cParts.push({ text: `[${lIdx}]` });
-            cParts.push({
-              inlineData: {
-                mimeType: 'image/jpeg',
-                data: b.jpegBuffer.toString('base64'),
-              },
-            });
-          });
-
-          try {
-            const resp2 = this.aiHub
-              ? await this.aiHub.generateJsonForWorkflow(
-                  'step2_scene_classify',
-                  cParts,
-                  {
-                    profile: 'vision_precision',
-                    preferTier: 2,
-                    excludeModels: Array.from(excludeSet),
-                    apiKey: geminiApiKey || undefined,
-                    timeoutMs: 25_000,
-                    maxAttempts: 10,
-                    temperature: 0,
-                    maxOutputTokens: 600,
-                    disableThinking: true,
-                  },
-                )
-              : await this.geminiClient.generateJsonContent(cParts, {
-                  preferTier: 2,
-                  excludeModels: Array.from(excludeSet),
-                  apiKey: geminiApiKey || undefined,
-                  timeoutMs: 25_000,
-                  maxAttempts: 10,
-                  temperature: 0,
-                  maxOutputTokens: 600,
-                  disableThinking: true,
-                });
-            usedShortLabels.add(`${resp2.shortLabel || resp2.model}(V2)`);
-            const map2 = decodeCompactGeminiRows(resp2.json, buffers.length);
-            buffers.forEach((b, lIdx) => {
-              const hit2 = map2.get(lIdx);
-              const target = resultsByIdx[b.globalIdx];
-              if (!hit2 || !target) return;
-              // Đồng thuận 2 model:
-              // - Nếu Model 1 & Model 2 đồng ý loại hoặc giữ -> tăng confidence & đồng bộ category
-              // - Nếu Model 1 loại nhầm (conf < 0.85) nhưng Model 2 chấm phòng sạch rõ ràng (conf >= 0.85) -> cứu ảnh lại & đánh dấu needsReview
-              if (target.isRejected && !hit2.isRejected && hit2.conf >= 0.85) {
-                target.isRejected = false;
-                target.isJunk = false;
-                target.rejectReason = undefined;
-                target.category = hit2.cat;
-                target.confidence = Number(((target.confidence + hit2.conf) / 2).toFixed(4));
-                target.needsReview = true;
-                target.engine = 'local_plus_gemini';
-              } else if (!target.isRejected && hit2.isRejected && hit2.conf >= 0.88) {
-                target.isRejected = true;
-                target.isJunk = true;
-                target.rejectReason = hit2.rejectReason;
-                target.needsReview = true;
-                target.engine = 'local_plus_gemini';
-              } else if (!target.isRejected && !hit2.isRejected && hit2.conf > target.confidence) {
-                target.category = hit2.cat;
-                target.confidence = Number(((target.confidence + hit2.conf) / 2).toFixed(4));
-              }
-            });
-          } catch (err2) {
-            this.logger.debug(
-              `Dual-Model Consensus batch skipped: ${
-                err2 instanceof Error ? err2.message : String(err2)
-              }`,
-            );
-          }
-          await this.overnightMode?.maybeFlushMemory(i + 1);
-        }
-      }
-    }
-
-    const activeList = Array.from(usedShortLabels);
+        const activeList = Array.from(usedShortLabels);
         const rotatingText =
           activeList.length > 0 ? activeList.join(', ') : 'Đang phân bổ';
 

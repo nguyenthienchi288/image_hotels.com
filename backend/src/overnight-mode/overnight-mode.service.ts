@@ -496,7 +496,7 @@ export class OvernightModeService implements OnModuleInit {
         };
       }
 
-      const img = sharp(input, { failOn: 'error' });
+      const img = sharp(input, { failOn: 'none' });
       const meta = await img.metadata();
       const width = meta.width || 0;
       const height = meta.height || 0;

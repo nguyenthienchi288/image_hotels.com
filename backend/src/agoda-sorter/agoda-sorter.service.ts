@@ -18,8 +18,12 @@ import {
 import { ActivityLogService } from '../activity-log/activity-log.service';
 import { AiHubService } from '../ai-hub/ai-hub.service';
 import {
+  activateChromeWindow,
   CHROME_CACHE_CAP_ARGS,
+  findChromeExecutable,
+  launchVisibleChrome9222,
   resolveAppProfileDir,
+  verifyRealVisibleChrome9222,
 } from '../common/chrome-profile.util';
 import { GeminiClientService } from '../image-tools/gemini-client.service';
 import { KeepAwakeJigglerService } from '../overnight-mode/keep-awake-jiggler.service';
@@ -319,46 +323,16 @@ export class AgodaSorterService {
     preferredTabId?: string,
   ): Promise<AgodaCdpStatus> {
     const cdpUrl = this.normalizeCdpUrl(rawCdpUrl);
-    try {
-      const resp = await axios.get<
-        Array<{ id: string; title: string; url: string; type: string }>
-      >(`${cdpUrl}/json/list`, { timeout: 2500 });
+    const v = await verifyRealVisibleChrome9222(cdpUrl, this.workingProfileDir);
 
-      const pages = Array.isArray(resp.data)
-        ? resp.data.filter((t) => t.type === 'page')
-        : [];
-
-      const agodaTabs: AgodaTabInfo[] = pages
-        .filter((t) => this.isAgodaExtranetUrl(t.url))
-        .map((t) => ({
-          id: t.id,
-          title: t.title || 'Agoda Extranet',
-          url: t.url,
-          isPhotosPage: this.isAgodaPhotosUrl(t.url),
-          propertyId: extractAgodaPropertyId(t.url) || undefined,
-        }));
-
-      const selectedTab =
-        (preferredTabId && agodaTabs.find((t) => t.id === preferredTabId)) ||
-        agodaTabs.find((t) => t.isPhotosPage) ||
-        agodaTabs[0];
-
+    if (!v.alive) {
       const res: AgodaCdpStatus = {
-        connected: true,
-        cdpUrl,
-        allTabsCount: pages.length,
-        agodaTabs,
-        selectedTab,
-        message: selectedTab
-          ? `Đã kết nối Chrome (${agodaTabs.length} tab Agoda Extranet đang mở)`
-          : `Chrome Port 9222 đang mở (${pages.length} tab) — nhập URL Agoda để tự mở tab mới mà không ảnh hưởng Google Flow`,
-      };
-      this.cdpState = res;
-      this.gateway.emitCdp(res);
-      return res;
-    } catch {
-      const res: AgodaCdpStatus = {
+        ok: false,
         connected: false,
+        reason: 'not_running',
+        mainWindowHandle: null,
+        pid: null,
+        isHeadless: false,
         cdpUrl,
         allTabsCount: 0,
         agodaTabs: [],
@@ -368,6 +342,61 @@ export class AgodaSorterService {
       this.gateway.emitCdp(res);
       return res;
     }
+
+    const agodaTabs: AgodaTabInfo[] = v.pages
+      .filter((t) => this.isAgodaExtranetUrl(t.url))
+      .map((t) => ({
+        id: t.id,
+        title: t.title || 'Agoda Extranet',
+        url: t.url,
+        isPhotosPage: this.isAgodaPhotosUrl(t.url),
+        propertyId: extractAgodaPropertyId(t.url) || undefined,
+      }));
+
+    const selectedTab =
+      (preferredTabId && agodaTabs.find((t) => t.id === preferredTabId)) ||
+      agodaTabs.find((t) => t.isPhotosPage) ||
+      agodaTabs[0];
+
+    if (!v.visible || v.isHeadless) {
+      const res: AgodaCdpStatus = {
+        ok: false,
+        connected: false,
+        reason: 'hidden_or_headless_process',
+        mainWindowHandle: v.mainWindowHandle,
+        pid: v.listeningPid,
+        isHeadless: v.isHeadless,
+        cdpUrl,
+        allTabsCount: v.allTabsCount,
+        agodaTabs,
+        selectedTab,
+        message:
+          v.errorDetail ||
+          'Cổng Chrome 9222 đang bị tiến trình ẩn/HeadlessChrome chiếm dụng (không có cửa sổ hiển thị). Hãy bấm "Mở Chrome làm việc" để mở lại cửa sổ thật.',
+      };
+      this.cdpState = res;
+      this.gateway.emitCdp(res);
+      return res;
+    }
+
+    const res: AgodaCdpStatus = {
+      ok: true,
+      connected: true,
+      reason: 'ready',
+      mainWindowHandle: v.mainWindowHandle || v.visibleHwnd,
+      pid: v.listeningPid,
+      isHeadless: false,
+      cdpUrl,
+      allTabsCount: v.allTabsCount,
+      agodaTabs,
+      selectedTab,
+      message: selectedTab
+        ? `Đã kết nối Chrome thật (${agodaTabs.length} tab Agoda Extranet đang mở)`
+        : `Chrome Port 9222 đang mở (${v.allTabsCount} tab) — nhập URL Agoda để tự mở tab mới mà không ảnh hưởng Google Flow`,
+    };
+    this.cdpState = res;
+    this.gateway.emitCdp(res);
+    return res;
   }
 
   async getActiveAgodaTab(
@@ -396,23 +425,7 @@ export class AgodaSorterService {
   }
 
   private findChromeExecutable(): string {
-    const candidates = [
-      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-      process.env.LOCALAPPDATA
-        ? path.join(
-            process.env.LOCALAPPDATA,
-            'Google\\Chrome\\Application\\chrome.exe',
-          )
-        : '',
-    ].filter(Boolean);
-
-    for (const exe of candidates) {
-      if (fs.existsSync(exe)) return exe;
-    }
-    throw new BadRequestException(
-      'Không tìm thấy Google Chrome trên máy. Vui lòng tự mở Chrome với cờ --remote-debugging-port=9222.',
-    );
+    return findChromeExecutable();
   }
 
   async launchWorkingChrome(
@@ -420,75 +433,44 @@ export class AgodaSorterService {
     rawAgodaUrl?: string,
   ): Promise<AgodaCdpStatus> {
     const cdpUrl = this.normalizeCdpUrl(rawCdpUrl);
-    const existing = await this.checkCdpStatus(cdpUrl);
     const targetUrl =
       (rawAgodaUrl || '').trim() || 'https://portal.agoda.com/';
 
-    if (existing.connected) {
-      // Nếu Chrome đã mở mà chưa có tab Agoda nào & user cung cấp link hợp lệ -> mở thêm tab mới (giữ nguyên các tab Google Flow)
-      if (!existing.selectedTab && this.isAgodaExtranetUrl(targetUrl)) {
-        try {
-          const browser = await chromium.connectOverCDP(cdpUrl, {
-            timeout: 5000,
-          });
-          const ctx = browser.contexts()[0];
-          if (ctx) {
-            const p = await ctx.newPage();
-            await p
-              .goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 25000 })
-              .catch(() => undefined);
-            await p.bringToFront().catch(() => undefined);
-          }
-          await browser.close().catch(() => undefined);
-        } catch {
-          // ignore open helper errors
-        }
-        return this.checkCdpStatus(cdpUrl);
+    const launchRes = await launchVisibleChrome9222({
+      cdpUrl,
+      profileDir: this.workingProfileDir,
+      startUrl: targetUrl,
+      preferredUrlMatcher: (u) => this.isAgodaExtranetUrl(u),
+      onLog: (level, msg) => this.addLog(level, msg),
+    });
+
+    if (launchRes.ok) {
+      const current = await this.checkCdpStatus(cdpUrl);
+      if (
+        current.connected &&
+        !current.selectedTab &&
+        this.isAgodaExtranetUrl(targetUrl)
+      ) {
+        await activateChromeWindow({
+          cdpUrl,
+          listeningPid: current.pid ?? null,
+          hwndHint: current.mainWindowHandle ?? null,
+          profileDir: this.workingProfileDir,
+          preferredUrlMatcher: (u) => this.isAgodaExtranetUrl(u),
+          startUrlIfMissing: targetUrl,
+        });
       }
-      return existing;
+      return this.checkCdpStatus(cdpUrl);
     }
 
-    const parsed = new URL(cdpUrl);
-    const port = parsed.port || '9222';
-    const chromePath = this.findChromeExecutable();
-    fs.mkdirSync(this.workingProfileDir, { recursive: true });
-
-    this.addLog(
-      'info',
-      `Đang khởi động Chrome làm việc (port ${port}, profile riêng dùng chung)...`,
-    );
-
-    const child = spawn(
-      chromePath,
-      [
-        `--remote-debugging-port=${port}`,
-        `--user-data-dir=${this.workingProfileDir}`,
-        ...CHROME_CACHE_CAP_ARGS,
-        '--start-maximized',
-        '--no-first-run',
-        '--no-default-browser-check',
-        targetUrl,
-      ],
-      {
-        detached: true,
-        stdio: 'ignore',
-      },
-    );
-    child.unref();
-
-    for (let i = 0; i < 15; i++) {
-      await new Promise((r) => setTimeout(r, 700));
-      const check = await this.checkCdpStatus(cdpUrl);
-      if (check.connected) {
-        this.addLog(
-          'success',
-          'Đã mở Chrome làm việc (Port 9222). Nếu chưa đăng nhập Agoda Extranet, hãy đăng nhập 1 lần trên tab đó.',
-        );
-        return check;
-      }
-    }
-
-    return this.checkCdpStatus(cdpUrl);
+    const status = await this.checkCdpStatus(cdpUrl);
+    return {
+      ...status,
+      ok: false,
+      connected: false,
+      reason: launchRes.verification.reason || 'hidden_or_headless_process',
+      message: launchRes.message || status.message,
+    };
   }
 
   private async applyAgodaCdpPerformanceBoost(
@@ -787,6 +769,17 @@ export class AgodaSorterService {
     targetTabId?: string;
   }): Promise<{ browser: Browser; page: Page; cdpSession: CDPSession | null }> {
     const cleanCdp = this.normalizeCdpUrl(params.cdpUrl);
+    const v = await verifyRealVisibleChrome9222(cleanCdp, this.workingProfileDir);
+    if (!v.alive) {
+      throw new BadRequestException(
+        `Không kết nối được Chrome Port 9222 (${cleanCdp}). Hãy bấm "Mở Chrome làm việc" trước.`,
+      );
+    }
+    if (!v.visible || v.isHeadless) {
+      throw new BadRequestException(
+        `${v.errorDetail || 'Chrome Port 9222 đang chạy ẩn/HeadlessChrome (HWND=0)'}. Hãy bấm "Mở Chrome làm việc" để dọn sạch tiến trình ẩn và mở cửa sổ thật.`,
+      );
+    }
     let browser: Browser;
     try {
       browser = await chromium.connectOverCDP(cleanCdp, { timeout: 6000 });
@@ -1288,6 +1281,9 @@ export class AgodaSorterService {
         }
 
         if (photoArrays.length === 0) return null;
+        if (!expectedPropCount && headingMatches.some((h) => roomRegex.test(h.text))) {
+          return null;
+        }
 
         // Chọn mảng khớp expectedPropCount nhất (nếu có) hoặc mảng đầy đủ đầu tiên
         photoArrays.sort((a, b) => {
@@ -1519,6 +1515,13 @@ export class AgodaSorterService {
         }> = [];
         for (const img of allImgs) {
           if (img.closest('header, nav, footer, .navbar, [role="dialog"]')) {
+            continue;
+          }
+          const addTile = img.closest('button, [data-testid*="add"], [class*="add-photo"], [class*="upload"]');
+          const addText = (addTile?.textContent || img.parentElement?.textContent || '')
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (/^(?:Thêm ảnh|Add photo|Upload photo|Tải ảnh lên?)$/i.test(addText)) {
             continue;
           }
           const src = readImgUrl(img);
@@ -4266,6 +4269,13 @@ export class AgodaSorterService {
           if (img.closest('header, nav, footer, .navbar, [role="dialog"]')) {
             continue;
           }
+          const addTile = img.closest('button, [data-testid*="add"], [class*="add-photo"], [class*="upload"]');
+          const addText = (addTile?.textContent || img.parentElement?.textContent || '')
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (/^(?:Thêm ảnh|Add photo|Upload photo|Tải ảnh lên?)$/i.test(addText)) {
+            continue;
+          }
           const src = readImgUrl(img);
           if (!src || /(logo|avatar|icon|sprite|flag|\.svg($|\?))/i.test(src)) {
             continue;
@@ -4334,7 +4344,7 @@ export class AgodaSorterService {
 
         const keySet = new Set(expectedCardKeys.map((k) => normKey(k)));
         let activeSec = sections[sectionDomIndex] || sections[0];
-        let bestHits = -1;
+        let bestHits = 0;
         for (const sec of sections) {
           let hits = 0;
           for (const k of sec.keys) {

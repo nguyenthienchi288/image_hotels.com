@@ -200,6 +200,7 @@ export class PinterestSearchService implements OnModuleDestroy {
   private sharedBrowser: Browser | null = null;
   private browserLaunchPromise: Promise<Browser | null> | null = null;
   private idleCloseTimer: NodeJS.Timeout | null = null;
+  private activeSearches = 0;
 
   constructor(
     private readonly geminiClient: GeminiClientService,
@@ -222,6 +223,10 @@ export class PinterestSearchService implements OnModuleDestroy {
   private scheduleBrowserIdleClose() {
     if (this.idleCloseTimer) clearTimeout(this.idleCloseTimer);
     this.idleCloseTimer = setTimeout(() => {
+      if (this.activeSearches > 0) {
+        this.scheduleBrowserIdleClose();
+        return;
+      }
       if (this.sharedBrowser) {
         void this.sharedBrowser.close().catch(() => undefined);
         this.sharedBrowser = null;
@@ -350,9 +355,7 @@ export class PinterestSearchService implements OnModuleDestroy {
       height?: number;
     }>
   > {
-    const browser = await this.getBrowser();
-    if (!browser) return [];
-
+    this.activeSearches += 1;
     let ctx: BrowserContext | null = null;
     let page: Page | null = null;
     const collected: Array<{
@@ -364,6 +367,9 @@ export class PinterestSearchService implements OnModuleDestroy {
     }> = [];
 
     try {
+      const browser = await this.getBrowser();
+      if (!browser) return [];
+
       ctx = await browser.newContext({
         userAgent: CHROME_UA,
         viewport: { width: 1440, height: 900 },
@@ -488,6 +494,7 @@ export class PinterestSearchService implements OnModuleDestroy {
       );
       return collected;
     } finally {
+      this.activeSearches = Math.max(0, this.activeSearches - 1);
       if (page) await page.close().catch(() => undefined);
       if (ctx) await ctx.close().catch(() => undefined);
     }

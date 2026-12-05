@@ -10,6 +10,10 @@ import { Browser, Page, chromium } from 'playwright';
 import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
 import { AiHubService } from '../ai-hub/ai-hub.service';
+import {
+  resolveAppProfileDir,
+  verifyRealVisibleChrome9222,
+} from '../common/chrome-profile.util';
 import { KeepAwakeJigglerService } from '../overnight-mode/keep-awake-jiggler.service';
 import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import {
@@ -350,6 +354,18 @@ export class MultiFolderUltraService {
     cdpUrl?: string,
     targetTabId?: string,
   ): Promise<ActiveFlowUrlResponse> {
+    const profileDir = resolveAppProfileDir('google-flow-chrome-profile');
+    const v = await verifyRealVisibleChrome9222(cdpUrl, profileDir);
+    if (!v.alive || !v.visible || v.isHeadless) {
+      return {
+        connected: false,
+        url: '',
+        title: v.errorDetail || 'Chrome 9222 chưa sẵn sàng hoặc đang chạy ẩn.',
+        isCollection: false,
+        isEdit: false,
+      };
+    }
+
     let browser: Browser | null = null;
     try {
       const conn = await this.connectToFlowPage(cdpUrl, targetTabId);

@@ -637,10 +637,14 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
       setCdp(next);
       if (next.selectedTab) setSelectedTabId(next.selectedTab.id);
       onNotify(
-        next.connected ? 'success' : 'warning',
+        next.connected
+          ? 'success'
+          : next.reason === 'hidden_or_headless_process'
+            ? 'error'
+            : 'warning',
         next.connected
           ? 'Chrome Port 9222 đã sẵn sàng! Đăng nhập Agoda Extranet 1 lần nếu cần.'
-          : 'Đang mở Chrome, vui lòng bấm Kiểm tra lại sau vài giây.',
+          : next.message || 'Không phát hiện cửa sổ Chrome thật trên cổng 9222.',
       );
     } catch (err) {
       onNotify(

@@ -12,6 +12,10 @@ import { Browser, CDPSession, chromium, Page } from 'playwright';
 import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
 import { AiHubService } from '../ai-hub/ai-hub.service';
+import {
+  resolveAppProfileDir,
+  verifyRealVisibleChrome9222,
+} from '../common/chrome-profile.util';
 import { pLimit, runWithConcurrencyPool } from '../common/concurrency.util';
 import { GeminiClientService } from '../image-tools/gemini-client.service';
 import { KeepAwakeJigglerService } from '../overnight-mode/keep-awake-jiggler.service';
@@ -257,6 +261,20 @@ export class BeddingAuditorService {
     targetTabId?: string;
   }): Promise<{ browser: Browser; page: Page; cdpSession: CDPSession | null }> {
     const cleanCdp = this.normalizeCdpUrl(params.cdpUrl);
+    const v = await verifyRealVisibleChrome9222(
+      cleanCdp,
+      resolveAppProfileDir('google-flow-chrome-profile'),
+    );
+    if (!v.alive) {
+      throw new BadRequestException(
+        `Không kết nối được Chrome Port 9222 (${cleanCdp}). Hãy bấm "Mở Chrome làm việc" trước.`,
+      );
+    }
+    if (!v.visible || v.isHeadless) {
+      throw new BadRequestException(
+        `${v.errorDetail || 'Chrome Port 9222 đang chạy ẩn/HeadlessChrome (HWND=0)'}. Hãy bấm "Mở Chrome làm việc" để dọn sạch tiến trình ẩn và mở cửa sổ thật.`,
+      );
+    }
     let browser: Browser;
     try {
       browser = await chromium.connectOverCDP(cleanCdp, { timeout: 6000 });
@@ -2207,7 +2225,7 @@ export class BeddingAuditorService {
         );
         if (remainingKeysArr.length === 0) break;
 
-        const matchingKeysInView = await session.page.evaluate(
+        const viewScan = await session.page.evaluate(
           (wantedKeys: string[]) => {
             const wantedSet = new Set(wantedKeys);
             const extractKeyInline = (rawUrl: string): string => {
@@ -2298,207 +2316,237 @@ export class BeddingAuditorService {
                 matched.push(k);
               }
             }
-            return matched;
+            return { matched, roomTop, propBottom };
           },
           remainingKeysArr,
         );
+
+        const matchingKeysInView = viewScan.matched;
+        const boundRoomTop = viewScan.roomTop;
+        const boundPropBottom = viewScan.propBottom;
 
         for (const keyToClick of matchingKeysInView) {
           this.checkStop();
           if (alreadyClickedKeys.size >= targetKeys.size) break;
           if (alreadyClickedKeys.has(keyToClick)) continue;
 
-          const preparedClick = await session.page.evaluate((targetKey: string) => {
-            const extractKeyInline = (rawUrl: string): string => {
-              const clean = String(rawUrl || '').trim();
-              if (!clean || clean.startsWith('data:') || clean.startsWith('blob:')) {
-                return '';
-              }
-              try {
-                const parsed = new URL(clean, 'https://portal.agoda.com');
-                const host = parsed.hostname.toLowerCase();
-                let pathname = parsed.pathname.toLowerCase().replace(/\/+$/, '');
-                if (host.includes('bstatic.com')) {
-                  pathname = pathname.replace(
-                    /\/(?:max\d+(?:x\d+)?|square\d+)\//i,
-                    '/img/',
-                  );
+          const preparedClick = await session.page.evaluate(
+            (arg: { targetKey: string; roomTop: number; propBottom: number }) => {
+              const extractKeyInline = (rawUrl: string): string => {
+                const clean = String(rawUrl || '').trim();
+                if (!clean || clean.startsWith('data:') || clean.startsWith('blob:')) {
+                  return '';
                 }
-                return pathname;
-              } catch {
-                return '';
-              }
-            };
-
-            const imgs = Array.from(
-              document.querySelectorAll('img'),
-            ) as HTMLImageElement[];
-
-            for (const img of imgs) {
-              if (img.closest('header, nav, footer, .navbar, [role="dialog"]')) {
-                continue;
-              }
-              const src = (
-                img.currentSrc ||
-                img.src ||
-                img.getAttribute('data-src') ||
-                ''
-              ).trim();
-              if (extractKeyInline(src) !== targetKey) continue;
-
-              const ir = img.getBoundingClientRect();
-              if (ir.width < 80 || ir.height < 55) continue;
-
-              let cardRoot: HTMLElement = img.parentElement || img;
-              let cur: HTMLElement | null = img.parentElement;
-              for (let s = 0; s < 6 && cur; s++) {
-                if (cur === document.body || cur === document.documentElement) break;
-                const cr = cur.getBoundingClientRect();
-                if (cr.width <= ir.width * 1.9 && cr.height <= ir.height * 2.1) {
-                  if (cur.querySelectorAll('img').length > 1) break;
-                  cardRoot = cur;
-                  cur = cur.parentElement;
-                } else {
-                  break;
+                try {
+                  const parsed = new URL(clean, 'https://portal.agoda.com');
+                  const host = parsed.hostname.toLowerCase();
+                  let pathname = parsed.pathname.toLowerCase().replace(/\/+$/, '');
+                  if (host.includes('bstatic.com')) {
+                    pathname = pathname.replace(
+                      /\/(?:max\d+(?:x\d+)?|square\d+)\//i,
+                      '/img/',
+                    );
+                  }
+                  return pathname;
+                } catch {
+                  return '';
                 }
-              }
+              };
 
-              cardRoot.scrollIntoView({
-                block: 'center',
-                behavior: 'instant' as ScrollBehavior,
-              });
-              return true;
-            }
-            return false;
-          }, keyToClick);
+              const imgs = Array.from(
+                document.querySelectorAll('img'),
+              ) as HTMLImageElement[];
+
+              for (const img of imgs) {
+                if (img.closest('header, nav, footer, .navbar, [role="dialog"]')) {
+                  continue;
+                }
+                const ir = img.getBoundingClientRect();
+                if (ir.width < 80 || ir.height < 55 || ir.width > 720 || ir.height > 620) {
+                  continue;
+                }
+                const absImgTop = ir.top + window.scrollY;
+                if (arg.roomTop >= 0 && absImgTop < arg.roomTop - 10) continue;
+                if (arg.roomTop === -1 && arg.propBottom >= 0 && absImgTop < arg.propBottom + 20) {
+                  continue;
+                }
+                const src = (
+                  img.currentSrc ||
+                  img.src ||
+                  img.getAttribute('data-src') ||
+                  ''
+                ).trim();
+                if (extractKeyInline(src) !== arg.targetKey) continue;
+
+                let cardRoot: HTMLElement = img.parentElement || img;
+                let cur: HTMLElement | null = img.parentElement;
+                for (let s = 0; s < 6 && cur; s++) {
+                  if (cur === document.body || cur === document.documentElement) break;
+                  const cr = cur.getBoundingClientRect();
+                  if (cr.width <= ir.width * 1.9 && cr.height <= ir.height * 2.1) {
+                    if (cur.querySelectorAll('img').length > 1) break;
+                    cardRoot = cur;
+                    cur = cur.parentElement;
+                  } else {
+                    break;
+                  }
+                }
+
+                cardRoot.scrollIntoView({
+                  block: 'center',
+                  behavior: 'instant' as ScrollBehavior,
+                });
+                return true;
+              }
+              return false;
+            },
+            {
+              targetKey: keyToClick,
+              roomTop: boundRoomTop,
+              propBottom: boundPropBottom,
+            },
+          );
 
           if (!preparedClick) continue;
           await this.interruptibleSleep(180);
 
-          const clickInfo = await session.page.evaluate((targetKey: string) => {
-            const extractKeyInline = (rawUrl: string): string => {
-              const clean = String(rawUrl || '').trim();
-              if (!clean || clean.startsWith('data:') || clean.startsWith('blob:')) {
-                return '';
-              }
-              try {
-                const parsed = new URL(clean, 'https://portal.agoda.com');
-                const host = parsed.hostname.toLowerCase();
-                let pathname = parsed.pathname.toLowerCase().replace(/\/+$/, '');
-                if (host.includes('bstatic.com')) {
-                  pathname = pathname.replace(
-                    /\/(?:max\d+(?:x\d+)?|square\d+)\//i,
-                    '/img/',
-                  );
+          const clickInfo = await session.page.evaluate(
+            (arg: { targetKey: string; roomTop: number; propBottom: number }) => {
+              const extractKeyInline = (rawUrl: string): string => {
+                const clean = String(rawUrl || '').trim();
+                if (!clean || clean.startsWith('data:') || clean.startsWith('blob:')) {
+                  return '';
                 }
-                return pathname;
-              } catch {
-                return '';
-              }
-            };
-
-            const imgs = Array.from(
-              document.querySelectorAll('img'),
-            ) as HTMLImageElement[];
-
-            for (const img of imgs) {
-              if (img.closest('header, nav, footer, .navbar, [role="dialog"]')) {
-                continue;
-              }
-              const src = (
-                img.currentSrc ||
-                img.src ||
-                img.getAttribute('data-src') ||
-                ''
-              ).trim();
-              if (extractKeyInline(src) !== targetKey) continue;
-
-              const ir = img.getBoundingClientRect();
-              if (ir.width < 80 || ir.height < 55) continue;
-
-              let cardRoot: HTMLElement = img.parentElement || img;
-              let cur: HTMLElement | null = img.parentElement;
-              for (let s = 0; s < 6 && cur; s++) {
-                if (cur === document.body || cur === document.documentElement) break;
-                const cr = cur.getBoundingClientRect();
-                if (cr.width <= ir.width * 1.9 && cr.height <= ir.height * 2.1) {
-                  if (cur.querySelectorAll('img').length > 1) break;
-                  cardRoot = cur;
-                  cur = cur.parentElement;
-                } else {
-                  break;
+                try {
+                  const parsed = new URL(clean, 'https://portal.agoda.com');
+                  const host = parsed.hostname.toLowerCase();
+                  let pathname = parsed.pathname.toLowerCase().replace(/\/+$/, '');
+                  if (host.includes('bstatic.com')) {
+                    pathname = pathname.replace(
+                      /\/(?:max\d+(?:x\d+)?|square\d+)\//i,
+                      '/img/',
+                    );
+                  }
+                  return pathname;
+                } catch {
+                  return '';
                 }
-              }
-
-              const vh = window.innerHeight || 760;
-              let cr = cardRoot.getBoundingClientRect();
-              if (cr.top < 150) {
-                window.scrollBy({
-                  top: cr.top - 180,
-                  behavior: 'instant' as ScrollBehavior,
-                });
-                cr = cardRoot.getBoundingClientRect();
-              } else if (cr.bottom > vh - 120) {
-                window.scrollBy({
-                  top: cr.bottom - (vh - 150),
-                  behavior: 'instant' as ScrollBehavior,
-                });
-                cr = cardRoot.getBoundingClientRect();
-              }
-
-              if (cr.top < 120 || cr.bottom > vh - 100) {
-                return null;
-              }
-
-              const unsafeRe = /delete|remove|trash|xóa|xoá|bin|discard/i;
-              const topLeftCheckboxes = (
-                Array.from(
-                  cardRoot.querySelectorAll('input[type="checkbox"], [role="checkbox"]'),
-                ) as HTMLElement[]
-              ).filter((cb) => {
-                const meta = [
-                  cb.getAttribute('aria-label') || '',
-                  cb.getAttribute('title') || '',
-                  cb.getAttribute('data-testid') || '',
-                  cb.textContent || '',
-                ].join(' ');
-                if (unsafeRe.test(meta)) return false;
-                const br = cb.getBoundingClientRect();
-                return (
-                  br.width > 0 &&
-                  br.height > 0 &&
-                  br.left <= cr.left + 44 &&
-                  br.top <= cr.top + 44
-                );
-              });
-
-              let clickX = cr.left + 20;
-              let clickY = cr.top + 20;
-              let alreadyChecked = false;
-
-              if (topLeftCheckboxes.length > 0) {
-                const cb = topLeftCheckboxes[0];
-                const br = cb.getBoundingClientRect();
-                clickX = br.left + br.width / 2;
-                clickY = br.top + br.height / 2;
-                alreadyChecked =
-                  cb instanceof HTMLInputElement
-                    ? cb.checked
-                    : cb.getAttribute('aria-checked') === 'true' ||
-                      Boolean(cb.querySelector('input:checked'));
-              }
-
-              return {
-                clickX,
-                clickY,
-                hoverX: cr.left + cr.width * 0.5,
-                hoverY: cr.top + cr.height * 0.5,
-                alreadyChecked,
-                scrollY: window.scrollY,
               };
-            }
-            return null;
-          }, keyToClick);
+
+              const imgs = Array.from(
+                document.querySelectorAll('img'),
+              ) as HTMLImageElement[];
+
+              for (const img of imgs) {
+                if (img.closest('header, nav, footer, .navbar, [role="dialog"]')) {
+                  continue;
+                }
+                const ir = img.getBoundingClientRect();
+                if (ir.width < 80 || ir.height < 55 || ir.width > 720 || ir.height > 620) {
+                  continue;
+                }
+                const absImgTop = ir.top + window.scrollY;
+                if (arg.roomTop >= 0 && absImgTop < arg.roomTop - 10) continue;
+                if (arg.roomTop === -1 && arg.propBottom >= 0 && absImgTop < arg.propBottom + 20) {
+                  continue;
+                }
+                const src = (
+                  img.currentSrc ||
+                  img.src ||
+                  img.getAttribute('data-src') ||
+                  ''
+                ).trim();
+                if (extractKeyInline(src) !== arg.targetKey) continue;
+
+                let cardRoot: HTMLElement = img.parentElement || img;
+                let cur: HTMLElement | null = img.parentElement;
+                for (let s = 0; s < 6 && cur; s++) {
+                  if (cur === document.body || cur === document.documentElement) break;
+                  const cr = cur.getBoundingClientRect();
+                  if (cr.width <= ir.width * 1.9 && cr.height <= ir.height * 2.1) {
+                    if (cur.querySelectorAll('img').length > 1) break;
+                    cardRoot = cur;
+                    cur = cur.parentElement;
+                  } else {
+                    break;
+                  }
+                }
+
+                const vh = window.innerHeight || 760;
+                let cr = cardRoot.getBoundingClientRect();
+                if (cr.top < 150) {
+                  window.scrollBy({
+                    top: cr.top - 180,
+                    behavior: 'instant' as ScrollBehavior,
+                  });
+                  cr = cardRoot.getBoundingClientRect();
+                } else if (cr.bottom > vh - 120) {
+                  window.scrollBy({
+                    top: cr.bottom - (vh - 150),
+                    behavior: 'instant' as ScrollBehavior,
+                  });
+                  cr = cardRoot.getBoundingClientRect();
+                }
+
+                if (cr.top < 120 || cr.bottom > vh - 100) {
+                  return null;
+                }
+
+                const unsafeRe = /delete|remove|trash|xóa|xoá|bin|discard/i;
+                const topLeftCheckboxes = (
+                  Array.from(
+                    cardRoot.querySelectorAll('input[type="checkbox"], [role="checkbox"]'),
+                  ) as HTMLElement[]
+                ).filter((cb) => {
+                  const meta = [
+                    cb.getAttribute('aria-label') || '',
+                    cb.getAttribute('title') || '',
+                    cb.getAttribute('data-testid') || '',
+                    cb.textContent || '',
+                  ].join(' ');
+                  if (unsafeRe.test(meta)) return false;
+                  const br = cb.getBoundingClientRect();
+                  return (
+                    br.width > 0 &&
+                    br.height > 0 &&
+                    br.left <= cr.left + 44 &&
+                    br.top <= cr.top + 44
+                  );
+                });
+
+                let clickX = cr.left + 20;
+                let clickY = cr.top + 20;
+                let alreadyChecked = false;
+
+                if (topLeftCheckboxes.length > 0) {
+                  const cb = topLeftCheckboxes[0];
+                  const br = cb.getBoundingClientRect();
+                  clickX = br.left + br.width / 2;
+                  clickY = br.top + br.height / 2;
+                  alreadyChecked =
+                    cb instanceof HTMLInputElement
+                      ? cb.checked
+                      : cb.getAttribute('aria-checked') === 'true' ||
+                        Boolean(cb.querySelector('input:checked'));
+                }
+
+                return {
+                  clickX,
+                  clickY,
+                  hoverX: cr.left + cr.width * 0.5,
+                  hoverY: cr.top + cr.height * 0.5,
+                  alreadyChecked,
+                  scrollY: window.scrollY,
+                };
+              }
+              return null;
+            },
+            {
+              targetKey: keyToClick,
+              roomTop: boundRoomTop,
+              propBottom: boundPropBottom,
+            },
+          );
 
           if (!clickInfo) continue;
 

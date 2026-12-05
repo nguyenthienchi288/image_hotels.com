@@ -385,7 +385,9 @@ export async function checkGoogleFlowCdp(
   if (targetTabId) params.set('targetTabId', targetTabId);
   const res = await fetch(`/api/google-flow/cdp-status?${params.toString()}`);
   if (!res.ok) {
-    throw new Error('Không kiểm tra được cổng Chrome CDP.');
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không kiểm tra được cổng Chrome CDP.'),
+    );
   }
   return res.json();
 }
@@ -399,8 +401,9 @@ export async function launchWorkingChrome(
     body: JSON.stringify({ cdpUrl }),
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.message || 'Không mở được cửa sổ Chrome làm việc.');
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không mở được cửa sổ Chrome làm việc.'),
+    );
   }
   return res.json();
 }
@@ -420,8 +423,9 @@ export async function controlFlowTask(
     body: payload ? JSON.stringify(payload) : undefined,
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.message || `Lỗi thực hiện ${task}/${action}`);
+    throw new Error(
+      await parseHttpErrorDetail(res, `Lỗi thực hiện ${task}/${action}`),
+    );
   }
   return res.json();
 }
@@ -1018,6 +1022,7 @@ export async function scanSceneClassification(payload: {
   useCenterCrop?: boolean;
   geminiApiKey?: string;
   geminiTurbo?: boolean;
+  useGeminiFallback?: boolean;
 }): Promise<SceneClassifyScanResponse> {
   const res = await fetch('/api/image-tools/classify-scan', {
     method: 'POST',
@@ -1025,9 +1030,11 @@ export async function scanSceneClassification(payload: {
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
     throw new Error(
-      err.message || 'Không thể quét phân loại AI cho thư mục ảnh.',
+      await parseHttpErrorDetail(
+        res,
+        'Không thể quét phân loại AI cho thư mục ảnh.',
+      ),
     );
   }
   return res.json();
@@ -1372,9 +1379,11 @@ export async function applySceneClassification(
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
     throw new Error(
-      err.message || 'Không thể xuất thư mục đã phân loại.',
+      await parseHttpErrorDetail(
+        res,
+        'Không thể xuất thư mục đã phân loại.',
+      ),
     );
   }
   return res.json();
@@ -1389,8 +1398,9 @@ export async function openImageToolsLocalFolder(
     body: JSON.stringify({ folderPath }),
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.message || 'Không mở được thư mục trên máy.');
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không mở được thư mục trên máy.'),
+    );
   }
   return res.json();
 }

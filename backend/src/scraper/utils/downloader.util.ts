@@ -138,13 +138,13 @@ export async function downloadImageFile(
                 .toBuffer();
 
         if (verifyWithSharp) {
-          const vMeta = await sharp(finalBuffer, { failOn: 'error' }).metadata();
+          const vMeta = await sharp(finalBuffer, { failOn: 'none' }).metadata();
           if ((vMeta.width || 0) < minWidthPx) {
             throw new Error(
               `Ảnh có chiều rộng quá nhỏ (${vMeta.width || 0}px < ${minWidthPx}px)`,
             );
           }
-          await sharp(finalBuffer, { failOn: 'error' }).stats();
+          await sharp(finalBuffer, { failOn: 'none' }).stats();
         }
 
         await fs.promises.writeFile(destPath, finalBuffer);
@@ -178,13 +178,13 @@ export async function downloadImageFile(
 
       if (verifyWithSharp) {
         try {
-          const vMeta = await sharp(destPath, { failOn: 'error' }).metadata();
+          const vMeta = await sharp(destPath, { failOn: 'none' }).metadata();
           if ((vMeta.width || 0) < minWidthPx) {
             throw new Error(
               `Ảnh có chiều rộng quá nhỏ (${vMeta.width || 0}px < ${minWidthPx}px)`,
             );
           }
-          await sharp(destPath, { failOn: 'error' }).stats();
+          await sharp(destPath, { failOn: 'none' }).stats();
         } catch (vErr) {
           await fs.promises.unlink(destPath).catch(() => undefined);
           throw vErr;

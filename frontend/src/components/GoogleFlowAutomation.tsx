@@ -531,10 +531,10 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
       setCdp(res);
       if (res.selectedTab) setSelectedTabId(res.selectedTab.id);
       onNotify(
-        res.connected ? 'success' : 'warning',
+        res.connected ? 'success' : res.reason === 'hidden_or_headless_process' ? 'error' : 'warning',
         res.connected
           ? 'Đã mở Cửa Sổ Chrome Làm Việc (CDP 9222). Hãy đăng nhập & mở thư mục Google Flow!'
-          : 'Đang mở Chrome, vui lòng bấm Kiểm tra lại sau vài giây.',
+          : res.message || 'Không phát hiện cửa sổ Chrome làm việc hiển thị (9222).',
       );
     } catch (err) {
       onNotify(

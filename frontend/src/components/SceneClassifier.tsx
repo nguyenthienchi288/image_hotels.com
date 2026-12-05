@@ -583,6 +583,7 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
         rootDirPath: target,
         useCenterCrop,
         geminiTurbo,
+        useGeminiFallback: enableGemini,
         geminiApiKey:
           geminiTurbo || enableGemini
             ? geminiApiKey.trim() || undefined
@@ -1079,7 +1080,7 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
               ) : (
                 <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-medium text-amber-800">
                   <KeyRound className="h-3.5 w-3.5" />
-                  Chưa có khóa mặc định trong backend/.env
+                  Chưa bật Key Gemini (hoặc Công tắc Tổng đang tắt)
                 </span>
               )}
 

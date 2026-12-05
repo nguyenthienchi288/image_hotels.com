@@ -20,8 +20,12 @@ import {
 import { KeepAwakeJigglerService } from '../overnight-mode/keep-awake-jiggler.service';
 import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import {
+  activateChromeWindow,
   CHROME_CACHE_CAP_ARGS,
+  findChromeExecutable,
+  launchVisibleChrome9222,
   resolveAppProfileDir,
+  verifyRealVisibleChrome9222,
 } from '../common/chrome-profile.util';
 import { NaverMapGateway } from './naver-map.gateway';
 import {
@@ -639,39 +643,16 @@ export class NaverMapService {
 
   async checkCdpStatus(rawCdpUrl?: string): Promise<NaverMapCdpStatus> {
     const cdpUrl = this.normalizeCdpUrl(rawCdpUrl);
-    try {
-      const resp = await axios.get<
-        Array<{ id: string; title: string; url: string; type: string }>
-      >(`${cdpUrl}/json/list`, { timeout: 2000 });
+    const v = await verifyRealVisibleChrome9222(cdpUrl, this.workingProfileDir);
 
-      const pages = Array.isArray(resp.data)
-        ? resp.data.filter((t) => t.type === 'page')
-        : [];
-
-      const naverTabs: NaverMapCdpTab[] = pages
-        .filter((t) => this.isNaverMapUrl(t.url))
-        .map((t) => ({
-          id: t.id,
-          title: t.title || 'Naver Map',
-          url: t.url,
-        }));
-
+    if (!v.alive) {
       const status: NaverMapCdpStatus = {
-        connected: true,
-        cdpUrl,
-        allTabsCount: pages.length,
-        naverTabs,
-        message:
-          naverTabs.length > 0
-            ? `Đã kết nối Chrome 9222 (${naverTabs.length} tab Naver Map / ${pages.length} tab)`
-            : `Đã kết nối Chrome 9222 (${pages.length} tab đang mở, sẵn sàng mở Naver Map)`,
-      };
-      this.cdpState = status;
-      this.gateway.emitCdp(status);
-      return status;
-    } catch {
-      const status: NaverMapCdpStatus = {
+        ok: false,
         connected: false,
+        reason: 'not_running',
+        mainWindowHandle: null,
+        pid: null,
+        isHeadless: false,
         cdpUrl,
         allTabsCount: 0,
         naverTabs: [],
@@ -682,107 +663,94 @@ export class NaverMapService {
       this.gateway.emitCdp(status);
       return status;
     }
+
+    const naverTabs: NaverMapCdpTab[] = v.pages
+      .filter((t) => this.isNaverMapUrl(t.url))
+      .map((t) => ({
+        id: t.id,
+        title: t.title || 'Naver Map',
+        url: t.url,
+      }));
+
+    if (!v.visible || v.isHeadless) {
+      const status: NaverMapCdpStatus = {
+        ok: false,
+        connected: false,
+        reason: 'hidden_or_headless_process',
+        mainWindowHandle: v.mainWindowHandle,
+        pid: v.listeningPid,
+        isHeadless: v.isHeadless,
+        cdpUrl,
+        allTabsCount: v.allTabsCount,
+        naverTabs,
+        message:
+          v.errorDetail ||
+          'Cổng Chrome 9222 đang bị tiến trình ẩn/HeadlessChrome chiếm dụng. Hãy bấm Mở để dọn và mở lại cửa sổ thật.',
+      };
+      this.cdpState = status;
+      this.gateway.emitCdp(status);
+      return status;
+    }
+
+    const status: NaverMapCdpStatus = {
+      ok: true,
+      connected: true,
+      reason: 'ready',
+      mainWindowHandle: v.mainWindowHandle || v.visibleHwnd,
+      pid: v.listeningPid,
+      isHeadless: false,
+      cdpUrl,
+      allTabsCount: v.allTabsCount,
+      naverTabs,
+      message:
+        naverTabs.length > 0
+          ? `Đã kết nối Chrome 9222 thật (${naverTabs.length} tab Naver Map / ${v.allTabsCount} tab)`
+          : `Đã kết nối Chrome 9222 thật (${v.allTabsCount} tab đang mở, sẵn sàng mở Naver Map)`,
+    };
+    this.cdpState = status;
+    this.gateway.emitCdp(status);
+    return status;
   }
 
   private findChromeExecutable(): string {
-    const candidates = [
-      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-      process.env.LOCALAPPDATA
-        ? path.join(
-            process.env.LOCALAPPDATA,
-            'Google\\Chrome\\Application\\chrome.exe',
-          )
-        : '',
-    ].filter(Boolean);
-
-    for (const exe of candidates) {
-      if (fs.existsSync(exe)) return exe;
-    }
-
-    throw new BadRequestException(
-      'Không tìm thấy Google Chrome trên máy. Hãy cài đặt Chrome hoặc tự mở Chrome với cờ --remote-debugging-port=9222.',
-    );
+    return findChromeExecutable();
   }
 
   private async ensureChrome9222Running(
     cdpUrl: string,
   ): Promise<NaverMapCdpStatus> {
-    let status = await this.checkCdpStatus(cdpUrl);
+    const status = await this.checkCdpStatus(cdpUrl);
     if (status.connected) return status;
 
-    const parsed = new URL(cdpUrl);
-    const port = parsed.port || '9222';
-    const chromePath = this.findChromeExecutable();
-    fs.mkdirSync(this.workingProfileDir, { recursive: true });
-
-    this.addLog(
-      'info',
-      `Đang tự động khởi chạy Chrome thật (port ${port}) với https://map.naver.com...`,
-    );
-
-    const child = spawn(
-      chromePath,
-      [
-        `--remote-debugging-port=${port}`,
-        `--user-data-dir=${this.workingProfileDir}`,
-        ...CHROME_CACHE_CAP_ARGS,
-        '--start-maximized',
-        '--no-first-run',
-        '--no-default-browser-check',
-        'https://map.naver.com',
-      ],
-      { detached: true, stdio: 'ignore' },
-    );
-    child.unref();
-
-    for (let i = 0; i < 16; i++) {
-      await new Promise((r) => setTimeout(r, 700));
-      status = await this.checkCdpStatus(cdpUrl);
-      if (status.connected) break;
-    }
-
-    if (!status.connected) {
+    const launchRes = await launchVisibleChrome9222({
+      cdpUrl,
+      profileDir: this.workingProfileDir,
+      startUrl: 'https://map.naver.com',
+      preferredUrlMatcher: (u) => this.isNaverMapUrl(u),
+      onLog: (level, msg) => this.addLog(level, msg),
+    });
+    if (!launchRes.ok) {
       throw new BadRequestException(
-        `Không thể kết nối Chrome qua cổng ${port} sau khi tự khởi chạy.`,
+        launchRes.message ||
+          `Không thể khởi chạy cửa sổ Chrome thật qua cổng 9222.`,
       );
     }
 
-    return status;
+    return this.checkCdpStatus(cdpUrl);
   }
 
   async openNaverMapOnChrome(rawCdpUrl?: string): Promise<NaverMapCdpStatus> {
     const cdpUrl = this.normalizeCdpUrl(rawCdpUrl);
-    await this.ensureChrome9222Running(cdpUrl);
+    const status = await this.ensureChrome9222Running(cdpUrl);
 
-    let browser: Browser | null = null;
-    try {
-      browser = await chromium.connectOverCDP(cdpUrl, { timeout: 6000 });
-      const pages = browser.contexts().flatMap((c) => c.pages());
-      const existingNaver = pages.find((p) => this.isNaverMapUrl(p.url()));
-
-      if (existingNaver) {
-        await existingNaver.bringToFront().catch(() => undefined);
-        this.addLog('info', 'Đã chuyển cửa sổ Chrome 9222 lên tab Naver Map.');
-      } else {
-        const ctx = browser.contexts()[0];
-        if (ctx) {
-          const newPage = await ctx.newPage();
-          await newPage
-            .goto('https://map.naver.com', {
-              waitUntil: 'domcontentloaded',
-              timeout: 25000,
-            })
-            .catch(() => undefined);
-          await newPage.bringToFront().catch(() => undefined);
-          this.addLog('success', 'Đã mở tab Naver Map mới trên Chrome 9222.');
-        }
-      }
-    } finally {
-      if (browser) {
-        await browser.close().catch(() => undefined);
-      }
-    }
+    await activateChromeWindow({
+      cdpUrl,
+      listeningPid: status.pid ?? null,
+      hwndHint: status.mainWindowHandle ?? null,
+      profileDir: this.workingProfileDir,
+      preferredUrlMatcher: (u) => this.isNaverMapUrl(u),
+      startUrlIfMissing: 'https://map.naver.com',
+    });
 
     return this.checkCdpStatus(cdpUrl);
   }
@@ -1155,6 +1123,7 @@ export class NaverMapService {
 
     let browser: Browser | null = null;
     let mapPage: Page | undefined;
+    let createdTempMapPage: Page | undefined;
 
     try {
       this.allSearchBuildingAnchor = null;
@@ -1172,7 +1141,8 @@ export class NaverMapService {
           const pages = browser.contexts().flatMap((c) => c.pages());
           mapPage = pages.find((p) => this.isNaverMapUrl(p.url()));
           if (!mapPage && browser.contexts()[0]) {
-            mapPage = await browser.contexts()[0].newPage();
+            createdTempMapPage = await browser.contexts()[0].newPage();
+            mapPage = createdTempMapPage;
             await mapPage
               .goto('https://map.naver.com', {
                 waitUntil: 'domcontentloaded',
@@ -1229,6 +1199,9 @@ export class NaverMapService {
       this.emitJobStatus();
       return job;
     } finally {
+      if (createdTempMapPage && !createdTempMapPage.isClosed()) {
+        await createdTempMapPage.close().catch(() => undefined);
+      }
       if (browser) {
         await browser.close().catch(() => undefined);
       }

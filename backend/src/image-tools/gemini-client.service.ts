@@ -479,6 +479,26 @@ export class GeminiClientService {
   }
 
   getConfigStatus(): GeminiConfigStatus {
+    if (this.aiHub) {
+      const hubStatus = this.aiHub.getStatus();
+      const t = hubStatus.telemetry;
+      const firstKey = hubStatus.keys?.[0];
+      return {
+        hasDefaultKey:
+          hubStatus.masterEnabled && hubStatus.keys.some((k) => k.enabled),
+        maskedKey: firstKey?.maskedKey || '',
+        projectNumber: firstKey?.projectNumber,
+        keyType: firstKey?.keyType || 'none',
+        totalKeys: t.totalKeys,
+        enabledKeys: t.enabledKeys,
+        totalModels: t.totalModels,
+        totalSlots: t.totalSlots,
+        healthySlots: t.healthySlots,
+        loadBalanceBanner: hubStatus.masterEnabled
+          ? t.summaryBanner
+          : 'Cong tac Tong Gemini API Hub dang TAT — dang chay che do Offline',
+      };
+    }
     const defaultKey = this.getDefaultApiKey();
     const projectNumber = this.getDefaultProjectNumber();
     const telemetry = this.getMatrixTelemetry('vision');

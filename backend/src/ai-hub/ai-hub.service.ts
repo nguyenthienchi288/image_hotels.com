@@ -922,7 +922,7 @@ export class AiHubService implements OnModuleDestroy {
     specs: AiModelSpec[],
     excludeSlotIds: Set<string>,
     strategy: AiLoadBalancerStrategy,
-    options?: AiGenerateJsonOptions,
+    options?: AiGenerateJsonOptions & { preferVisionLite?: boolean },
   ): Promise<{ slot: MatrixSlotState; key: ActiveKeyDescriptor } | null> {
     if (activeKeys.length === 0 || specs.length === 0) return null;
 
@@ -1038,8 +1038,12 @@ export class AiHubService implements OnModuleDestroy {
 
         let groupBias = 0;
         if (isTextTask) {
-          // Strongly prefer Gemma 4 text-only models first, fallback to vision_lite
-          groupBias = s.spec.group === 'text_only' ? -0.38 : 0.12;
+          if (options?.preferVisionLite) {
+            groupBias = s.spec.group === 'vision_lite' ? -1.8 : 0.8;
+          } else {
+            // Strongly prefer Gemma 4 text-only models first, fallback to vision_lite
+            groupBias = s.spec.group === 'text_only' ? -0.38 : 0.12;
+          }
         } else if (strategy === 'eco_lite_first') {
           groupBias = s.spec.group === 'vision_lite' ? -0.35 : 0.4;
         } else if (strategy === 'high_accuracy') {
@@ -1440,6 +1444,8 @@ export class AiHubService implements OnModuleDestroy {
       options?.maxAttempts ?? Math.min(24, Math.max(10, activeKeys.length * 4));
     const triedSlotIds = new Set<string>();
     const errorNotes: string[] = [];
+    let incompatBypassCount = 0;
+    let textOnlyIncompatCount = 0;
 
     await this.acquireGlobalConcurrency(options?.signal);
     try {
@@ -1453,15 +1459,20 @@ export class AiHubService implements OnModuleDestroy {
           specs,
           triedSlotIds,
           strategy,
-          options,
+          {
+            ...options,
+            preferVisionLite: textOnlyIncompatCount >= 2,
+          },
         );
         if (!acquired) break;
 
         const { slot, key } = acquired;
+        let slotBecameIncompat = false;
         try {
           const providers = this.buildProviderOrder(key, slot);
           let handledToNextSlot = false;
           let lastErrForSlot = '';
+          let sawNonTransient400Or404 = false;
 
           for (const provider of providers) {
             if (slot.disabledProviders.has(provider)) continue;
@@ -1533,22 +1544,25 @@ export class AiHubService implements OnModuleDestroy {
                   break;
                 }
 
-                if (
-                  status === 400 &&
-                  this.reportSlotBadRequestCompat(slot, message)
-                ) {
-                  continue;
+                if (status === 400) {
+                  if (this.reportSlotBadRequestCompat(slot, message)) {
+                    continue;
+                  }
+                  sawNonTransient400Or404 = true;
+                  slot.disabledProviders.add(provider);
+                  break;
                 }
 
                 if (status === 404) {
-                  if (
-                    this.reportSlotNotFound(slot, compactMsg) ===
-                    'switched_alias'
-                  ) {
+                  sawNonTransient400Or404 = true;
+                  if (slot.aliasIndex + 1 < slot.spec.aliases.length) {
+                    slot.aliasIndex += 1;
+                    slot.activeModelId = slot.spec.aliases[slot.aliasIndex];
                     continue;
                   }
-                  triedSlotIds.add(slot.slotId);
-                  handledToNextSlot = true;
+                  slot.disabledProviders.add(provider);
+                  slot.aliasIndex = 0;
+                  slot.activeModelId = slot.spec.aliases[0] || slot.spec.id;
                   break;
                 }
 
@@ -1590,12 +1604,38 @@ export class AiHubService implements OnModuleDestroy {
             if (handledToNextSlot) break;
           }
 
-          if (!handledToNextSlot && !slot.unsupported404 && lastErrForSlot) {
+          const remainingProviders = providers.filter(
+            (p) => !slot.disabledProviders.has(p),
+          );
+          if (
+            !handledToNextSlot &&
+            sawNonTransient400Or404 &&
+            remainingProviders.length === 0
+          ) {
+            slot.unsupported404 = true;
+            slot.cooldownReason = 'incompatible_400_404';
+            slot.lastError = lastErrForSlot || 'Incompatible endpoint 400/404';
+            slotBecameIncompat = true;
+          } else if (
+            !handledToNextSlot &&
+            !slot.unsupported404 &&
+            lastErrForSlot
+          ) {
             this.reportSlotServerErr(slot, lastErrForSlot);
           }
           triedSlotIds.add(slot.slotId);
         } finally {
           slot.inFlight = Math.max(0, slot.inFlight - 1);
+        }
+
+        if (slotBecameIncompat) {
+          if (slot.spec.group === 'text_only') {
+            textOnlyIncompatCount += 1;
+          }
+          if (incompatBypassCount < 18) {
+            incompatBypassCount += 1;
+            attempt -= 1;
+          }
         }
       }
     } finally {

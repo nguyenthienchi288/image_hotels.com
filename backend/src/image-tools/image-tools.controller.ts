@@ -275,13 +275,14 @@ export class ImageToolsController {
   }
 
   @Post('open-local-folder')
-  openLocalFolder(@Body() body: { folderPath: string }) {
+  async openLocalFolder(@Body() body: { folderPath: string }) {
     const raw = (body?.folderPath || '').trim();
     if (!raw || !path.isAbsolute(raw)) {
       throw new BadRequestException('Đường dẫn thư mục không hợp lệ.');
     }
     const targetDir = path.resolve(raw);
-    if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
+    const stat = await fs.promises.stat(targetDir).catch(() => null);
+    if (!stat || !stat.isDirectory()) {
       throw new BadRequestException(`Thư mục không tồn tại: ${targetDir}`);
     }
     if (process.platform === 'win32') {

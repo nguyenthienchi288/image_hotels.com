@@ -592,7 +592,12 @@ export interface FlowTabInfo {
 }
 
 export interface CdpStatusResponse {
+  ok?: boolean;
   connected: boolean;
+  reason?: 'ready' | 'not_running' | 'hidden_or_headless_process';
+  mainWindowHandle?: number | null;
+  pid?: number | null;
+  isHeadless?: boolean;
   cdpUrl: string;
   flowTabs: FlowTabInfo[];
   allTabsCount: number;
@@ -846,7 +851,12 @@ export interface NaverMapCdpTab {
 }
 
 export interface NaverMapCdpStatus {
+  ok?: boolean;
   connected: boolean;
+  reason?: 'ready' | 'not_running' | 'hidden_or_headless_process';
+  mainWindowHandle?: number | null;
+  pid?: number | null;
+  isHeadless?: boolean;
   cdpUrl: string;
   allTabsCount: number;
   naverTabs: NaverMapCdpTab[];
@@ -1408,7 +1418,12 @@ export interface AgodaTabInfo {
 }
 
 export interface AgodaCdpStatus {
+  ok?: boolean;
   connected: boolean;
+  reason?: 'ready' | 'not_running' | 'hidden_or_headless_process';
+  mainWindowHandle?: number | null;
+  pid?: number | null;
+  isHeadless?: boolean;
   cdpUrl: string;
   allTabsCount: number;
   agodaTabs: AgodaTabInfo[];

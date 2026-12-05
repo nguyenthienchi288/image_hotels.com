@@ -272,6 +272,7 @@ export interface SceneClassifyScanRequest {
   useCenterCrop?: boolean;
   geminiApiKey?: string;
   geminiTurbo?: boolean;
+  useGeminiFallback?: boolean;
 }
 
 export interface ClassifiedImageItem {

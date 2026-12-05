@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
 import sharp from 'sharp';
+import { pLimit } from '../common/concurrency.util';
 import {
   BeddingAuditStatus,
   BeddingDefectZone,
@@ -55,6 +56,7 @@ function resolveLocalModelsCacheDir(): string {
 @Injectable()
 export class OfflineBeddingAnalyzer {
   private readonly logger = new Logger(OfflineBeddingAnalyzer.name);
+  private readonly siglipInferLimit = pLimit(1);
   private pipePromise: Promise<{ pipe: any; RawImage: any } | null> | null =
     null;
   private cachedPipe: { pipe: any; RawImage: any } | null = null;
@@ -195,99 +197,103 @@ export class OfflineBeddingAnalyzer {
       : await this.ensureSiglipLoaded();
 
     if (loaded) {
-      try {
-        const blob = new Blob([new Uint8Array(jpegBuffer)], {
-          type: 'image/jpeg',
-        });
-        const rawImg = await loaded.RawImage.fromBlob(blob);
+      const siglipResult = await this.siglipInferLimit(async () => {
+        try {
+          const blob = new Blob([new Uint8Array(jpegBuffer)], {
+            type: 'image/jpeg',
+          });
+          const rawImg = await loaded.RawImage.fromBlob(blob);
 
-        // Step 1: Space detection (Bedroom vs Kitchen / Bathroom / Living / Exterior)
-        const spaceLabels = [BEDROOM_ANCHOR, ...NON_BEDROOM_ANCHORS];
-        const spaceScores = (await loaded.pipe(rawImg, spaceLabels)) as Array<{
-          label: string;
-          score: number;
-        }>;
+          // Step 1: Space detection (Bedroom vs Kitchen / Bathroom / Living / Exterior)
+          const spaceLabels = [BEDROOM_ANCHOR, ...NON_BEDROOM_ANCHORS];
+          const spaceScores = (await loaded.pipe(rawImg, spaceLabels)) as Array<{
+            label: string;
+            score: number;
+          }>;
 
-        const bedScore =
-          spaceScores.find((r) => r.label === BEDROOM_ANCHOR)?.score ?? 0;
-        const topOtherScore = Math.max(
-          ...spaceScores
-            .filter((r) => r.label !== BEDROOM_ANCHOR)
-            .map((r) => r.score),
-        );
+          const bedScore =
+            spaceScores.find((r) => r.label === BEDROOM_ANCHOR)?.score ?? 0;
+          const topOtherScore = Math.max(
+            ...spaceScores
+              .filter((r) => r.label !== BEDROOM_ANCHOR)
+              .map((r) => r.score),
+          );
 
-        if (bedScore < 0.25 && topOtherScore > bedScore * 1.15) {
+          if (bedScore < 0.25 && topOtherScore > bedScore * 1.15) {
+            return {
+              hasBed: false,
+              status: 'not_bedroom' as const,
+              severityLevel: -1 as const,
+              flatnessScore: 100,
+              zones: [],
+              issueVi: 'Không thấy giường ngủ (Lọc Offline SigLIP)',
+              dogWrinkleEnergy: Number(dog.dogEnergy.toFixed(2)),
+              engine: 'offline_siglip_dog' as const,
+            };
+          }
+
+          // Step 2: Bedding flatness scoring combining SigLIP + DoG texture
+          const flatnessScores = (await loaded.pipe(rawImg, [
+            FLAT_ANCHOR,
+            WAVY_ANCHOR,
+            WRINKLED_ANCHOR,
+          ])) as Array<{ label: string; score: number }>;
+
+          const flatP =
+            flatnessScores.find((r) => r.label === FLAT_ANCHOR)?.score ?? 0.5;
+          const wavyP =
+            flatnessScores.find((r) => r.label === WAVY_ANCHOR)?.score ?? 0.25;
+          const wrkP =
+            flatnessScores.find((r) => r.label === WRINKLED_ANCHOR)?.score ?? 0.2;
+          const denom = Math.max(0.01, flatP + wavyP + wrkP);
+          const normFlat = flatP / denom;
+          const normWrk = wrkP / denom;
+
+          // Weighted fusion: SigLIP semantic smoothness (65%) + Sharp DoG crease smoothness (35%)
+          const dogSmooth = Math.max(
+            0,
+            Math.min(1, 1 - Math.max(0, dog.dogEnergy - 2.6) / 6.5 - dog.creaseRatio * 1.6),
+          );
+          const rawComposite = Math.round(
+            (normFlat * 0.65 + dogSmooth * 0.35 - normWrk * 0.18) * 100,
+          );
+          const flatnessScore = Math.max(15, Math.min(99, rawComposite));
+
+          let status: BeddingAuditStatus = 'pass_flat';
+          let zones: BeddingDefectZone[] = [];
+          let issueVi = 'Giường phẳng gọn đạt chuẩn (Offline SigLIP+DoG)';
+
+          if (flatnessScore < 62) {
+            status = 'fail_wrinkled';
+            zones = ['sheet', 'duvet'];
+            issueVi = 'Phát hiện nếp nhăn ga/chăn rõ (Offline)';
+          } else if (flatnessScore < 85) {
+            status = 'warn_wavy';
+            zones = ['duvet'];
+            issueVi = 'Bề mặt chăn hơi gợn sóng nhẹ (Offline)';
+          }
+
           return {
-            hasBed: false,
-            status: 'not_bedroom',
-            severityLevel: -1,
-            flatnessScore: 100,
-            zones: [],
-            issueVi: 'Không thấy giường ngủ (Lọc Offline SigLIP)',
+            hasBed: true,
+            status,
+            severityLevel: severityForStatus(status),
+            flatnessScore,
+            zones,
+            issueVi,
             dogWrinkleEnergy: Number(dog.dogEnergy.toFixed(2)),
-            engine: 'offline_siglip_dog',
+            siglipFlatProb: Number(normFlat.toFixed(3)),
+            engine: 'offline_siglip_dog' as const,
           };
+        } catch (err) {
+          this.logger.debug(
+            `SigLIP inference failed cleanly, falling back to DoG: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+          return null;
         }
-
-        // Step 2: Bedding flatness scoring combining SigLIP + DoG texture
-        const flatnessScores = (await loaded.pipe(rawImg, [
-          FLAT_ANCHOR,
-          WAVY_ANCHOR,
-          WRINKLED_ANCHOR,
-        ])) as Array<{ label: string; score: number }>;
-
-        const flatP =
-          flatnessScores.find((r) => r.label === FLAT_ANCHOR)?.score ?? 0.5;
-        const wavyP =
-          flatnessScores.find((r) => r.label === WAVY_ANCHOR)?.score ?? 0.25;
-        const wrkP =
-          flatnessScores.find((r) => r.label === WRINKLED_ANCHOR)?.score ?? 0.2;
-        const denom = Math.max(0.01, flatP + wavyP + wrkP);
-        const normFlat = flatP / denom;
-        const normWrk = wrkP / denom;
-
-        // Weighted fusion: SigLIP semantic smoothness (65%) + Sharp DoG crease smoothness (35%)
-        const dogSmooth = Math.max(
-          0,
-          Math.min(1, 1 - Math.max(0, dog.dogEnergy - 2.6) / 6.5 - dog.creaseRatio * 1.6),
-        );
-        const rawComposite = Math.round(
-          (normFlat * 0.65 + dogSmooth * 0.35 - normWrk * 0.18) * 100,
-        );
-        const flatnessScore = Math.max(15, Math.min(99, rawComposite));
-
-        let status: BeddingAuditStatus = 'pass_flat';
-        let zones: BeddingDefectZone[] = [];
-        let issueVi = 'Giường phẳng gọn đạt chuẩn (Offline SigLIP+DoG)';
-
-        if (flatnessScore < 62) {
-          status = 'fail_wrinkled';
-          zones = ['sheet', 'duvet'];
-          issueVi = 'Phát hiện nếp nhăn ga/chăn rõ (Offline)';
-        } else if (flatnessScore < 85) {
-          status = 'warn_wavy';
-          zones = ['duvet'];
-          issueVi = 'Bề mặt chăn hơi gợn sóng nhẹ (Offline)';
-        }
-
-        return {
-          hasBed: true,
-          status,
-          severityLevel: severityForStatus(status),
-          flatnessScore,
-          zones,
-          issueVi,
-          dogWrinkleEnergy: Number(dog.dogEnergy.toFixed(2)),
-          siglipFlatProb: Number(normFlat.toFixed(3)),
-          engine: 'offline_siglip_dog',
-        };
-      } catch (err) {
-        this.logger.debug(
-          `SigLIP inference failed cleanly, falling back to DoG: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-      }
+      });
+      if (siglipResult) return siglipResult;
     }
 
     // Pure Sharp DoG fallback (when SigLIP ONNX cache is absent)

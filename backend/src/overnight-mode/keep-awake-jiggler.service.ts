@@ -804,18 +804,19 @@ export class KeepAwakeJigglerService implements OnModuleInit, OnModuleDestroy {
    * click/kéo thả tọa độ thực để tuyệt đối tránh xung đột con trỏ chuột.
    */
   async pauseJiggleFor(ms = 3000): Promise<void> {
+    const child = this.workerProcess;
+    if (!child || child.killed) {
+      return;
+    }
     const safeMs = Math.max(500, Math.min(30_000, Math.round(ms || 3000)));
     this.status.pausedByCdpLockUntil = Math.max(
       this.status.pausedByCdpLockUntil,
       Date.now() + safeMs,
     );
-    const child = this.workerProcess;
-    if (child && !child.killed) {
-      try {
-        child.stdin.write(`PAUSE|${safeMs}\n`);
-      } catch {
-        // ignore pipe write error
-      }
+    try {
+      child.stdin.write(`PAUSE|${safeMs}\n`);
+    } catch {
+      // ignore pipe write error
     }
   }
 

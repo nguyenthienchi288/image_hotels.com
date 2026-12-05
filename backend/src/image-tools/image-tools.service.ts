@@ -110,10 +110,11 @@ export class ImageToolsService {
     for (const entry of entries) {
       if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
       const hotelDir = path.join(this.downloadsRoot, entry.name);
-      const stat = await fs.promises.stat(hotelDir);
-      const subEntries = await fs.promises.readdir(hotelDir, {
-        withFileTypes: true,
-      });
+      const stat = await fs.promises.stat(hotelDir).catch(() => null);
+      if (!stat) continue;
+      const subEntries = await fs.promises
+        .readdir(hotelDir, { withFileTypes: true })
+        .catch(() => [] as fs.Dirent[]);
 
       let tabCount = 0;
       let imageCount = 0;
@@ -254,7 +255,7 @@ export class ImageToolsService {
     if (!cleanRaw) {
       throw new BadRequestException('Thiếu đường dẫn URL ảnh.');
     }
-    const withoutPrefix = cleanRaw.replace(/^\/+downloads\//i, '');
+    const withoutPrefix = cleanRaw.replace(/^\/?downloads\//i, '');
     const segments = withoutPrefix
       .split('/')
       .filter(Boolean)
@@ -269,10 +270,21 @@ export class ImageToolsService {
       throw new BadRequestException('Đường dẫn ảnh tải xuống không hợp lệ.');
     }
     const resolved = path.resolve(this.downloadsRoot, ...segments);
-    if (!resolved.startsWith(this.downloadsRoot + path.sep)) {
+    const rootWithSep = this.downloadsRoot + path.sep;
+    const insideRoot =
+      process.platform === 'win32'
+        ? resolved.toLowerCase().startsWith(rootWithSep.toLowerCase())
+        : resolved.startsWith(rootWithSep);
+    if (!insideRoot) {
       throw new BadRequestException('Đường dẫn ảnh vượt ngoài thư mục downloads.');
     }
-    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+    let st: fs.Stats | null = null;
+    try {
+      st = fs.statSync(resolved);
+    } catch {
+      st = null;
+    }
+    if (!st || !st.isFile()) {
       throw new NotFoundException(`Không tìm thấy file ảnh: ${cleanRaw}`);
     }
     const ext = path.extname(resolved).toLowerCase();
@@ -284,14 +296,24 @@ export class ImageToolsService {
 
   resolveLocalPreviewFile(filePath: string): string {
     const raw = (filePath || '').trim();
-    if (!raw || !path.isAbsolute(raw)) {
+    let decoded = raw;
+    if (/%[0-9A-Fa-f]{2}/.test(raw)) {
+      try {
+        decoded = decodeURIComponent(raw);
+      } catch {
+        decoded = raw;
+      }
+    }
+    if (!decoded || !path.isAbsolute(decoded)) {
       throw new BadRequestException('Đường dẫn file ảnh không hợp lệ.');
     }
-    const resolved = path.resolve(raw);
-    if (!fs.existsSync(resolved)) {
-      throw new NotFoundException(`Không tìm thấy file ảnh: ${raw}`);
+    const resolved = path.resolve(decoded);
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(resolved);
+    } catch {
+      throw new NotFoundException(`Không tìm thấy file ảnh: ${decoded}`);
     }
-    const stat = fs.statSync(resolved);
     if (!stat.isFile()) {
       throw new BadRequestException('Đường dẫn không phải là tệp tin.');
     }
@@ -501,9 +523,11 @@ export class ImageToolsService {
   }
 
   public isDirectlyInsideDownloads(resolvedDir: string): boolean {
-    return (
-      path.dirname(path.resolve(resolvedDir)) === path.resolve(this.downloadsRoot)
-    );
+    const parent = path.dirname(path.resolve(resolvedDir));
+    const root = path.resolve(this.downloadsRoot);
+    return process.platform === 'win32'
+      ? parent.toLowerCase() === root.toLowerCase()
+      : parent === root;
   }
 
   public async walkImageFiles(dir: string): Promise<string[]> {
@@ -549,7 +573,9 @@ export class ImageToolsService {
 
   private async removeEmptySubdirs(dir: string, isRoot = true): Promise<number> {
     let removed = 0;
-    const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    const entries = await fs.promises
+      .readdir(dir, { withFileTypes: true })
+      .catch(() => [] as fs.Dirent[]);
     for (const entry of entries) {
       if (
         !entry.isDirectory() ||
@@ -563,7 +589,7 @@ export class ImageToolsService {
     }
 
     if (!isRoot) {
-      const remaining = await fs.promises.readdir(dir);
+      const remaining = await fs.promises.readdir(dir).catch(() => ['__keep__']);
       if (remaining.length === 0) {
         await fs.promises.rmdir(dir).catch(() => undefined);
         removed += 1;
@@ -573,7 +599,9 @@ export class ImageToolsService {
   }
 
   private async walkFiles(dir: string): Promise<string[]> {
-    const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    const entries = await fs.promises
+      .readdir(dir, { withFileTypes: true })
+      .catch(() => [] as fs.Dirent[]);
     const results: string[] = [];
     for (const entry of entries) {
       if (entry.name.startsWith('.') || entry.name === '_Duplicates_Backup') {

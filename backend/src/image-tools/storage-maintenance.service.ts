@@ -63,20 +63,43 @@ const PROFILE_FOLDER_NAMES = [
 export class StorageMaintenanceService {
   private readonly logger = new Logger(StorageMaintenanceService.name);
 
+  private resolveBackendRootDir(): string {
+    const cwd = process.cwd();
+    if (path.basename(cwd).toLowerCase() === 'backend') return cwd;
+    const nested = path.join(cwd, 'backend');
+    if (fs.existsSync(path.join(nested, 'package.json'))) return nested;
+    return path.resolve(__dirname, '..', '..');
+  }
+
   private getChromeProfileDirs(): string[] {
-    return PROFILE_FOLDER_NAMES.map((name) => resolveAppProfileDir(name));
+    return Array.from(
+      new Set(PROFILE_FOLDER_NAMES.map((name) => resolveAppProfileDir(name))),
+    );
   }
 
   private getDownloadsDir(): string {
-    return path.resolve(process.cwd(), 'downloads');
+    const cands = [
+      path.resolve(this.resolveBackendRootDir(), 'downloads'),
+      path.resolve(process.cwd(), 'downloads'),
+    ];
+    return cands.find((c) => fs.existsSync(c)) || cands[0];
   }
 
   private getDataDir(): string {
-    return path.resolve(process.cwd(), 'data');
+    const cands = [
+      path.resolve(this.resolveBackendRootDir(), 'data'),
+      path.resolve(process.cwd(), 'data'),
+    ];
+    return cands.find((c) => fs.existsSync(c)) || cands[0];
   }
 
   private getModelsCacheDir(): string {
-    return path.resolve(process.cwd(), '.models-cache');
+    const cands = [
+      path.resolve(this.resolveBackendRootDir(), '.models-cache'),
+      path.resolve(process.cwd(), '.models-cache'),
+      path.resolve(__dirname, '..', '..', '.models-cache'),
+    ];
+    return cands.find((c) => fs.existsSync(c)) || cands[0];
   }
 
   private getAgodaCachePaths(): string[] {
@@ -91,7 +114,12 @@ export class StorageMaintenanceService {
   private async measureDirRecursive(
     dirPath: string,
   ): Promise<{ fileCount: number; sizeBytes: number }> {
-    if (!fs.existsSync(dirPath)) return { fileCount: 0, sizeBytes: 0 };
+    try {
+      const rootStat = await fs.promises.lstat(dirPath).catch(() => null);
+      if (!rootStat || !rootStat.isDirectory()) return { fileCount: 0, sizeBytes: 0 };
+    } catch {
+      return { fileCount: 0, sizeBytes: 0 };
+    }
     let fileCount = 0;
     let sizeBytes = 0;
     const stack: string[] = [dirPath];
@@ -106,16 +134,19 @@ export class StorageMaintenanceService {
       }
       for (const entry of entries) {
         const full = path.join(current, entry.name);
-        if (entry.isDirectory()) {
-          stack.push(full);
-        } else if (entry.isFile()) {
-          try {
-            const st = await fs.promises.stat(full);
-            fileCount += 1;
-            sizeBytes += st.size;
-          } catch {
-            // ignore inaccessible entry
+        try {
+          if (entry.isSymbolicLink()) continue;
+          if (entry.isDirectory()) {
+            stack.push(full);
+          } else if (entry.isFile()) {
+            const st = await fs.promises.lstat(full).catch(() => null);
+            if (st?.isFile()) {
+              fileCount += 1;
+              sizeBytes += st.size;
+            }
           }
+        } catch {
+          // ignore locked/inaccessible entry (EBUSY/EPERM/EACCES/ENOENT)
         }
       }
     }
@@ -146,28 +177,33 @@ export class StorageMaintenanceService {
         }
         for (const entry of entries) {
           const full = path.join(current, entry.name);
-          const isTempName =
-            entry.name.startsWith('.__tmp_') || /\.tmp$/i.test(entry.name);
-          if (isTempName) {
-            if (entry.isDirectory()) {
-              const m = await this.measureDirRecursive(full);
-              results.push({
-                fullPath: full,
-                isDir: true,
-                sizeBytes: m.sizeBytes,
-                fileCount: m.fileCount,
-              });
-            } else if (entry.isFile()) {
-              const st = await fs.promises.stat(full).catch(() => null);
-              results.push({
-                fullPath: full,
-                isDir: false,
-                sizeBytes: st?.size || 0,
-                fileCount: 1,
-              });
+          try {
+            if (entry.isSymbolicLink()) continue;
+            const isTempName =
+              entry.name.startsWith('.__tmp_') || /\.tmp$/i.test(entry.name);
+            if (isTempName) {
+              if (entry.isDirectory()) {
+                const m = await this.measureDirRecursive(full);
+                results.push({
+                  fullPath: full,
+                  isDir: true,
+                  sizeBytes: m.sizeBytes,
+                  fileCount: m.fileCount,
+                });
+              } else if (entry.isFile()) {
+                const st = await fs.promises.lstat(full).catch(() => null);
+                results.push({
+                  fullPath: full,
+                  isDir: false,
+                  sizeBytes: st?.size || 0,
+                  fileCount: 1,
+                });
+              }
+            } else if (entry.isDirectory()) {
+              stack.push(full);
             }
-          } else if (entry.isDirectory()) {
-            stack.push(full);
+          } catch {
+            // ignore inaccessible entry
           }
         }
       }
@@ -229,7 +265,7 @@ export class StorageMaintenanceService {
 
         for (const item of filesToRemove) {
           try {
-            await fs.promises.unlink(item.fullPath);
+            await fs.promises.rm(item.fullPath, { force: true });
             removedFiles += 1;
             freedBytes += item.size;
           } catch {
@@ -261,12 +297,10 @@ export class StorageMaintenanceService {
     let agodaBytes = 0;
     let agodaFiles = 0;
     for (const p of this.getAgodaCachePaths()) {
-      if (fs.existsSync(p)) {
-        const st = await fs.promises.stat(p).catch(() => null);
-        if (st?.isFile()) {
-          agodaBytes += st.size;
-          agodaFiles += 1;
-        }
+      const st = await fs.promises.lstat(p).catch(() => null);
+      if (st?.isFile()) {
+        agodaBytes += st.size;
+        agodaFiles += 1;
       }
     }
 
@@ -394,11 +428,11 @@ export class StorageMaintenanceService {
       let aRemoved = 0;
       let aLocked = 0;
       for (const p of this.getAgodaCachePaths()) {
-        if (!fs.existsSync(p)) continue;
-        const st = await fs.promises.stat(p).catch(() => null);
+        const st = await fs.promises.lstat(p).catch(() => null);
+        if (!st?.isFile()) continue;
         try {
-          await fs.promises.unlink(p);
-          aFreed += st?.size || 0;
+          await fs.promises.rm(p, { force: true });
+          aFreed += st.size || 0;
           aRemoved += 1;
         } catch {
           aLocked += 1;
