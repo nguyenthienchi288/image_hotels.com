@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { AiHubService } from '../ai-hub/ai-hub.service';
 import { AiWorkflowKey } from '../ai-hub/ai-hub.types';
+import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import { GeminiClientService } from './gemini-client.service';
 
 export interface TranslateFolderItem {
@@ -138,6 +139,7 @@ export class FolderTranslatorService {
   constructor(
     @Optional() private readonly geminiClient?: GeminiClientService,
     @Optional() private readonly aiHub?: AiHubService,
+    @Optional() private readonly overnightMode?: OvernightModeService,
   ) {
     this.loadCache();
   }
@@ -221,14 +223,18 @@ export class FolderTranslatorService {
       };
     });
 
-    // Dịch hàng loạt song song giới hạn 5 luồng cho các tên còn ký tự ngoài ASCII
+    // Dịch hàng loạt (tuần tự 1-1 khi bật Chế độ Xuyên Đêm, song song 5 luồng ban ngày)
     const pendingApi = prepared.filter((item) => item.needsApi);
     let cacheDirty = false;
 
-    const batchSize = 5;
+    const isOvernight = Boolean(this.overnightMode?.isOvernightEnabled());
+    const batchSize = isOvernight ? 1 : 5;
     const useAiFirst = this.aiHub
       ? this.aiHub.isWorkflowEnabled(workflowKey)
       : false;
+    const cjkCheckRe =
+      /[\u1100-\u11FF\u3040-\u30FF\u3130-\u318F\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]/;
+
     for (let i = 0; i < pendingApi.length; i += batchSize) {
       const slice = pendingApi.slice(i, i + batchSize);
       await Promise.all(
@@ -251,9 +257,33 @@ export class FolderTranslatorService {
               workflowKey,
             );
           }
-          const formatted = this.formatEnglishFolderName(
+          // Chế độ chạy kỹ ban đêm: nếu kết quả còn sót ký tự tượng hình Hangul/CJK, thử dịch lại bằng Gemma thêm 1 vòng
+          if (
+            isOvernight &&
+            translatedRaw &&
+            cjkCheckRe.test(translatedRaw) &&
+            (useAiFirst || this.geminiClient?.hasAnyActiveKey())
+          ) {
+            const retried = await this.translateFolderNameWithGemmaFallback(
+              item.apiInput,
+              workflowKey,
+            );
+            if (retried && !cjkCheckRe.test(retried)) {
+              translatedRaw = retried;
+            }
+          }
+          let formatted = this.formatEnglishFolderName(
             translatedRaw || item.apiInput,
           );
+          if (isOvernight && cjkCheckRe.test(formatted)) {
+            formatted = formatted
+              .replace(
+                /[\u1100-\u11FF\u3040-\u30FF\u3130-\u318F\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]+/g,
+                ' ',
+              )
+              .replace(/\s+/g, ' ')
+              .trim() || 'Room Space';
+          }
           item.translated = formatted;
           // Chỉ lưu cache nếu dịch sạch hoặc trả về hợp lệ
           if (formatted && !/[^\x00-\x7F]/.test(formatted)) {

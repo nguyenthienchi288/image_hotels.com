@@ -10,6 +10,8 @@ import { Browser, Page, chromium } from 'playwright';
 import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
 import { AiHubService } from '../ai-hub/ai-hub.service';
+import { KeepAwakeJigglerService } from '../overnight-mode/keep-awake-jiggler.service';
+import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import {
   SCENE_CATEGORIES,
   SCENE_CATEGORY_MAP,
@@ -81,6 +83,8 @@ export class MultiFolderUltraService {
     private readonly promptLibrary: PromptLibraryService,
     @Optional() private readonly activityLog?: ActivityLogService,
     @Optional() private readonly aiHub?: AiHubService,
+    @Optional() private readonly overnightMode?: OvernightModeService,
+    @Optional() private readonly keepAwake?: KeepAwakeJigglerService,
   ) {
     this.gateway.registerMultiStationStateProvider(() => this.getState());
   }
@@ -225,6 +229,8 @@ export class MultiFolderUltraService {
 
   private mergeConfig(partial?: Partial<MultiStationConfig>): MultiStationConfig {
     const c = partial ?? {};
+    const isOvernight = Boolean(this.overnightMode?.isOvernightEnabled());
+    const deepProfile = this.overnightMode?.getDeepProfile();
     return {
       aspectRatio: c.aspectRatio || DEFAULT_MULTI_STATION_CONFIG.aspectRatio,
       syncAspectRatioToPrompt:
@@ -247,7 +253,7 @@ export class MultiFolderUltraService {
       task2DownloadMode:
         c.task2DownloadMode || DEFAULT_MULTI_STATION_CONFIG.task2DownloadMode,
       delayMs: Math.max(
-        500,
+        isOvernight ? 1500 : 500,
         Number(c.delayMs ?? DEFAULT_MULTI_STATION_CONFIG.delayMs),
       ),
       waitAfterTask1Sec: Math.max(
@@ -263,22 +269,26 @@ export class MultiFolderUltraService {
           Number(c.jpegQuality ?? DEFAULT_MULTI_STATION_CONFIG.jpegQuality),
         ),
       ),
-      safeWaitMode:
-        c.safeWaitMode ?? DEFAULT_MULTI_STATION_CONFIG.safeWaitMode,
+      safeWaitMode: isOvernight
+        ? true
+        : (c.safeWaitMode ?? DEFAULT_MULTI_STATION_CONFIG.safeWaitMode),
       maxWaitTimeoutSec: Math.min(
         600,
         Math.max(
-          30,
+          isOvernight ? deepProfile?.flowMaxWaitSec || 420 : 30,
           Math.round(
             Number(
               c.maxWaitTimeoutSec ??
-                DEFAULT_MULTI_STATION_CONFIG.maxWaitTimeoutSec,
+                (isOvernight
+                  ? deepProfile?.flowMaxWaitSec || 420
+                  : DEFAULT_MULTI_STATION_CONFIG.maxWaitTimeoutSec),
             ),
           ),
         ),
       ),
-      retryOnGenError:
-        c.retryOnGenError ?? DEFAULT_MULTI_STATION_CONFIG.retryOnGenError,
+      retryOnGenError: isOvernight
+        ? true
+        : (c.retryOnGenError ?? DEFAULT_MULTI_STATION_CONFIG.retryOnGenError),
     };
   }
 
@@ -894,6 +904,47 @@ export class MultiFolderUltraService {
     }
   }
 
+  private async verifySavedOutputImagesWithSharp(
+    dirPath: string,
+    targetRes: StudioOutputResolution,
+    effRatio: StudioAspectRatio,
+  ): Promise<{ validCount: number; rejectedCount: number }> {
+    if (
+      !this.overnightMode?.isOvernightEnabled() ||
+      !fs.existsSync(dirPath)
+    ) {
+      return { validCount: 0, rejectedCount: 0 };
+    }
+    const deep = this.overnightMode.getDeepProfile();
+    const minWidth = targetRes === '2K' || targetRes === '4K' ? deep.flow2kMinWidth : 1000;
+    const require16x9 = effRatio === '16:9';
+    const entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
+    let validCount = 0;
+    let rejectedCount = 0;
+    for (const e of entries) {
+      if (!e.isFile()) continue;
+      if (!SUPPORTED_IMAGE_EXTS.has(path.extname(e.name).toLowerCase())) continue;
+      const fullPath = path.join(dirPath, e.name);
+      const check = await this.overnightMode.verifyImageWithSharp(fullPath, {
+        minWidth,
+        requireHorizontal16x9: require16x9,
+        flow2kCheck: true,
+      });
+      if (!check.ok) {
+        rejectedCount += 1;
+        this.addLog(
+          'warn',
+          `⚠️ [Overnight Sharp 2K Audit] Xóa file lỗi "${e.name}": ${check.reason}`,
+        );
+        await fs.promises.unlink(fullPath).catch(() => undefined);
+      } else {
+        validCount += 1;
+      }
+      await this.overnightMode.maybeFlushMemory(validCount + rejectedCount);
+    }
+    return { validCount, rejectedCount };
+  }
+
   private async mergeStagingToTargetJpg(
     stagingDir: string,
     targetDir: string,
@@ -910,6 +961,20 @@ export class MultiFolderUltraService {
       if (!SUPPORTED_IMAGE_EXTS.has(ext)) continue;
 
       const src = path.join(stagingDir, entry.name);
+      if (this.overnightMode?.isOvernightEnabled()) {
+        const preCheck = await this.overnightMode.verifyImageWithSharp(src, {
+          flow2kCheck: true,
+          minWidth: 1600,
+        });
+        if (!preCheck.ok) {
+          this.addLog(
+            'warn',
+            `⚠️ [Overnight 2K Verification] Bỏ qua file lỗi từ Flow "${entry.name}": ${preCheck.reason}`,
+          );
+          continue;
+        }
+      }
+
       const base = path.basename(entry.name, ext);
       const outPath = path.join(targetDir, `${base}.jpg`);
       if (ext === '.jpg' || ext === '.jpeg') {
@@ -1043,6 +1108,11 @@ export class MultiFolderUltraService {
       {},
     );
     const config = this.state.config;
+    const overnightKey = `multi_ultra_${Date.now()}`;
+    this.overnightMode?.registerActiveJob(
+      overnightKey,
+      `Google Flow Đa Thư Mục: ${path.basename(this.state.rootDirPath)}`,
+    );
 
     try {
       for (let i = 0; i < folders.length; i++) {
@@ -1281,6 +1351,22 @@ export class MultiFolderUltraService {
               throw new Error(t2Res.error || 'Task 2 gặp lỗi.');
             }
 
+            if (this.overnightMode?.isOvernightEnabled()) {
+              const vOut = await this.verifySavedOutputImagesWithSharp(
+                targetDir,
+                config.outputResolution,
+                effRatio,
+              );
+              if (vOut.validCount > 0) {
+                prog.downloadedTask2 = vOut.validCount;
+              }
+              if (vOut.rejectedCount > 0 && vOut.validCount === 0) {
+                throw new Error(
+                  `Tất cả ${vOut.rejectedCount} file tải về từ Flow không đạt chuẩn ${config.outputResolution} / bị hỏng — chưa ghi hoàn tất vào manifest.`,
+                );
+              }
+            }
+
             manifest[folder.relativePath] = {
               ...manifest[folder.relativePath],
               task2Done: true,
@@ -1346,6 +1432,8 @@ export class MultiFolderUltraService {
       this.state.step = `Lỗi: ${msg}`;
       this.addLog('error', msg);
       this.emitState();
+    } finally {
+      this.overnightMode?.unregisterActiveJob(overnightKey);
     }
   }
 

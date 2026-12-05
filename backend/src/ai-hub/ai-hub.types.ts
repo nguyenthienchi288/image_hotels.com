@@ -199,6 +199,7 @@ export interface AiGenerateJsonOptions {
   profile?: AiTaskProfile;
   taskType?: 'vision' | 'text';
   preferTier?: 1 | 2;
+  excludeModels?: string[];
   timeoutMs?: number;
   temperature?: number;
   maxOutputTokens?: number;

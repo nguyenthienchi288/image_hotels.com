@@ -17,6 +17,8 @@ import {
   GeminiClientService,
   GeminiProviderType,
 } from '../image-tools/gemini-client.service';
+import { KeepAwakeJigglerService } from '../overnight-mode/keep-awake-jiggler.service';
+import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import {
   CHROME_CACHE_CAP_ARGS,
   resolveAppProfileDir,
@@ -263,6 +265,8 @@ export class NaverMapService {
     private readonly pinterestSearch: PinterestSearchService,
     @Optional() private readonly activityLog?: ActivityLogService,
     @Optional() private readonly aiHub?: AiHubService,
+    @Optional() private readonly overnightMode?: OvernightModeService,
+    @Optional() private readonly keepAwake?: KeepAwakeJigglerService,
   ) {
     fs.mkdirSync(this.naverOutputRoot, { recursive: true });
     this.loadTranslationCache();
@@ -2537,6 +2541,7 @@ export class NaverMapService {
       const afterBtnZoom = extractZoomFromNaverUrl(page.url());
       if (!clickedBtn || afterBtnZoom === prevZoom) {
         const vp = page.viewportSize() || { width: 1280, height: 800 };
+        await this.keepAwake?.pauseJiggleFor(3000);
         await page.mouse.move(
           Math.round(vp.width * 0.72),
           Math.round(vp.height * 0.5),
@@ -4043,8 +4048,9 @@ export class NaverMapService {
       candidates.push(rawUrl);
     }
 
+    const maxDlRetries = this.overnightMode?.isOvernightEnabled() ? 6 : 3;
     for (const targetUrl of candidates) {
-      for (let retry = 0; retry < 3; retry++) {
+      for (let retry = 0; retry < maxDlRetries; retry++) {
         try {
           const resp = await axios.get<ArrayBuffer>(targetUrl, {
             responseType: 'arraybuffer',
@@ -4065,10 +4071,26 @@ export class NaverMapService {
           }
           const buf = Buffer.from(resp.data);
           if (buf.length < 4096) break;
+          if (this.overnightMode?.isOvernightEnabled()) {
+            const vRes = await this.overnightMode.verifyImageWithSharp(buf, {
+              minWidth: 300,
+              minHeight: 200,
+            });
+            if (!vRes.ok) continue;
+          }
           return { buffer: buf, resolvedUrl: targetUrl };
-        } catch {
-          if (retry < 2) {
-            await new Promise((r) => setTimeout(r, 1000));
+        } catch (err) {
+          if (
+            this.overnightMode?.isOvernightEnabled() &&
+            this.overnightMode.isNetworkError(err)
+          ) {
+            await this.overnightMode.waitForNetworkRecovery('Naver Map Image');
+          }
+          if (retry + 1 < maxDlRetries) {
+            const backoff = this.overnightMode?.isOvernightEnabled()
+              ? Math.min(60_000, 1000 * Math.pow(2, retry))
+              : 1000;
+            await new Promise((r) => setTimeout(r, backoff));
           }
         }
       }

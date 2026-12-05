@@ -27,5 +27,6 @@ import { PromptLibraryService } from './prompt-library.service';
     NanoBananaApiService,
     MultiFolderUltraService,
   ],
+  exports: [GoogleFlowService, MultiFolderUltraService],
 })
 export class GoogleFlowModule {}

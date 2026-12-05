@@ -66,6 +66,10 @@ export function resolveImageExt(contentType?: string, url?: string): string {
 export interface DownloadImageOptions {
   convertToJpg?: boolean;
   jpegQuality?: number;
+  verifyWithSharp?: boolean;
+  minWidthPx?: number;
+  backoffMaxMs?: number;
+  onNetworkRecoveryWait?: (err: unknown) => Promise<boolean>;
 }
 
 export async function downloadImageFile(
@@ -83,6 +87,9 @@ export async function downloadImageFile(
   await fs.promises.mkdir(path.dirname(destPath), { recursive: true });
   const convertToJpg = options?.convertToJpg ?? false;
   const jpegQuality = options?.jpegQuality ?? 92;
+  const verifyWithSharp = options?.verifyWithSharp ?? false;
+  const minWidthPx = options?.minWidthPx ?? 300;
+  const backoffMaxMs = options?.backoffMaxMs ?? 5000;
 
   let lastError: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -130,6 +137,16 @@ export async function downloadImageFile(
                 .jpeg({ quality: jpegQuality, mozjpeg: true })
                 .toBuffer();
 
+        if (verifyWithSharp) {
+          const vMeta = await sharp(finalBuffer, { failOn: 'error' }).metadata();
+          if ((vMeta.width || 0) < minWidthPx) {
+            throw new Error(
+              `Ảnh có chiều rộng quá nhỏ (${vMeta.width || 0}px < ${minWidthPx}px)`,
+            );
+          }
+          await sharp(finalBuffer, { failOn: 'error' }).stats();
+        }
+
         await fs.promises.writeFile(destPath, finalBuffer);
         return { sizeBytes: finalBuffer.length, ext: '.jpg' };
       }
@@ -159,12 +176,32 @@ export async function downloadImageFile(
         throw new Error(`File ảnh quá nhỏ (${stat.size} bytes)`);
       }
 
+      if (verifyWithSharp) {
+        try {
+          const vMeta = await sharp(destPath, { failOn: 'error' }).metadata();
+          if ((vMeta.width || 0) < minWidthPx) {
+            throw new Error(
+              `Ảnh có chiều rộng quá nhỏ (${vMeta.width || 0}px < ${minWidthPx}px)`,
+            );
+          }
+          await sharp(destPath, { failOn: 'error' }).stats();
+        } catch (vErr) {
+          await fs.promises.unlink(destPath).catch(() => undefined);
+          throw vErr;
+        }
+      }
+
       return { sizeBytes: stat.size, ext };
     } catch (err) {
       lastError = err;
       await fs.promises.unlink(destPath).catch(() => undefined);
       if (attempt < maxRetries && !signal?.aborted) {
-        await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+        if (options?.onNetworkRecoveryWait) {
+          const recovered = await options.onNetworkRecoveryWait(err);
+          if (recovered) continue;
+        }
+        const delayMs = Math.min(backoffMaxMs, 1000 * Math.pow(2, attempt));
+        await new Promise((r) => setTimeout(r, delayMs));
       }
     } finally {
       reqTimeout.cleanup();

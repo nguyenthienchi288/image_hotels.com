@@ -15,6 +15,8 @@ import {
   CHROME_CACHE_CAP_ARGS,
   resolveAppProfileDir,
 } from '../common/chrome-profile.util';
+import { KeepAwakeJigglerService } from '../overnight-mode/keep-awake-jiggler.service';
+import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import { FlowFallbackStoreService } from './flow-fallback-store.service';
 import { GoogleFlowGateway } from './google-flow.gateway';
 import {
@@ -162,6 +164,8 @@ export class GoogleFlowService {
     private readonly gateway: GoogleFlowGateway,
     private readonly flowFallbackStore: FlowFallbackStoreService,
     @Optional() private readonly activityLog?: ActivityLogService,
+    @Optional() private readonly overnightMode?: OvernightModeService,
+    @Optional() private readonly keepAwake?: KeepAwakeJigglerService,
   ) {
     fs.mkdirSync(this.workingProfileDir, { recursive: true });
     this.gateway.registerStateProvider(() => this.getState());
@@ -504,7 +508,7 @@ export class GoogleFlowService {
     if (targetTabId) {
       for (const p of pages) {
         if (!this.isFlowUrl(p.url())) continue;
-        try {
+    try {
           const cdp = await p.context().newCDPSession(p);
           const info = (await (cdp as any).send('Target.getTargetInfo')) as {
             targetInfo?: { targetId?: string };
@@ -570,22 +574,37 @@ export class GoogleFlowService {
       startedAt: Date.now(),
     };
     this.gateway.emitTask1({ ...this.task1State });
-    const isSafeMode = config.safeWaitMode ?? true;
+    const isOvernight = Boolean(this.overnightMode?.isOvernightEnabled());
+    const deepProfile = this.overnightMode?.getDeepProfile();
+    const isSafeMode = isOvernight ? true : (config.safeWaitMode ?? true);
     const maxTimeoutSec = Math.min(
       600,
-      Math.max(30, Math.round(config.maxWaitTimeoutSec ?? 180)),
+      Math.max(
+        isOvernight ? deepProfile?.flowMaxWaitSec || 420 : 30,
+        Math.round(config.maxWaitTimeoutSec ?? (isOvernight ? 420 : 180)),
+      ),
     );
+    const effectiveConfig: FlowTask1Config = isOvernight
+      ? {
+          ...config,
+          safeWaitMode: true,
+          maxWaitTimeoutSec: maxTimeoutSec,
+          retryOnGenError: true,
+        }
+      : config;
     this.addLog(
       'task1',
       'info',
       `Bắt đầu Công việc 1 (${
         isSafeMode
-          ? `🛡️ Chế độ An Toàn - Đợi tạo xong 100%, chờ tối đa ${maxTimeoutSec}s/ảnh`
+          ? `🛡️ Chế độ An Toàn - Đợi tạo xong 100%, chờ tối đa ${maxTimeoutSec}s/ảnh${
+              isOvernight ? ' (Xuyên Đêm)' : ''
+            }`
           : `⚡ Chế độ Liên hoàn nhanh, Delay: ${config.delayMs}ms`
       } • Model: ${config.model}, Khung: ${config.aspectRatio})`,
     );
 
-    void this.runTask1AutoPrompt(config);
+    void this.runTask1AutoPrompt(effectiveConfig);
     return this.task1State;
   }
 
@@ -1320,6 +1339,7 @@ export class GoogleFlowService {
     updateStep(detectMsg);
     this.addLog(task, 'info', detectMsg);
 
+    await this.keepAwake?.pauseJiggleFor(3500);
     await page.mouse.click(first.clickX, safeClickY);
     let entered = await page
       .waitForURL(/\/edit\//i, { timeout: 10000 })
@@ -1327,6 +1347,7 @@ export class GoogleFlowService {
       .catch(() => false);
 
     if (!entered) {
+      await this.keepAwake?.pauseJiggleFor(3500);
       await page.mouse.dblclick(first.clickX, safeClickY);
       entered = await page
         .waitForURL(/\/edit\//i, { timeout: 8000 })
@@ -2927,6 +2948,7 @@ export class GoogleFlowService {
     x: number,
     y: number,
   ): Promise<void> {
+    await this.keepAwake?.pauseJiggleFor(3500);
     await page.mouse.click(Math.round(x), Math.round(y), {
       button: 'left',
       delay: 45,
@@ -3674,6 +3696,9 @@ export class GoogleFlowService {
     const ctrl = params.ctrl;
 
     // Bước 1: Mở Khung Cài Đặt Tầng 1 bằng chuột vật lý vào mainPill
+    const deepProfile = this.overnightMode?.getDeepProfile();
+    const level1WaitTries = deepProfile?.enabled ? 4 : 2;
+    const level1SettleMs = deepProfile?.enabled ? deepProfile.flowPopoverSettleMs : 320;
     const ensureLevel1Open = async () => {
       let state = await this.inspectFlowPopoverState(page);
       if (state.level1Open && (state.ratioTrigger || state.modelTrigger)) {
@@ -3681,7 +3706,7 @@ export class GoogleFlowService {
       }
       if (!state.mainPill) return state;
 
-      for (let openTry = 0; openTry < 2; openTry++) {
+      for (let openTry = 0; openTry < level1WaitTries; openTry++) {
         if (ctrl) await this.checkPauseOrStop(ctrl);
         const cur = await this.inspectFlowPopoverState(page);
         if (cur.level1Open && (cur.ratioTrigger || cur.modelTrigger)) {
@@ -3692,7 +3717,7 @@ export class GoogleFlowService {
         await this.physicalClickAt(page, cur.mainPill.cx, cur.mainPill.cy).catch(
           () => undefined,
         );
-        await this.safeSleep(ctrl, 320);
+        await this.safeSleep(ctrl, level1SettleMs);
 
         for (let w = 0; w < 6; w++) {
           state = await this.inspectFlowPopoverState(page);
@@ -3784,8 +3809,12 @@ export class GoogleFlowService {
     let ratioPrevLabel = state.ratioTrigger?.text || 'Gốc';
     let lastRatioReason = '';
 
+    const maxRatioTries = this.overnightMode?.isOvernightEnabled()
+      ? this.overnightMode.getDeepProfile().flowPopoverVerifyTries
+      : 3;
+    const ratioSettleMs = this.overnightMode?.isOvernightEnabled() ? 550 : 320;
     if (enforceRatio) {
-      for (let rTry = 0; rTry < 3; rTry++) {
+      for (let rTry = 0; rTry < maxRatioTries; rTry++) {
         if (ctrl) await this.checkPauseOrStop(ctrl);
         state = await ensureLevel1Open();
         if (!state.ratioTrigger || !state.mainPill) {
@@ -3810,7 +3839,7 @@ export class GoogleFlowService {
           state.ratioTrigger.cx,
           state.ratioTrigger.cy,
         ).catch(() => undefined);
-        await this.safeSleep(ctrl, 320);
+        await this.safeSleep(ctrl, ratioSettleMs);
 
         let ratioOpt: { cx: number; cy: number; text: string } | null = null;
         for (let w = 0; w < 5; w++) {
@@ -4512,7 +4541,7 @@ export class GoogleFlowService {
       await this.dismissFlowSnackbarViaJs(page, ctrl);
       await this.closeFloatingMenusIfOpen(page);
 
-      try {
+    try {
         await promptInput.click({
           position: { x: 30, y: 16 },
           force: true,
@@ -4626,12 +4655,17 @@ export class GoogleFlowService {
       params;
     const usedModel = config.model || 'Nano Banana Pro';
     const usedRatio = config.aspectRatio || '16:9';
-    const safeWaitMode = config.safeWaitMode ?? true;
+    const isOvernight = Boolean(this.overnightMode?.isOvernightEnabled());
+    const deepProfile = this.overnightMode?.getDeepProfile();
+    const safeWaitMode = isOvernight ? true : (config.safeWaitMode ?? true);
     const maxWaitTimeoutSec = Math.min(
       600,
-      Math.max(30, Math.round(config.maxWaitTimeoutSec ?? 180)),
+      Math.max(
+        isOvernight ? deepProfile?.flowMaxWaitSec || 420 : 30,
+        Math.round(config.maxWaitTimeoutSec ?? (isOvernight ? 420 : 180)),
+      ),
     );
-    const retryOnGenError = config.retryOnGenError ?? true;
+    const retryOnGenError = isOvernight ? true : (config.retryOnGenError ?? true);
     const delayAfterCompleteMs = Math.max(
       200,
       Math.round(config.delayAfterCompleteMs ?? 800),
@@ -4708,16 +4742,36 @@ export class GoogleFlowService {
       },
     );
 
-    if (waitRes.status === 'error' && retryOnGenError) {
+    const maxGenRetries = isOvernight ? (deepProfile?.flowGenRetries || 3) : 1;
+    const retryWaitMs = isOvernight
+      ? (deepProfile?.flowRetryWaitSec || 25) * 1000
+      : 2000;
+
+    for (
+      let genRetryIdx = 0;
+      genRetryIdx < maxGenRetries &&
+      (waitRes.status === 'error' || (isOvernight && waitRes.status === 'timeout')) &&
+      retryOnGenError;
+      genRetryIdx++
+    ) {
+      this.overnightMode?.recordFlowAutoRetry();
       this.addLog(
         'task1',
         'warn',
-        `🔄 [${phaseLabel}] Ảnh #${imgNum} "${imageName}" gặp lỗi tạo ảnh (${waitRes.reason || 'Lỗi Google Flow'}) — Tự động thử gửi lại 1 lần...`,
+        `🔄 [${phaseLabel}] Ảnh #${imgNum} "${imageName}" (${waitRes.status === 'timeout' ? `quá ${maxWaitTimeoutSec}s` : waitRes.reason || 'Lỗi Google Flow'}) — Thử tự tạo lại lần ${genRetryIdx + 1}/${maxGenRetries}${isOvernight ? ` (nghỉ ${Math.round(retryWaitMs / 1000)}s + reload trang /edit/...)` : ''}...`,
       );
-      this.task1State.step = `🔄 Đang thử lại 1 lần cho ảnh #${imgNum} "${imageName}"...`;
+      this.task1State.step = `🔄 Thử lại lần ${genRetryIdx + 1}/${maxGenRetries} cho ảnh #${imgNum} "${imageName}"...`;
       this.gateway.emitTask1({ ...this.task1State });
       await this.dismissFlowSnackbarViaJs(page, ctrl);
-      await this.interruptibleSleep(ctrl, 2000);
+      await this.interruptibleSleep(ctrl, retryWaitMs);
+
+      if (isOvernight) {
+        await page
+          .reload({ waitUntil: 'domcontentloaded', timeout: 30000 })
+          .catch(() => undefined);
+        await this.waitForEditorHeaderReady(page, ctrl, 8000);
+        await this.interruptibleSleep(ctrl, 1200);
+      }
 
       submitRes = await submitOnce();
       if (submitRes.driftedOut) return { outcome: 'drifted' };
@@ -4738,7 +4792,7 @@ export class GoogleFlowService {
         waitRes = {
           status: 'error',
           elapsedSec: waitRes.elapsedSec,
-          reason: 'Không gửi lại được Prompt lần 2',
+          reason: `Không gửi lại được Prompt (lần thử ${genRetryIdx + 1})`,
         };
       }
     }
@@ -4789,6 +4843,8 @@ export class GoogleFlowService {
     const isGreyGeneratingSlot = (slot: FilmstripThumb): boolean =>
       Boolean(slot.isBusy || !slot.hasLoadedImg);
 
+    const overnightKey = `flow_task1_${Date.now()}`;
+    this.overnightMode?.registerActiveJob(overnightKey, 'Google Flow • Task 1');
     try {
       const conn = await this.connectToFlowPage(
         config.cdpUrl,
@@ -5219,6 +5275,7 @@ export class GoogleFlowService {
         status: 'error',
       });
     } finally {
+      this.overnightMode?.unregisterActiveJob(overnightKey);
       if (browser) {
         await browser.close().catch(() => undefined);
       }
@@ -5775,11 +5832,11 @@ export class GoogleFlowService {
       /Không tăng được độ phân giải|không thể tăng độ phân giải|không thể tải|đã xảy ra lỗi|sự cố|quá tải|unable to upscale|couldn't upscale|failed to upscale|cannot upscale|failed to download|too many/i;
 
     const clickSafely = async (locator: Locator) => {
-      try {
+    try {
         await locator.click({ timeout: 2500 });
       } catch {
         await this.dismissFlowSnackbarViaJs(page, this.task2Ctrl);
-        try {
+    try {
           await locator.click({ force: true, timeout: 2500 });
         } catch {
           await locator.evaluate((el: HTMLElement) => el.click());
@@ -5895,7 +5952,7 @@ export class GoogleFlowService {
       let sawStart = false;
       let sawErr = false;
 
-      try {
+    try {
         await clickSafely(option4K);
 
         // Pha 1 (tối đa 5s)
@@ -6025,11 +6082,11 @@ export class GoogleFlowService {
     };
 
     const clickSafely = async (locator: Locator) => {
-      try {
+    try {
         await locator.click({ timeout: 2500 });
       } catch {
         await this.dismissFlowSnackbarViaJs(page, this.task2Ctrl);
-        try {
+    try {
           await locator.click({ force: true, timeout: 2500 });
         } catch {
           await locator.evaluate((el: HTMLElement) => el.click());
@@ -6090,7 +6147,7 @@ export class GoogleFlowService {
       page.on('download', onPwDownload);
       cdp.on('Browser.downloadWillBegin', onCdpWillBegin);
 
-      try {
+    try {
         await clickSafely(downloadBtn);
         await this.interruptibleSleep(this.task2Ctrl, 350);
 
@@ -6227,6 +6284,8 @@ export class GoogleFlowService {
     let fallbackPolicy: FallbackResolutionPolicy =
       config.fallbackPolicy || 'ask';
 
+    const overnightKey = `flow_task2_${Date.now()}`;
+    this.overnightMode?.registerActiveJob(overnightKey, `Google Flow • Tải ${resolution}`);
     const inFlightMap = new Map<
       string,
       {
@@ -7791,6 +7850,7 @@ export class GoogleFlowService {
         status: 'error',
       });
     } finally {
+      this.overnightMode?.unregisterActiveJob(overnightKey);
       if (this.pendingFallbackResolver) {
         const resFb = this.pendingFallbackResolver;
         this.pendingFallbackResolver = null;
@@ -7833,11 +7893,11 @@ export class GoogleFlowService {
     let reloaded = false;
 
     const clickSafely = async (locator: Locator) => {
-      try {
+    try {
         await locator.click({ timeout: 2500 });
       } catch {
         await this.dismissFlowSnackbarViaJs(page, this.task2Ctrl);
-        try {
+    try {
           await locator.click({ force: true, timeout: 2500 });
         } catch {
           await locator.evaluate((el: HTMLElement) => el.click());
@@ -7849,7 +7909,7 @@ export class GoogleFlowService {
       await this.checkPauseOrStop(this.task2Ctrl);
       let errorMsg = `Hết thời gian chờ phản hồi tải ${resolution} từ Google Flow`;
 
-      try {
+    try {
         await this.closeFloatingMenusIfOpen(page);
         await this.dismissFlowSnackbarViaJs(page, this.task2Ctrl);
 
@@ -7951,7 +8011,7 @@ export class GoogleFlowService {
         let sawUpscaleStart = false;
         let sawError = false;
 
-        try {
+    try {
           await clickSafely(resOption);
 
           // Pha 1 (tối đa 5s): Chờ download nổ ngay hoặc snackbar hiện thông báo bắt đầu / lỗi

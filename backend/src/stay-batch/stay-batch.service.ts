@@ -8,6 +8,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { ActivityLogService } from '../activity-log/activity-log.service';
 import { FolderTranslatorService } from '../image-tools/folder-translator.service';
+import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import { ScraperService } from '../scraper/scraper.service';
 import { DownloadedImage, LogEntry } from '../scraper/scraper.types';
 import {
@@ -41,6 +42,7 @@ export class StayBatchService {
     private readonly folderTranslator: FolderTranslatorService,
     private readonly gateway: StayBatchGateway,
     @Optional() private readonly activityLog?: ActivityLogService,
+    @Optional() private readonly overnightMode?: OvernightModeService,
   ) {
     fs.mkdirSync(this.downloadsRoot, { recursive: true });
     this.gateway.registerStateProvider(() => this.currentBatch);
@@ -256,6 +258,21 @@ export class StayBatchService {
   }
 
   private async runBatchQueue(
+    batch: StayBatchJobState,
+    dto: StartStayBatchDto,
+  ) {
+    this.overnightMode?.registerActiveJob(
+      'stay_batch_downloader',
+      'Tải đa link Hotels & Yanolja',
+    );
+    try {
+      await this.executeBatchLinks(batch, dto);
+    } finally {
+      this.overnightMode?.unregisterActiveJob('stay_batch_downloader');
+    }
+  }
+
+  private async executeBatchLinks(
     batch: StayBatchJobState,
     dto: StartStayBatchDto,
   ) {
@@ -520,7 +537,8 @@ export class StayBatchService {
       }
 
       if (!this.stopRequested && i < batch.links.length - 1) {
-        await new Promise((r) => setTimeout(r, 600));
+        const interDelay = this.overnightMode?.isOvernightEnabled() ? 2000 : 600;
+        await new Promise((r) => setTimeout(r, interDelay));
       }
     }
 

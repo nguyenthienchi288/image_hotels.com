@@ -54,6 +54,7 @@ export interface GenerateGeminiJsonOptions {
   projectNumber?: string;
   taskType?: GeminiTaskType;
   preferTier?: 1 | 2;
+  excludeModels?: string[];
   timeoutMs?: number;
   temperature?: number;
   maxOutputTokens?: number;

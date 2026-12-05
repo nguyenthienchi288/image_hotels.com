@@ -12,6 +12,7 @@ import {
   runInBatches,
   runWithConcurrencyPool,
 } from '../common/concurrency.util';
+import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 
 export interface DownloadedHotelSummary {
   hotelFolder: string;
@@ -74,6 +75,7 @@ export class ImageToolsService {
 
   constructor(
     @Optional() private readonly activityLog?: ActivityLogService,
+    @Optional() private readonly overnightMode?: OvernightModeService,
   ) {
     fs.mkdirSync(this.downloadsRoot, { recursive: true });
   }
@@ -369,19 +371,20 @@ export class ImageToolsService {
     }
 
     // Pha 1: đổi toàn bộ sang tên tạm theo từng lô 50 ảnh để tránh nghẽn I/O
+    const renameConcurrency = this.overnightMode?.isOvernightEnabled() ? 1 : 6;
     const movedToTemp: Array<{
       tmpPath: string;
       newPath: string;
       oldPath: string;
     }> = [];
     try {
-      await runInBatches(validOps, 50, 6, async (item) => {
+      await runInBatches(validOps, 50, renameConcurrency, async (item) => {
         await fs.promises.rename(item.oldPath, item.tmpPath);
         movedToTemp.push(item);
       });
 
-      // Pha 2: đổi từ tên tạm sang tên đích (concurrency = 6, lô 50 ảnh)
-      await runInBatches(movedToTemp, 50, 6, async (item) => {
+      // Pha 2: đổi từ tên tạm sang tên đích
+      await runInBatches(movedToTemp, 50, renameConcurrency, async (item) => {
         await fs.promises.mkdir(path.dirname(item.newPath), {
           recursive: true,
         });

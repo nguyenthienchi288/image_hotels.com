@@ -15,6 +15,7 @@ import {
   runInBatches,
   runWithConcurrencyPool,
 } from '../common/concurrency.util';
+import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import { ImageToolsService } from './image-tools.service';
 
 export type DeduplicateScope = 'all' | 'per_folder';
@@ -1134,6 +1135,7 @@ export class ImageDeduplicatorService {
     private readonly imageToolsService: ImageToolsService,
     @Optional() private readonly activityLog?: ActivityLogService,
     @Optional() private readonly aiHub?: AiHubService,
+    @Optional() private readonly overnightMode?: OvernightModeService,
   ) {}
 
   async scanDuplicates(
@@ -1170,30 +1172,39 @@ export class ImageDeduplicatorService {
     let fingerprints: ImageFingerprintDto[];
     let edges: SimilarityEdgeDto[];
 
+    const isOvernight = Boolean(this.overnightMode?.isOvernightEnabled());
+    const deepProfile = this.overnightMode?.getDeepProfile();
+    this.overnightMode?.registerActiveJob('dedupe_scanner', `Lọc trùng: ${rootFolderName}`);
+    try {
     const cached = !req?.forceRescan ? this.sessionCache.get(baseDir) : undefined;
-    if (cached && cached.signatureKey === signatureKey) {
+    if (cached && cached.signatureKey === signatureKey && !isOvernight) {
       cached.touchedAt = Date.now();
       fingerprints = cached.fingerprints;
       edges = cached.edges;
     } else {
-      const totalFiles = allFiles.length;
-      const concurrency = Math.min(6, Math.max(2, os.cpus().length));
+      const concurrency = isOvernight
+        ? deepProfile?.dedupeConcurrency || 1
+        : Math.min(6, Math.max(2, os.cpus().length));
+      const batchSz = isOvernight ? 25 : 50;
       fingerprints = await runInBatches(
         allFiles,
-        50,
+        batchSz,
         concurrency,
-        (filePath, idx) =>
-          this.fingerprintFile(
+        async (filePath, idx) => {
+          const fp = await this.fingerprintFile(
             filePath,
             baseDir,
             rootFolderName,
             isInsideDownloads,
             idx,
-          ),
+          );
+          await this.overnightMode?.maybeFlushMemory(idx + 1);
+          return fp;
+        },
       );
 
       const prepared = fingerprints.map((fp) => prepareFingerprint(fp));
-      edges = this.buildSparseSimilarityEdges(prepared);
+      edges = this.buildSparseSimilarityEdges(prepared, Boolean(deepProfile?.dedupeFullComparison));
 
       if (this.sessionCache.size >= 10) {
         let oldestKey = '';
@@ -1267,6 +1278,9 @@ export class ImageDeduplicatorService {
       clusters,
       edges,
     };
+    } finally {
+      this.overnightMode?.unregisterActiveJob('dedupe_scanner');
+    }
   }
 
   /**
@@ -1282,10 +1296,22 @@ export class ImageDeduplicatorService {
       return clusters;
     }
 
-    const borderline = clusters
-      .filter((c) => c.matchType === 'visual' && c.minSimilarity < 92)
-      .slice(0, 8);
+    const isOvernight = Boolean(this.overnightMode?.isOvernightEnabled());
+    const deepProfile = this.overnightMode?.getDeepProfile();
+    const borderlineCandidates = clusters.filter((c) => {
+      if (c.matchType !== 'visual') return false;
+      if (isOvernight) {
+        return c.minSimilarity >= 74 && c.minSimilarity < 92;
+      }
+      return c.minSimilarity < 92;
+    });
+    const borderline = isOvernight
+      ? borderlineCandidates
+      : borderlineCandidates.slice(0, 8);
     if (borderline.length === 0) return clusters;
+
+    const aiResizePx = deepProfile?.enabled ? deepProfile.dedupeAiResizePx : 640;
+    const aiQuality = deepProfile?.enabled ? 85 : 78;
 
     const updated = clusters.map((c) => ({ ...c, items: [...c.items] }));
     const byId = new Map(updated.map((c) => [c.clusterId, c]));
@@ -1301,8 +1327,8 @@ export class ImageDeduplicatorService {
         const keeperPath = path.resolve(baseDir, keeper.relativePath);
         const keeperBuf = await sharp(keeperPath)
           .rotate()
-          .resize(640, 640, { fit: 'inside', withoutEnlargement: true })
-          .jpeg({ quality: 78 })
+          .resize(aiResizePx, aiResizePx, { fit: 'inside', withoutEnlargement: true })
+          .jpeg({ quality: aiQuality })
           .toBuffer();
 
         const sliceCands = candidates.slice(0, 4);
@@ -1327,8 +1353,8 @@ export class ImageDeduplicatorService {
           const candPath = path.resolve(baseDir, sliceCands[i].relativePath);
           const candBuf = await sharp(candPath)
             .rotate()
-            .resize(640, 640, { fit: 'inside', withoutEnlargement: true })
-            .jpeg({ quality: 78 })
+            .resize(aiResizePx, aiResizePx, { fit: 'inside', withoutEnlargement: true })
+            .jpeg({ quality: aiQuality })
             .toBuffer();
           parts.push({ text: `[${i}]` });
           parts.push({
@@ -1617,10 +1643,13 @@ export class ImageDeduplicatorService {
     };
   }
 
-  private buildSparseSimilarityEdges(prepared: PreparedFp[]): SimilarityEdgeDto[] {
+  private buildSparseSimilarityEdges(
+    prepared: PreparedFp[],
+    fullComparison = false,
+  ): SimilarityEdgeDto[] {
     const n = prepared.length;
-    const isLargeScale = n > 300;
-    const MAX_EDGES_PER_NODE = 25;
+    const isLargeScale = fullComparison ? false : n > 300;
+    const MAX_EDGES_PER_NODE = fullComparison ? Math.max(25, n) : 25;
 
     const topByNode: Array<
       Array<{ otherIdx: number; similarity: number; pHashSim: number; znccSim: number }>

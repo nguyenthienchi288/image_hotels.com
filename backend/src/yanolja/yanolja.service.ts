@@ -15,6 +15,7 @@ import {
   resolveAppProfileDir,
 } from '../common/chrome-profile.util';
 import { FolderTranslatorService } from '../image-tools/folder-translator.service';
+import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import {
   getNextSequenceStartInDir,
   reserveUniqueFileName,
@@ -76,6 +77,7 @@ export class YanoljaService {
     private readonly gateway: YanoljaGateway,
     private readonly folderTranslator: FolderTranslatorService,
     @Optional() private readonly activityLog?: ActivityLogService,
+    @Optional() private readonly overnightMode?: OvernightModeService,
   ) {
     fs.mkdirSync(this.downloadsRoot, { recursive: true });
     fs.mkdirSync(this.chromeProfileDir, { recursive: true });
@@ -1384,8 +1386,17 @@ export class YanoljaService {
       }
       lastScrollTop = snap.scrollTop;
 
-      const stepPx = snap.scrollHeight > 12000 ? 650 : 400;
-      const waitMs = snap.scrollHeight > 12000 ? 150 : 300;
+      const deepProfile = this.overnightMode?.getDeepProfile();
+      const stepPx = deepProfile?.enabled
+        ? deepProfile.scrollStepPx
+        : snap.scrollHeight > 12000
+          ? 650
+          : 400;
+      const waitMs = deepProfile?.enabled
+        ? deepProfile.scrollDelayMs
+        : snap.scrollHeight > 12000
+          ? 150
+          : 300;
       currentOffset = snap.scrollTop + stepPx;
       await this.scrollModalContainerTo(page, currentOffset);
       await this.interruptibleSleep(waitMs);
@@ -1539,39 +1550,71 @@ export class YanoljaService {
     contentType: string;
   }> {
     const candidates = this.resolveOriginalYanoljaUrl(rawUrl);
+    const deepProfile = this.overnightMode?.getDeepProfile();
+    const maxOuterRetries = deepProfile?.enabled ? deepProfile.downloadRetries : 1;
     let lastError = 'Không tải được ảnh';
 
-    for (const candidate of candidates) {
-      try {
-        const res = await axios.get<ArrayBuffer>(candidate, {
-          responseType: 'arraybuffer',
-          timeout: 25000,
-          maxRedirects: 5,
-          signal: this.abortController?.signal,
-          headers: {
-            Referer: 'https://nol.yanolja.com/',
-            Origin: 'https://nol.yanolja.com',
-            Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-          },
-          validateStatus: (s) => s >= 200 && s < 300,
-        });
+    for (let retry = 0; retry < maxOuterRetries; retry++) {
+      for (const candidate of candidates) {
+        try {
+          const res = await axios.get<ArrayBuffer>(candidate, {
+            responseType: 'arraybuffer',
+            timeout: 25000,
+            maxRedirects: 5,
+            signal: this.abortController?.signal,
+            headers: {
+              Referer: 'https://nol.yanolja.com/',
+              Origin: 'https://nol.yanolja.com',
+              Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+              'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+            },
+            validateStatus: (s) => s >= 200 && s < 300,
+          });
 
-        const contentType = String(res.headers['content-type'] || '');
-        const buffer = Buffer.from(res.data);
-        if (buffer.length < 1024) {
-          lastError = `File quá nhỏ (${buffer.length} bytes)`;
-          continue;
+          const contentType = String(res.headers['content-type'] || '');
+          const buffer = Buffer.from(res.data);
+          if (buffer.length < 1024) {
+            lastError = `File quá nhỏ (${buffer.length} bytes)`;
+            continue;
+          }
+          if (contentType && /text\/html|application\/json/i.test(contentType)) {
+            lastError = `Phản hồi không phải ảnh (${contentType})`;
+            continue;
+          }
+          if (deepProfile?.sharpIntegrityVerify && this.overnightMode) {
+            const vRes = await this.overnightMode.verifyImageWithSharp(buffer, {
+              minWidth: deepProfile.sharpMinWidthPx || 300,
+              minHeight: 150,
+            });
+            if (!vRes.ok) {
+              lastError = vRes.reason || 'Ảnh hỏng khi giải mã sharp';
+              continue;
+            }
+          }
+          return { buffer, resolvedUrl: candidate, contentType };
+        } catch (err) {
+          if (this.abortController?.signal.aborted) throw err;
+          lastError = err instanceof Error ? err.message : String(err);
+          if (
+            deepProfile?.enabled &&
+            this.overnightMode?.isNetworkError(err)
+          ) {
+            await this.overnightMode.waitForNetworkRecovery(
+              'NOL Yanolja',
+              this.abortController?.signal,
+              undefined,
+              (msg) => this.addLog('warn', msg),
+            );
+          }
         }
-        if (contentType && /text\/html|application\/json/i.test(contentType)) {
-          lastError = `Phản hồi không phải ảnh (${contentType})`;
-          continue;
-        }
-        return { buffer, resolvedUrl: candidate, contentType };
-      } catch (err) {
-        if (this.abortController?.signal.aborted) throw err;
-        lastError = err instanceof Error ? err.message : String(err);
+      }
+      if (retry + 1 < maxOuterRetries && !this.abortController?.signal.aborted) {
+        const backoff = Math.min(
+          deepProfile?.downloadBackoffMaxMs || 60_000,
+          1000 * Math.pow(2, retry),
+        );
+        await this.interruptibleSleep(backoff);
       }
     }
 
@@ -1609,6 +1652,8 @@ export class YanoljaService {
   ) {
     const batchOptions = options.batchOptions;
     const capturedPayloads: any[] = [];
+    const overnightKey = `yanolja_${job.jobId}`;
+    this.overnightMode?.registerActiveJob(overnightKey, `Tải Yanolja: ${job.url}`);
 
     try {
       this.updateStep('Đang mở cửa sổ Google Chrome thật (headless: false)...');
@@ -1952,7 +1997,9 @@ export class YanoljaService {
         });
 
         const urlList = Array.from(rawGroup.urls.values());
-        await this.runWithConcurrency(urlList, 6, async (imgUrl, itemIdx) => {
+        const dlConcurrency = this.overnightMode?.isOvernightEnabled() ? 1 : 6;
+        let processedCount = 0;
+        await this.runWithConcurrency(urlList, dlConcurrency, async (imgUrl, itemIdx) => {
           const indexNum = startSeq + itemIdx;
           try {
             const { buffer, resolvedUrl, contentType } =
@@ -1994,6 +2041,11 @@ export class YanoljaService {
                 : desiredFileName;
             const destPath = path.join(groupDir, fileName);
             await fs.promises.writeFile(destPath, outBuffer);
+            processedCount += 1;
+            await this.overnightMode?.maybeFlushMemory(
+              processedCount,
+              this.abortController?.signal,
+            );
 
             const downloadedItem: YanoljaDownloadedImage = {
               index: indexNum,
@@ -2126,6 +2178,7 @@ export class YanoljaService {
         });
       }
     } finally {
+      this.overnightMode?.unregisterActiveJob(overnightKey);
       if (this.activeContext) {
         await this.activeContext.close().catch(() => undefined);
         this.activeContext = null;

@@ -10,6 +10,7 @@ import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
 import { AiHubService } from '../ai-hub/ai-hub.service';
 import { runInBatches } from '../common/concurrency.util';
+import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import { GeminiClientService } from './gemini-client.service';
 import { SceneClassifierGateway } from './scene-classifier.gateway';
 import {
@@ -499,6 +500,7 @@ export class SceneClassifierService {
     private readonly geminiClient: GeminiClientService,
     @Optional() private readonly activityLog?: ActivityLogService,
     @Optional() private readonly aiHub?: AiHubService,
+    @Optional() private readonly overnightMode?: OvernightModeService,
   ) {}
 
   getStatus() {
@@ -1255,6 +1257,10 @@ export class SceneClassifierService {
 
     const startedAt = Date.now();
     const rootFolderName = path.basename(resolvedRoot);
+    this.overnightMode?.registerActiveJob(
+      `scene_${scanId}`,
+      `Phân loại không gian: ${rootFolderName}`,
+    );
 
     try {
       const imagePaths = await this.collectImageFiles(resolvedRoot);
@@ -1516,6 +1522,7 @@ export class SceneClassifierService {
       }
       throw err;
     } finally {
+      this.overnightMode?.unregisterActiveJob(`scene_${scanId}`);
       this.isScanning = false;
       this.activeScanId = '';
       this.cancelRequested = false;
@@ -1528,7 +1535,11 @@ export class SceneClassifierService {
    * - Đóng gói 16 ảnh / request, xoay vòng đa model Tầng 1 -> Tầng 2, concurrency = 3
    * - Tự đánh dấu ảnh rác/quảng cáo (j=1) & fallback riêng từng lô lỗi sang Local AI
    */
-  private async compressForGemini(filePath: string): Promise<{
+  private async compressForGemini(
+    filePath: string,
+    maxPx = 320,
+    quality = 68,
+  ): Promise<{
     width: number;
     height: number;
     jpegBuffer: Buffer;
@@ -1542,8 +1553,8 @@ export class SceneClassifierService {
       .toColorspace('srgb')
       .flatten({ background: '#ffffff' })
       .removeAlpha()
-      .resize(320, 320, { fit: 'inside', withoutEnlargement: true })
-      .jpeg({ quality: 68, mozjpeg: true })
+      .resize(maxPx, maxPx, { fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality, mozjpeg: true })
       .toBuffer();
     return { width, height, jpegBuffer };
   }
@@ -1574,14 +1585,19 @@ export class SceneClassifierService {
     }
 
     const total = imagePaths.length;
-    const batchSize = 16;
-    const concurrency = 3;
+    const deepProfile = this.overnightMode?.getDeepProfile();
+    const isOvernight = Boolean(deepProfile?.enabled);
+    const batchSize = isOvernight ? deepProfile!.sceneBatchSize : 16;
+    const concurrency = isOvernight ? deepProfile!.geminiConcurrency : 3;
+    const resizePx = isOvernight ? deepProfile!.sceneResizePx : 320;
+    const jpegQ = isOvernight ? deepProfile!.sceneJpegQuality : 68;
     const batches: Array<{ startIdx: number; paths: string[] }> = [];
     for (let i = 0; i < total; i += batchSize) {
       batches.push({ startIdx: i, paths: imagePaths.slice(i, i + batchSize) });
     }
 
     const resultsByIdx = new Array<ClassifiedImageItem>(total);
+    const primaryModelByIdx = new Array<string>(total);
     let processedCount = 0;
     let congestionSwitchCount = 0;
     const usedShortLabels = new Set<string>();
@@ -1640,7 +1656,11 @@ export class SceneClassifierService {
         try {
           const stat = await fs.promises.stat(filePath);
           sizeBytes = stat.size;
-          const compressed = await this.compressForGemini(filePath);
+          const compressed = await this.compressForGemini(
+            filePath,
+            resizePx,
+            jpegQ,
+          );
           width = compressed.width;
           height = compressed.height;
           jpegBuffer = compressed.jpegBuffer;
@@ -1672,6 +1692,7 @@ export class SceneClassifierService {
         .filter((x) => x.entry.jpegBuffer !== null);
 
       let parsedMap = new Map<number, CompactDecodedRow>();
+      let batchModelId = '';
 
       if (validForGemini.length > 0) {
         const parts: unknown[] = [
@@ -1717,6 +1738,7 @@ export class SceneClassifierService {
                 },
               });
           usedShortLabels.add(resp.shortLabel || resp.model);
+          batchModelId = resp.model;
           parsedMap = decodeCompactGeminiRows(resp.json, preparedEntries.length);
         } catch (err) {
           this.logger.warn(
@@ -1734,6 +1756,7 @@ export class SceneClassifierService {
         const geminiHit = parsedMap.get(localIdx);
 
         if (geminiHit) {
+          primaryModelByIdx[entry.globalIdx] = batchModelId;
           const runnerUp: SceneCategoryKey =
             geminiHit.cat === 'other' ? 'public_areas' : 'other';
 
@@ -1830,9 +1853,144 @@ export class SceneClassifierService {
         }
 
         processedCount += 1;
+        await this.overnightMode?.maybeFlushMemory(processedCount);
         const elapsedSec = Math.max(0.1, (Date.now() - loopStart) / 1000);
         const speed = Number((processedCount / elapsedSec).toFixed(1));
-        const activeList = Array.from(usedShortLabels);
+        // Dual-Model Consensus trong Chế độ Chạy Kỹ Xuyên Đêm:
+    // Kiểm chứng chéo bằng Model thứ 2 độc lập cho ảnh độ tự tin < 0.90 hoặc nghi vấn rác/chữ/decor
+    if (
+      isOvernight &&
+      deepProfile?.dualModelConsensus &&
+      !this.cancelRequested &&
+      (this.aiHub || this.geminiClient.hasAnyActiveKey(geminiApiKey))
+    ) {
+      const suspectIndices: number[] = [];
+      for (let idx = 0; idx < resultsByIdx.length; idx++) {
+        const it = resultsByIdx[idx];
+        if (!it) continue;
+        if (
+          it.confidence < deepProfile.dualModelConfidenceThreshold ||
+          it.isRejected ||
+          Boolean(it.rejectReason) ||
+          it.category === 'other'
+        ) {
+          suspectIndices.push(idx);
+        }
+      }
+
+      if (suspectIndices.length > 0) {
+        this.gateway.emitProgress({
+          scanId,
+          phase: 'gemini_refining',
+          modelName: buildRotatingLabel(),
+          activeModels: Array.from(usedShortLabels),
+          congestionCount: congestionSwitchCount,
+          processed: total,
+          total,
+          percent: 98,
+          imagesPerSecond: 0,
+          message: `🔎 [Xuyên Đêm • Dual-Model Consensus] Đang kiểm chứng chéo ${suspectIndices.length} ảnh nghi vấn/confidence <90% bằng Model #2 @ 640px...`,
+        });
+
+        for (let i = 0; i < suspectIndices.length; i += 3) {
+          if (this.cancelRequested) break;
+          const chunkIndices = suspectIndices.slice(i, i + 3);
+          const excludeSet = new Set<string>();
+          const buffers: Array<{ globalIdx: number; jpegBuffer: Buffer }> = [];
+          for (const gIdx of chunkIndices) {
+            const it = resultsByIdx[gIdx];
+            if (!it) continue;
+            if (primaryModelByIdx[gIdx]) excludeSet.add(primaryModelByIdx[gIdx]);
+            try {
+              const comp = await this.compressForGemini(it.filePath, 640, 85);
+              buffers.push({ globalIdx: gIdx, jpegBuffer: comp.jpegBuffer });
+            } catch {
+              // ignore
+            }
+          }
+          if (buffers.length === 0) continue;
+
+          const cParts: unknown[] = [
+            { text: buildUltraCompactPrompt(buffers.length) },
+          ];
+          buffers.forEach((b, lIdx) => {
+            cParts.push({ text: `[${lIdx}]` });
+            cParts.push({
+              inlineData: {
+                mimeType: 'image/jpeg',
+                data: b.jpegBuffer.toString('base64'),
+              },
+            });
+          });
+
+          try {
+            const resp2 = this.aiHub
+              ? await this.aiHub.generateJsonForWorkflow(
+                  'step2_scene_classify',
+                  cParts,
+                  {
+                    profile: 'vision_precision',
+                    preferTier: 2,
+                    excludeModels: Array.from(excludeSet),
+                    apiKey: geminiApiKey || undefined,
+                    timeoutMs: 25_000,
+                    maxAttempts: 10,
+                    temperature: 0,
+                    maxOutputTokens: 600,
+                    disableThinking: true,
+                  },
+                )
+              : await this.geminiClient.generateJsonContent(cParts, {
+                  preferTier: 2,
+                  excludeModels: Array.from(excludeSet),
+                  apiKey: geminiApiKey || undefined,
+                  timeoutMs: 25_000,
+                  maxAttempts: 10,
+                  temperature: 0,
+                  maxOutputTokens: 600,
+                  disableThinking: true,
+                });
+            usedShortLabels.add(`${resp2.shortLabel || resp2.model}(V2)`);
+            const map2 = decodeCompactGeminiRows(resp2.json, buffers.length);
+            buffers.forEach((b, lIdx) => {
+              const hit2 = map2.get(lIdx);
+              const target = resultsByIdx[b.globalIdx];
+              if (!hit2 || !target) return;
+              // Đồng thuận 2 model:
+              // - Nếu Model 1 & Model 2 đồng ý loại hoặc giữ -> tăng confidence & đồng bộ category
+              // - Nếu Model 1 loại nhầm (conf < 0.85) nhưng Model 2 chấm phòng sạch rõ ràng (conf >= 0.85) -> cứu ảnh lại & đánh dấu needsReview
+              if (target.isRejected && !hit2.isRejected && hit2.conf >= 0.85) {
+                target.isRejected = false;
+                target.isJunk = false;
+                target.rejectReason = undefined;
+                target.category = hit2.cat;
+                target.confidence = Number(((target.confidence + hit2.conf) / 2).toFixed(4));
+                target.needsReview = true;
+                target.engine = 'local_plus_gemini';
+              } else if (!target.isRejected && hit2.isRejected && hit2.conf >= 0.88) {
+                target.isRejected = true;
+                target.isJunk = true;
+                target.rejectReason = hit2.rejectReason;
+                target.needsReview = true;
+                target.engine = 'local_plus_gemini';
+              } else if (!target.isRejected && !hit2.isRejected && hit2.conf > target.confidence) {
+                target.category = hit2.cat;
+                target.confidence = Number(((target.confidence + hit2.conf) / 2).toFixed(4));
+              }
+            });
+          } catch (err2) {
+            this.logger.debug(
+              `Dual-Model Consensus batch skipped: ${
+                err2 instanceof Error ? err2.message : String(err2)
+              }`,
+            );
+          }
+          await this.overnightMode?.maybeFlushMemory(i + 1);
+        }
+      }
+    }
+
+    const activeList = Array.from(usedShortLabels);
         const rotatingText =
           activeList.length > 0 ? activeList.join(', ') : 'Đang phân bổ';
 
@@ -1865,6 +2023,140 @@ export class SceneClassifierService {
       },
     );
     await Promise.all(workers);
+
+    // Dual-Model Consensus trong Chế độ Chạy Kỹ Xuyên Đêm:
+    // Kiểm chứng chéo bằng Model thứ 2 độc lập cho ảnh độ tự tin < 0.90 hoặc nghi vấn rác/chữ/decor
+    if (
+      isOvernight &&
+      deepProfile?.dualModelConsensus &&
+      !this.cancelRequested &&
+      (this.aiHub || this.geminiClient.hasAnyActiveKey(geminiApiKey))
+    ) {
+      const suspectIndices: number[] = [];
+      for (let idx = 0; idx < resultsByIdx.length; idx++) {
+        const it = resultsByIdx[idx];
+        if (!it) continue;
+        if (
+          it.confidence < deepProfile.dualModelConfidenceThreshold ||
+          it.isRejected ||
+          Boolean(it.rejectReason) ||
+          it.category === 'other'
+        ) {
+          suspectIndices.push(idx);
+        }
+      }
+
+      if (suspectIndices.length > 0) {
+        this.gateway.emitProgress({
+          scanId,
+          phase: 'gemini_refining',
+          modelName: buildRotatingLabel(),
+          activeModels: Array.from(usedShortLabels),
+          congestionCount: congestionSwitchCount,
+          processed: total,
+          total,
+          percent: 98,
+          imagesPerSecond: 0,
+          message: `🔎 [Xuyên Đêm • Dual-Model Consensus] Đang kiểm chứng chéo ${suspectIndices.length} ảnh nghi vấn/confidence <90% bằng Model #2 @ 640px...`,
+        });
+
+        for (let i = 0; i < suspectIndices.length; i += 3) {
+          if (this.cancelRequested) break;
+          const chunkIndices = suspectIndices.slice(i, i + 3);
+          const excludeSet = new Set<string>();
+          const buffers: Array<{ globalIdx: number; jpegBuffer: Buffer }> = [];
+          for (const gIdx of chunkIndices) {
+            const it = resultsByIdx[gIdx];
+            if (!it) continue;
+            if (primaryModelByIdx[gIdx]) excludeSet.add(primaryModelByIdx[gIdx]);
+            try {
+              const comp = await this.compressForGemini(it.filePath, 640, 85);
+              buffers.push({ globalIdx: gIdx, jpegBuffer: comp.jpegBuffer });
+            } catch {
+              // ignore
+            }
+          }
+          if (buffers.length === 0) continue;
+
+          const cParts: unknown[] = [
+            { text: buildUltraCompactPrompt(buffers.length) },
+          ];
+          buffers.forEach((b, lIdx) => {
+            cParts.push({ text: `[${lIdx}]` });
+            cParts.push({
+              inlineData: {
+                mimeType: 'image/jpeg',
+                data: b.jpegBuffer.toString('base64'),
+              },
+            });
+          });
+
+          try {
+            const resp2 = this.aiHub
+              ? await this.aiHub.generateJsonForWorkflow(
+                  'step2_scene_classify',
+                  cParts,
+                  {
+                    profile: 'vision_precision',
+                    preferTier: 2,
+                    excludeModels: Array.from(excludeSet),
+                    apiKey: geminiApiKey || undefined,
+                    timeoutMs: 25_000,
+                    maxAttempts: 10,
+                    temperature: 0,
+                    maxOutputTokens: 600,
+                    disableThinking: true,
+                  },
+                )
+              : await this.geminiClient.generateJsonContent(cParts, {
+                  preferTier: 2,
+                  excludeModels: Array.from(excludeSet),
+                  apiKey: geminiApiKey || undefined,
+                  timeoutMs: 25_000,
+                  maxAttempts: 10,
+                  temperature: 0,
+                  maxOutputTokens: 600,
+                  disableThinking: true,
+                });
+            usedShortLabels.add(`${resp2.shortLabel || resp2.model}(V2)`);
+            const map2 = decodeCompactGeminiRows(resp2.json, buffers.length);
+            buffers.forEach((b, lIdx) => {
+              const hit2 = map2.get(lIdx);
+              const target = resultsByIdx[b.globalIdx];
+              if (!hit2 || !target) return;
+              // Đồng thuận 2 model:
+              // - Nếu Model 1 & Model 2 đồng ý loại hoặc giữ -> tăng confidence & đồng bộ category
+              // - Nếu Model 1 loại nhầm (conf < 0.85) nhưng Model 2 chấm phòng sạch rõ ràng (conf >= 0.85) -> cứu ảnh lại & đánh dấu needsReview
+              if (target.isRejected && !hit2.isRejected && hit2.conf >= 0.85) {
+                target.isRejected = false;
+                target.isJunk = false;
+                target.rejectReason = undefined;
+                target.category = hit2.cat;
+                target.confidence = Number(((target.confidence + hit2.conf) / 2).toFixed(4));
+                target.needsReview = true;
+                target.engine = 'local_plus_gemini';
+              } else if (!target.isRejected && hit2.isRejected && hit2.conf >= 0.88) {
+                target.isRejected = true;
+                target.isJunk = true;
+                target.rejectReason = hit2.rejectReason;
+                target.needsReview = true;
+                target.engine = 'local_plus_gemini';
+              } else if (!target.isRejected && !hit2.isRejected && hit2.conf > target.confidence) {
+                target.category = hit2.cat;
+                target.confidence = Number(((target.confidence + hit2.conf) / 2).toFixed(4));
+              }
+            });
+          } catch (err2) {
+            this.logger.debug(
+              `Dual-Model Consensus batch skipped: ${
+                err2 instanceof Error ? err2.message : String(err2)
+              }`,
+            );
+          }
+          await this.overnightMode?.maybeFlushMemory(i + 1);
+        }
+      }
+    }
 
     const activeList = Array.from(usedShortLabels);
     const rotatingSummary =

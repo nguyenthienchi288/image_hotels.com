@@ -3,11 +3,13 @@ import {
   Injectable,
   Logger,
   OnModuleDestroy,
+  Optional,
 } from '@nestjs/common';
 import axios from 'axios';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import {
   AiGenerateJsonOptions,
   AiGenerateJsonResult,
@@ -270,7 +272,9 @@ export class AiHubService implements OnModuleDestroy {
   private globalInFlight = 0;
   private globalWaiters: Array<() => void> = [];
 
-  constructor() {
+  constructor(
+    @Optional() private readonly overnightMode?: OvernightModeService,
+  ) {
     this.settings = this.loadOrSeedSettings();
     this.loadLedger();
     this.syncKeyRecordsToLegacyStore();
@@ -763,9 +767,14 @@ export class AiHubService implements OnModuleDestroy {
   private getDynamicSpacingMs(spec: AiModelSpec): number {
     const softCap = this.getDynamicSoftCapRpm(spec);
     const baseSpacing = Math.round(60_000 / Math.max(1, softCap));
+    const overnightMultiplier = this.overnightMode?.isOvernightEnabled()
+      ? 2.0
+      : 1;
     return Math.max(
       400,
-      Math.round(baseSpacing * this.settings.loadBalancer.pacingScale),
+      Math.round(
+        baseSpacing * this.settings.loadBalancer.pacingScale * overnightMultiplier,
+      ),
     );
   }
 
@@ -819,17 +828,24 @@ export class AiHubService implements OnModuleDestroy {
 
   private getSpecsForRequest(options?: AiGenerateJsonOptions): AiModelSpec[] {
     const disabled = new Set(this.settings.loadBalancer.disabledModels || []);
+    const excluded = new Set(options?.excludeModels || []);
     const profile: AiTaskProfile =
       options?.profile ||
       (options?.taskType === 'text' ? 'text_fast' : 'vision_bulk');
 
-    const candidateSpecs = AI_HUB_MODEL_SPECS.filter((m) => {
+    const baseMatching = AI_HUB_MODEL_SPECS.filter((m) => {
       if (disabled.has(m.id)) return false;
       if (profile === 'text_fast' || options?.taskType === 'text') {
         return m.group === 'text_only' || m.group === 'vision_lite';
       }
       return m.taskType === 'vision';
     });
+
+    const nonExcluded =
+      excluded.size > 0
+        ? baseMatching.filter((m) => !excluded.has(m.id))
+        : baseMatching;
+    const candidateSpecs = nonExcluded.length > 0 ? nonExcluded : baseMatching;
 
     // If user disabled all specs for the requested subset, fall back to enabled specs
     if (candidateSpecs.length === 0) {
@@ -857,11 +873,18 @@ export class AiHubService implements OnModuleDestroy {
     return this.settings.loadBalancer.strategy;
   }
 
+  private getEffectiveConcurrencyCap(): number {
+    if (this.overnightMode?.isOvernightEnabled()) {
+      return 1;
+    }
+    return Math.max(
+      1,
+      Math.min(8, this.settings.loadBalancer.globalMaxConcurrency),
+    );
+  }
+
   private async acquireGlobalConcurrency(signal?: AbortSignal): Promise<void> {
-    while (
-      this.globalInFlight >=
-      Math.max(1, Math.min(8, this.settings.loadBalancer.globalMaxConcurrency))
-    ) {
+    while (this.globalInFlight >= this.getEffectiveConcurrencyCap()) {
       if (signal?.aborted) {
         throw new Error('Tiến trình gọi Gemini đã bị hủy.');
       }
@@ -887,10 +910,7 @@ export class AiHubService implements OnModuleDestroy {
 
   private releaseGlobalConcurrency(): void {
     this.globalInFlight = Math.max(0, this.globalInFlight - 1);
-    const cap = Math.max(
-      1,
-      Math.min(8, this.settings.loadBalancer.globalMaxConcurrency),
-    );
+    const cap = this.getEffectiveConcurrencyCap();
     while (this.globalWaiters.length > 0 && this.globalInFlight < cap) {
       const next = this.globalWaiters.shift();
       next?.();
@@ -913,7 +933,10 @@ export class AiHubService implements OnModuleDestroy {
     const isTextTask =
       options?.profile === 'text_fast' || options?.taskType === 'text';
 
-    for (let waitRound = 0; waitRound < 8; waitRound++) {
+    const isOvernight = Boolean(this.overnightMode?.isOvernightEnabled());
+    const maxWaitRounds = isOvernight ? 24 : 8;
+
+    for (let waitRound = 0; waitRound < maxWaitRounds; waitRound++) {
       if (options?.signal?.aborted) return null;
       this.ensureCurrentDayLedger();
 
@@ -1062,9 +1085,16 @@ export class AiHubService implements OnModuleDestroy {
         return { slot: chosen, key };
       }
 
-      const waitMs = Number.isFinite(earliestWaitMs)
+      let waitMs = Number.isFinite(earliestWaitMs)
         ? Math.min(2500, Math.max(180, Math.ceil(earliestWaitMs)))
         : 1000;
+      if (isOvernight && earliestWaitMs >= 5000 && waitRound >= 1) {
+        waitMs = Math.min(120_000, Math.max(65_000, Math.ceil(earliestWaitMs)));
+        this.overnightMode?.recordQuotaWait();
+        this.logger.warn(
+          `[Overnight AI Hub] Tất cả Keys/Models tạm chạm giới hạn phút — ngủ chờ ${Math.round(waitMs / 1000)}s để hồi hạn mức...`,
+        );
+      }
       await this.sleepAbortable(waitMs, options?.signal);
     }
 
@@ -1468,6 +1498,20 @@ export class AiHubService implements OnModuleDestroy {
               } catch (err) {
                 if (options?.signal?.aborted) {
                   throw new Error('Tiến trình gọi Gemini đã bị hủy.');
+                }
+                if (
+                  this.overnightMode?.isOvernightEnabled() &&
+                  this.overnightMode.isNetworkError(err)
+                ) {
+                  const recovered =
+                    await this.overnightMode.waitForNetworkRecovery(
+                      'Gemini API Hub',
+                      options?.signal,
+                    );
+                  if (recovered) {
+                    subTry = Math.max(-1, subTry - 1);
+                    continue;
+                  }
                 }
                 const { status, message, retryAfterSec, isTimeout } =
                   this.extractErrorInfo(err);

@@ -5,6 +5,7 @@ import { AiHubModule } from './ai-hub/ai-hub.module';
 import { GoogleFlowModule } from './google-flow/google-flow.module';
 import { ImageToolsModule } from './image-tools/image-tools.module';
 import { NaverMapModule } from './naver-map/naver-map.module';
+import { OvernightModeModule } from './overnight-mode/overnight-mode.module';
 import { ScraperModule } from './scraper/scraper.module';
 import { StayBatchModule } from './stay-batch/stay-batch.module';
 import { YanoljaModule } from './yanolja/yanolja.module';
@@ -12,6 +13,7 @@ import { YanoljaModule } from './yanolja/yanolja.module';
 @Module({
   imports: [
     AiHubModule,
+    OvernightModeModule,
     ActivityLogModule,
     ScraperModule,
     ImageToolsModule,

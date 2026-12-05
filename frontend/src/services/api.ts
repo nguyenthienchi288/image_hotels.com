@@ -79,6 +79,11 @@ import {
   UpdatePromptTemplatePayload,
   WorkspaceImageFile,
   YanoljaJobState,
+  OvernightSettings,
+  OvernightStepKey,
+  OvernightSyncPayload,
+  OvernightTestJiggleResult,
+  MorningReport,
 } from '../types';
 
 export const DEFAULT_HOTELS_URL =
@@ -2077,6 +2082,167 @@ export async function markBeddingPhotoAsPass(
         res,
         'Không đánh dấu đạt chuẩn được cho ảnh này.',
       ),
+    );
+  }
+  return res.json();
+}
+
+// ==================== OVERNIGHT DEEP MODE & MOUSE JIGGLER API ====================
+
+export function createOvernightModeSocket(): Socket {
+  return io('/overnight-mode', {
+    path: '/socket.io',
+    transports: ['websocket', 'polling'],
+  });
+}
+
+export async function getOvernightModeStatus(): Promise<OvernightSyncPayload> {
+  const res = await fetch('/api/overnight-mode/status');
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(
+        res,
+        'Không tải được trạng thái Chế độ Chạy Kỹ Xuyên Đêm.',
+      ),
+    );
+  }
+  return res.json();
+}
+
+export async function updateOvernightSettings(
+  payload: Partial<OvernightSettings>,
+): Promise<OvernightSyncPayload> {
+  const res = await fetch('/api/overnight-mode/settings', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(
+        res,
+        'Không cập nhật được cấu hình Chế độ Xuyên Đêm.',
+      ),
+    );
+  }
+  return res.json();
+}
+
+export async function testOvernightMouseJiggle(): Promise<OvernightTestJiggleResult> {
+  const res = await fetch('/api/overnight-mode/test-mouse-jiggle', {
+    method: 'POST',
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(
+        res,
+        'Không thể chạy thử rê chuột chống màn hình chờ Windows.',
+      ),
+    );
+  }
+  return res.json();
+}
+
+export async function addOvernightQueueItem(payload: {
+  folderPath: string;
+  displayName?: string;
+  steps?: OvernightStepKey[];
+  flowUrl?: string;
+  useGeminiAiClassify?: boolean;
+  dedupeThreshold?: number;
+}): Promise<OvernightSyncPayload> {
+  const res = await fetch('/api/overnight-mode/queue/items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(
+        res,
+        'Không thêm được thư mục vào Hàng đợi Xuyên Đêm.',
+      ),
+    );
+  }
+  return res.json();
+}
+
+export async function removeOvernightQueueItem(
+  id: string,
+): Promise<OvernightSyncPayload> {
+  const res = await fetch(
+    `/api/overnight-mode/queue/items/${encodeURIComponent(id)}`,
+    { method: 'DELETE' },
+  );
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không xóa được dự án khỏi hàng đợi.'),
+    );
+  }
+  return res.json();
+}
+
+export async function startOvernightQueue(
+  resumeFromCheckpoint = true,
+): Promise<OvernightSyncPayload> {
+  const res = await fetch('/api/overnight-mode/queue/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ resumeFromCheckpoint }),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không khởi chạy được Hàng đợi Xuyên Đêm.'),
+    );
+  }
+  return res.json();
+}
+
+export async function stopOvernightQueue(): Promise<OvernightSyncPayload> {
+  const res = await fetch('/api/overnight-mode/queue/stop', {
+    method: 'POST',
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không dừng được Hàng đợi Xuyên Đêm.'),
+    );
+  }
+  return res.json();
+}
+
+export async function resetOvernightCheckpoint(): Promise<OvernightSyncPayload> {
+  const res = await fetch('/api/overnight-mode/queue/reset-checkpoint', {
+    method: 'POST',
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không đặt lại được checkpoint hàng đợi.'),
+    );
+  }
+  return res.json();
+}
+
+export async function getMorningReports(): Promise<MorningReport[]> {
+  const res = await fetch('/api/overnight-mode/reports');
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không tải được Báo cáo Buổi sáng.'),
+    );
+  }
+  return res.json();
+}
+
+export async function openOvernightOutputFolder(
+  folderPath: string,
+): Promise<{ opened: boolean; path: string }> {
+  const res = await fetch('/api/overnight-mode/open-folder', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ folderPath }),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không mở được thư mục thành phẩm.'),
     );
   }
   return res.json();

@@ -14,6 +14,8 @@ import { ActivityLogService } from '../activity-log/activity-log.service';
 import { AiHubService } from '../ai-hub/ai-hub.service';
 import { pLimit, runWithConcurrencyPool } from '../common/concurrency.util';
 import { GeminiClientService } from '../image-tools/gemini-client.service';
+import { KeepAwakeJigglerService } from '../overnight-mode/keep-awake-jiggler.service';
+import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import { AgodaSorterGateway } from './agoda-sorter.gateway';
 import { AgodaSectionKind, AgodaSorterLogEntry } from './agoda-sorter.types';
 import {
@@ -110,6 +112,8 @@ export class BeddingAuditorService {
     private readonly offlineAnalyzer: OfflineBeddingAnalyzer,
     @Optional() private readonly activityLog?: ActivityLogService,
     @Optional() private readonly aiHub?: AiHubService,
+    @Optional() private readonly overnightMode?: OvernightModeService,
+    @Optional() private readonly keepAwake?: KeepAwakeJigglerService,
   ) {
     this.gateway.registerBeddingAuditProvider(() => this.getState());
   }
@@ -1222,7 +1226,12 @@ export class BeddingAuditorService {
       return;
     }
 
-    const BATCH_SIZE = 8;
+    const isOvernight = Boolean(this.overnightMode?.isOvernightEnabled());
+    const deepProfile = this.overnightMode?.getDeepProfile();
+    const BATCH_SIZE = isOvernight ? deepProfile?.beddingBatchSize || 2 : 8;
+    const pass1Concurrency = isOvernight ? deepProfile?.geminiConcurrency || 1 : 4;
+    const pass1Px = isOvernight ? deepProfile?.beddingResizePx || 1024 : 640;
+    const pass1Q = isOvernight ? deepProfile?.beddingJpegQuality || 88 : 78;
     const batches: Array<{ batchIndex: number; indices: number[] }> = [];
     for (let start = 0; start < items.length; start += BATCH_SIZE) {
       const indices: number[] = [];
@@ -1237,8 +1246,8 @@ export class BeddingAuditorService {
     let doneBatches = 0;
     let hybridFilteredNonBed = 0;
 
-    // PASS 1 (640px Q78, 8 photos/request, concurrency=4 across 48 slots)
-    await runWithConcurrencyPool(batches, 4, async (batch) => {
+    // PASS 1 (ban ngày: 640px/8 ảnh; ban đêm: 1024px/2 ảnh tuần tự)
+    await runWithConcurrencyPool(batches, pass1Concurrency, async (batch) => {
       this.checkStop();
 
       const preparedImages = await Promise.all(
@@ -1247,8 +1256,8 @@ export class BeddingAuditorService {
             this.downloadAndNormalizeHighResJpeg(
               items[globalIdx],
               signal,
-              640,
-              78,
+              pass1Px,
+              pass1Q,
             ),
           ),
         ),
@@ -1468,13 +1477,13 @@ export class BeddingAuditorService {
 
     this.checkStop();
 
-    // PASS 2: Second-Pass Verification for every suspected item scored < 85
+    // PASS 2: Second-Pass Verification (ở Chế độ Xuyên Đêm, kiểm chứng cả các ảnh nghi ngờ < 90 hoặc phòng ngủ bằng Model Flash độc lập)
     const suspectIndices: number[] = [];
     items.forEach((it, idx) => {
       if (
         it.hasBed &&
         (it.status === 'fail_wrinkled' || it.status === 'warn_wavy') &&
-        it.flatnessScore < 85
+        it.flatnessScore < (isOvernight ? 90 : 85)
       ) {
         suspectIndices.push(idx);
       }
@@ -1483,7 +1492,7 @@ export class BeddingAuditorService {
     if (suspectIndices.length > 0) {
       this.addLog(
         'info',
-        `🔎 [Xác minh Vòng 2] Kiểm chứng lại ${suspectIndices.length} ảnh nghi ngờ ở độ phân giải 960px (ưu tiên Flash đầy đủ Tier 2) để loại bỏ lỗi nhận nhầm ánh đèn vàng / độ phồng gối...`,
+        `🔎 [Xác minh Vòng 2] Kiểm chứng lại ${suspectIndices.length} ảnh nghi ngờ ở độ phân giải ${isOvernight ? '1024px' : '960px'} (ưu tiên Flash đầy đủ Tier 2) để loại bỏ lỗi nhận nhầm ánh đèn vàng / độ phồng gối...`,
       );
 
       const PASS2_BATCH_SIZE = 2;
@@ -1498,7 +1507,10 @@ export class BeddingAuditorService {
       let verifiedCount = 0;
       let clearedFalsePositives = 0;
 
-      await runWithConcurrencyPool(pass2Batches, 3, async (batch) => {
+      await runWithConcurrencyPool(
+        pass2Batches,
+        isOvernight ? 1 : 3,
+        async (batch) => {
         this.checkStop();
 
         const hdBuffers = await Promise.all(
@@ -1507,8 +1519,8 @@ export class BeddingAuditorService {
               this.downloadAndNormalizeHighResJpeg(
                 items[globalIdx],
                 signal,
-                960,
-                86,
+                isOvernight ? 1024 : 960,
+                isOvernight ? 88 : 86,
               ),
             ),
           ),
@@ -1575,6 +1587,9 @@ export class BeddingAuditorService {
           });
 
           try {
+            const firstPassModels = validEntries
+              .map((e) => items[e.globalIdx]?.modelUsed?.trim())
+              .filter(Boolean) as string[];
             const resp = this.aiHub
               ? await this.aiHub.generateJsonForWorkflow(
                   'tool_agoda_sorter_audit',
@@ -1583,6 +1598,7 @@ export class BeddingAuditorService {
                     profile: 'vision_precision',
                     apiKey: apiKey || undefined,
                     preferTier: 2,
+                    excludeModels: isOvernight ? firstPassModels : undefined,
                     timeoutMs: 25_000,
                     maxAttempts: 10,
                     temperature: 0,
@@ -2486,6 +2502,7 @@ export class BeddingAuditorService {
 
           if (!clickInfo) continue;
 
+          await this.keepAwake?.pauseJiggleFor(3000);
           await session.page.mouse
             .move(clickInfo.hoverX, clickInfo.hoverY)
             .catch(() => undefined);

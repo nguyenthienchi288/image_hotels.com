@@ -9,6 +9,7 @@ import {
   GeminiClientService,
 } from '../image-tools/gemini-client.service';
 import { SceneClassifierService } from '../image-tools/scene-classifier.service';
+import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import {
   NaverMapCategoryKey,
   PinterestSearchResponse,
@@ -204,6 +205,7 @@ export class PinterestSearchService implements OnModuleDestroy {
     private readonly geminiClient: GeminiClientService,
     @Optional() private readonly sceneClassifier?: SceneClassifierService,
     @Optional() private readonly aiHub?: AiHubService,
+    @Optional() private readonly overnightMode?: OvernightModeService,
   ) {}
 
   async onModuleDestroy(): Promise<void> {
@@ -396,9 +398,15 @@ export class PinterestSearchService implements OnModuleDestroy {
       });
       await page.waitForTimeout(1800);
 
-      for (let i = 0; i < 2; i++) {
+      const scrollLoops = this.overnightMode?.isOvernightEnabled()
+        ? this.overnightMode.getDeepProfile().pinterestScrollCount
+        : 2;
+      const scrollWaitMs = this.overnightMode?.isOvernightEnabled()
+        ? this.overnightMode.getDeepProfile().pinterestScrollWaitMs
+        : 850;
+      for (let i = 0; i < scrollLoops; i++) {
         await page.evaluate(() => window.scrollBy(0, 1200)).catch(() => undefined);
-        await page.waitForTimeout(850);
+        await page.waitForTimeout(scrollWaitMs);
       }
 
       // Đọc thêm __PWS_DATA__ / relay scripts + DOM img[src*="i.pinimg.com"]
@@ -853,6 +861,12 @@ export class PinterestSearchService implements OnModuleDestroy {
     const activeIndices: number[] = [];
     const compressedForGemini: Array<{ idx: number; base64: string }> = [];
 
+    const deepProfile = this.overnightMode?.getDeepProfile();
+    const isOvernight = Boolean(deepProfile?.enabled);
+    const resizePx = isOvernight ? deepProfile!.wideShotResizePx : 320;
+    const jpegQ = isOvernight ? deepProfile!.wideShotJpegQuality : 68;
+    const maxGeminiCandidates = isOvernight ? Math.min(20, candidates.length) : 12;
+
     for (let i = 0; i < candidates.length; i++) {
       try {
         const meta = await sharp(candidates[i].buffer).metadata();
@@ -873,14 +887,14 @@ export class PinterestSearchService implements OnModuleDestroy {
         }
 
         activeIndices.push(i);
-        if (compressedForGemini.length < 12) {
+        if (compressedForGemini.length < maxGeminiCandidates) {
           const thumb = await sharp(candidates[i].buffer)
             .rotate()
             .toColorspace('srgb')
             .flatten({ background: '#ffffff' })
             .removeAlpha()
-            .resize(320, 320, { fit: 'inside', withoutEnlargement: true })
-            .jpeg({ quality: 68, mozjpeg: true })
+            .resize(resizePx, resizePx, { fit: 'inside', withoutEnlargement: true })
+            .jpeg({ quality: jpegQ, mozjpeg: true })
             .toBuffer();
           compressedForGemini.push({
             idx: i,
@@ -969,6 +983,80 @@ export class PinterestSearchService implements OnModuleDestroy {
             matchedAny = true;
           }
           if (matchedAny) {
+            // Vòng 2 trong Chế độ Chạy Kỹ Xuyên Đêm: lọc kiểm chứng chéo lại toàn bộ ứng viên đã giữ ở 640px để sạch bóng đồ ăn/text
+            if (isOvernight) {
+              const pass1Model = resp.model;
+              const survivors = compressedForGemini.filter(
+                (item) => results[item.idx]?.keep,
+              );
+              if (survivors.length > 0) {
+                try {
+                  const strictPrompt =
+                    `STRICT PASS 2 AUDIT for venue wide architectural shots 0..${survivors.length - 1}.\n` +
+                    `Reject (k=0) ANY close-up food dish, beverage/coffee cup, plated dessert, hanging text sign/menu/poster, or flower vase closeup.\n` +
+                    `Keep (k=1) ONLY genuine wide-angle interior architecture or exterior storefront building shots.\n` +
+                    `Reply ONLY JSON array: [{"i":0,"k":1,"s":90,"r":"verified_wide"}].`;
+                  const strictParts: unknown[] = [{ text: strictPrompt }];
+                  survivors.forEach((sItem, sIdx) => {
+                    strictParts.push({ text: `[${sIdx}]` });
+                    strictParts.push({
+                      inlineData: { mimeType: 'image/jpeg', data: sItem.base64 },
+                    });
+                  });
+                  const resp2 = this.aiHub
+                    ? await this.aiHub.generateJsonForWorkflow(
+                        'tool_naver_pinterest_wide',
+                        strictParts,
+                        {
+                          profile: 'vision_precision',
+                          preferTier: 2,
+                          excludeModels: pass1Model ? [pass1Model] : undefined,
+                          apiKey: apiKey || undefined,
+                          timeoutMs: 22_000,
+                          temperature: 0,
+                          maxOutputTokens: 500,
+                          disableThinking: true,
+                        },
+                      )
+                    : await this.geminiClient.generateJsonContent(strictParts, {
+                        preferTier: 2,
+                        excludeModels: pass1Model ? [pass1Model] : undefined,
+                        apiKey,
+                        timeoutMs: 22_000,
+                        temperature: 0,
+                        maxOutputTokens: 500,
+                        disableThinking: true,
+                      });
+                  const parsed2 = Array.isArray(resp2.json)
+                    ? resp2.json
+                    : extractJsonFromGeminiText(resp2.rawText);
+                  if (Array.isArray(parsed2)) {
+                    for (const row2 of parsed2) {
+                      const rec2 = row2 as Record<string, unknown>;
+                      const sIdx = Number(rec2?.i);
+                      if (
+                        !Number.isInteger(sIdx) ||
+                        sIdx < 0 ||
+                        sIdx >= survivors.length
+                      ) {
+                        continue;
+                      }
+                      const origIdx2 = survivors[sIdx].idx;
+                      const keep2 = rec2?.k === 1 || rec2?.k === true;
+                      if (!keep2) {
+                        results[origIdx2] = {
+                          keep: false,
+                          score: Number(rec2?.s ?? 20),
+                          reason: String(rec2?.r || 'pass2_strict_reject').slice(0, 40),
+                        };
+                      }
+                    }
+                  }
+                } catch {
+                  // keep Pass 1 result if Pass 2 verification skips
+                }
+              }
+            }
             return results;
           }
         }

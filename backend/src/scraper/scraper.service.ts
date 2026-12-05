@@ -13,6 +13,7 @@ import {
   resolveAppProfileDir,
 } from '../common/chrome-profile.util';
 import { FolderTranslatorService } from '../image-tools/folder-translator.service';
+import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import { ScraperGateway } from './scraper.gateway';
 import {
   AutoRenameConfig,
@@ -63,6 +64,7 @@ export class ScraperService {
     private readonly gateway: ScraperGateway,
     private readonly folderTranslator: FolderTranslatorService,
     @Optional() private readonly activityLog?: ActivityLogService,
+    @Optional() private readonly overnightMode?: OvernightModeService,
   ) {
     fs.mkdirSync(this.downloadsRoot, { recursive: true });
     fs.mkdirSync(this.chromeProfileDir, { recursive: true });
@@ -506,6 +508,8 @@ export class ScraperService {
   ) {
     let context: BrowserContext | null = null;
     const signal = this.abortController?.signal;
+    const overnightKey = `hotels_${job.jobId}`;
+    this.overnightMode?.registerActiveJob(overnightKey, `Tải Hotels.com: ${job.url}`);
 
     try {
       context = await this.launchPersistentBrowser(headless);
@@ -797,7 +801,13 @@ export class ScraperService {
           imagesForTab.length,
         ).fill(null);
 
-        await runWithConcurrency(imagesForTab, 5, async (img, idx) => {
+        const deepProfile = this.overnightMode?.getDeepProfile();
+        const dlConcurrency = deepProfile?.enabled
+          ? deepProfile.downloadConcurrency
+          : 5;
+        let processedInTab = 0;
+
+        await runWithConcurrency(imagesForTab, dlConcurrency, async (img, idx) => {
           if (signal?.aborted) return;
           const seq = startSeq + idx;
           const makeFileName = (ext: string) =>
@@ -840,9 +850,31 @@ export class ScraperService {
                 normalizedUrl,
                 destPath,
                 signal,
-                2,
-                { convertToJpg, jpegQuality: 92 },
+                deepProfile?.enabled ? deepProfile.downloadRetries : 2,
+                {
+                  convertToJpg,
+                  jpegQuality: 92,
+                  verifyWithSharp: Boolean(deepProfile?.sharpIntegrityVerify),
+                  minWidthPx: deepProfile?.sharpMinWidthPx || 300,
+                  backoffMaxMs: deepProfile?.downloadBackoffMaxMs || 5000,
+                  onNetworkRecoveryWait: async (err) => {
+                    if (
+                      this.overnightMode?.isOvernightEnabled() &&
+                      this.overnightMode.isNetworkError(err)
+                    ) {
+                      return this.overnightMode.waitForNetworkRecovery(
+                        'Hotels.com',
+                        signal,
+                        undefined,
+                        (msg) => this.addLog('warn', msg),
+                      );
+                    }
+                    return false;
+                  },
+                },
               );
+              processedInTab += 1;
+              await this.overnightMode?.maybeFlushMemory(processedInTab, signal);
               sizeBytes = res.sizeBytes;
               finalExt = res.ext;
               if (finalExt !== '.jpg') {
@@ -998,6 +1030,7 @@ export class ScraperService {
         });
       }
     } finally {
+      this.overnightMode?.unregisterActiveJob(overnightKey);
       this.manualResumeResolver = null;
       if (this.activeContext) {
         await this.activeContext.close().catch(() => undefined);
@@ -1233,16 +1266,22 @@ export class ScraperService {
           });
         }
       } else {
+        const deepProfile = this.overnightMode?.getDeepProfile();
+        const stepPx = deepProfile?.enabled ? deepProfile.scrollStepPx : 380;
+        const waitMs = deepProfile?.enabled ? deepProfile.scrollDelayMs : 350;
         await page
-          .evaluate((sel) => {
-            const container = document.querySelector(sel);
-            if (container) {
-              container.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
-              container.scrollBy({ top: 380, behavior: 'smooth' });
-            }
-          }, sheetSel)
+          .evaluate(
+            ({ sel, step }) => {
+              const container = document.querySelector(sel);
+              if (container) {
+                container.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+                container.scrollBy({ top: step, behavior: 'smooth' });
+              }
+            },
+            { sel: sheetSel, step: stepPx },
+          )
           .catch(() => undefined);
-        await page.waitForTimeout(350);
+        await page.waitForTimeout(waitMs);
       }
 
       this.addLog('info', `Đã kiểm tra tab [${i + 1}/${tabCount}]: "${tabName}"`);
@@ -1255,16 +1294,23 @@ export class ScraperService {
     page: Page,
     sheetSel: string,
   ): Promise<ScrapedImage[]> {
+    const deepProfile = this.overnightMode?.getDeepProfile();
+    const stepPx = deepProfile?.enabled ? deepProfile.scrollStepPx : 500;
+    const waitMs = deepProfile?.enabled ? deepProfile.scrollDelayMs : 200;
+
     await page
-      .evaluate(async (sel) => {
-        const el = document.querySelector(sel) || document.documentElement;
-        const maxScroll = el.scrollHeight || 2000;
-        for (let y = 0; y <= maxScroll; y += 500) {
-          el.scrollTo(0, y);
-          await new Promise((r) => setTimeout(r, 200));
-        }
-        el.scrollTo(0, 0);
-      }, sheetSel)
+      .evaluate(
+        async ({ sel, step, delay }) => {
+          const el = document.querySelector(sel) || document.documentElement;
+          const maxScroll = el.scrollHeight || 2000;
+          for (let y = 0; y <= maxScroll; y += step) {
+            el.scrollTo(0, y);
+            await new Promise((r) => setTimeout(r, delay));
+          }
+          el.scrollTo(0, 0);
+        },
+        { sel: sheetSel, step: stepPx, delay: waitMs },
+      )
       .catch(() => undefined);
 
     await page.waitForTimeout(500);

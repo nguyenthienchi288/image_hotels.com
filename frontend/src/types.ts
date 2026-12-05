@@ -1865,3 +1865,171 @@ export interface AiHubTestKeysResponse {
   results: AiHubKeyHealthResult[];
   telemetry: AiHubTelemetry;
 }
+
+// ==================== OVERNIGHT DEEP MODE & KEEP-AWAKE JIGGLER ====================
+
+export type OvernightJiggleActivationMode =
+  | 'always_when_enabled'
+  | 'only_when_jobs_active';
+
+export type OvernightStepKey =
+  | 'prepare_jpg'
+  | 'dedupe'
+  | 'scene_classify'
+  | 'rename_en'
+  | 'google_flow_ultra';
+
+export interface OvernightSettings {
+  overnightModeEnabled: boolean;
+  jigglerEnabled: boolean;
+  jiggleIntervalSec: number;
+  jiggleActivationMode: OvernightJiggleActivationMode;
+  sendVirtualF15Key: boolean;
+  sharpCacheMemoryMb: number;
+  autoWaitWifiRecovery: boolean;
+  maxWifiRecoveryMinutes: number;
+  updatedAt: number;
+}
+
+export interface OvernightJigglerStatus {
+  workerRunning: boolean;
+  workerPid: number | null;
+  parentPid: number;
+  lastJiggleAt: number | null;
+  totalJigglesCount: number;
+  skippedUserActiveCount: number;
+  pausedByCdpLockUntil: number;
+  lastIdleMsBeforeJiggle: number | null;
+  lastIdleMsAfterJiggle: number | null;
+  lastError?: string;
+  activeJobsCount: number;
+  executionStateFlagsApplied: boolean;
+}
+
+export interface OvernightTestJiggleResult {
+  ok: boolean;
+  message: string;
+  startX: number;
+  startY: number;
+  endX: number;
+  endY: number;
+  lastInputIdleMs: number;
+  sentCount?: number;
+  win32Error?: number;
+  cursorOk?: boolean;
+  durationMs: number;
+  executedAt: number;
+}
+
+export interface OvernightActiveJobInfo {
+  key: string;
+  label: string;
+  startedAt: number;
+}
+
+export interface OvernightFlaggedItem {
+  id: string;
+  folderName: string;
+  step: string;
+  filePath?: string;
+  fileName?: string;
+  reason: string;
+  timestamp: number;
+}
+
+export interface OvernightQueueFolderItem {
+  id: string;
+  folderPath: string;
+  displayName: string;
+  enabled: boolean;
+  steps: OvernightStepKey[];
+  flowUrl?: string;
+  useGeminiAiClassify?: boolean;
+  dedupeThreshold?: number;
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
+  currentStep?: OvernightStepKey | null;
+  completedSteps: OvernightStepKey[];
+  outputDirPath?: string;
+  inputImagesCount?: number;
+  outputImagesCount?: number;
+  startedAt?: number;
+  completedAt?: number;
+  error?: string;
+}
+
+export interface OvernightLogEntry {
+  id: string;
+  timestamp: number;
+  level: 'info' | 'success' | 'warn' | 'error';
+  message: string;
+}
+
+export interface OvernightQueueState {
+  queueId: string;
+  status: 'idle' | 'running' | 'stopping' | 'completed' | 'stopped' | 'error';
+  currentItemIndex: number;
+  currentStepLabel: string;
+  items: OvernightQueueFolderItem[];
+  startedAt: number;
+  completedAt?: number;
+  networkRecoveriesCount: number;
+  flowAutoRetriesCount: number;
+  quotaWaitCount: number;
+  flaggedItems: OvernightFlaggedItem[];
+  logs: OvernightLogEntry[];
+}
+
+export interface MorningReportProjectSummary {
+  folderPath: string;
+  displayName: string;
+  outputDirPath: string;
+  status: 'completed' | 'failed' | 'skipped' | 'stopped';
+  inputCount: number;
+  outputCount: number;
+  completedSteps: OvernightStepKey[];
+  durationSec: number;
+  error?: string;
+}
+
+export interface MorningReport {
+  reportId: string;
+  createdAt: number;
+  startedAt: number;
+  completedAt: number;
+  totalDurationSec: number;
+  status: 'completed' | 'stopped' | 'partial_error';
+  jigglesTriggered: number;
+  networkRecoveriesCount: number;
+  flowAutoRetriesCount: number;
+  quotaWaitCount: number;
+  projects: MorningReportProjectSummary[];
+  flaggedItems: OvernightFlaggedItem[];
+  summaryText: string;
+}
+
+export interface OvernightSyncPayload {
+  settings: OvernightSettings;
+  deepProfile: {
+    enabled: boolean;
+    scrollStepPx: number;
+    scrollDelayMs: number;
+    downloadConcurrency: number;
+    downloadRetries: number;
+    sceneBatchSize: number;
+    sceneResizePx: number;
+    sceneJpegQuality: number;
+    dualModelConsensus: boolean;
+    flowMaxWaitSec: number;
+    flowGenRetries: number;
+    verifyFlow2kStrict: boolean;
+    agodaDragPauseMs: number;
+    beddingBatchSize: number;
+    beddingResizePx: number;
+    wideShotPasses: number;
+  };
+  jiggler: OvernightJigglerStatus;
+  activeJobs: OvernightActiveJobInfo[];
+  queue: OvernightQueueState;
+  latestReport: MorningReport | null;
+  reports: MorningReport[];
+}

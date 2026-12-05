@@ -9,6 +9,7 @@ import {
   FolderClock,
   History,
   MapPin,
+  Moon,
   Sparkles,
   Wand2,
   Wifi,
@@ -28,6 +29,7 @@ import { ImageToJpgConverter } from './components/ImageToJpgConverter';
 import { LiveMonitor } from './components/LiveMonitor';
 import { NanoBananaApiStudio } from './components/NanoBananaApiStudio';
 import { NaverMapScraper } from './components/NaverMapScraper';
+import { OvernightControlModal } from './components/OvernightControlModal';
 import { ProgressPanel } from './components/ProgressPanel';
 import { SceneClassifier } from './components/SceneClassifier';
 import { StayBatchDownloader } from './components/StayBatchDownloader';
@@ -35,16 +37,20 @@ import { StorageCleanupModal } from './components/StorageCleanupModal';
 import { ToastContainer } from './components/ToastContainer';
 import { YanoljaDownloader } from './components/YanoljaDownloader';
 import { AI_HUB_UI_CONFIG } from './config/aiHubUiConfig';
+import { OVERNIGHT_MODE_UI_CONFIG } from './config/overnightModeConfig';
 import { AiHubProvider, useAiHub } from './context/AiHubContext';
 import {
   continueAfterVerification,
+  createOvernightModeSocket,
   createScraperSocket,
   DEFAULT_HOTELS_URL,
   fetchHotelFilesForRenamer,
+  getOvernightModeStatus,
   getScrapeStatus,
   listDownloadedHotels,
   startScrape,
   stopScrape,
+  updateOvernightSettings,
 } from './services/api';
 import {
   AutoRenameConfig,
@@ -52,6 +58,7 @@ import {
   DownloadSourceTab,
   JobState,
   LogEntry,
+  OvernightSyncPayload,
   ProcessSubTab,
   RenamerHandoffBatch,
   TabProgress,
@@ -84,6 +91,10 @@ export function App() {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [cleanupOpen, setCleanupOpen] = useState(false);
+  const [overnightOpen, setOvernightOpen] = useState(false);
+  const [overnightState, setOvernightState] =
+    useState<OvernightSyncPayload | null>(null);
+  const [overnightBusy, setOvernightBusy] = useState(false);
   const [step3Tab, setStep3Tab] = useState<'api-studio' | 'chrome-flow'>(
     'chrome-flow',
   );
@@ -152,6 +163,15 @@ export function App() {
       })
       .catch(() => undefined);
 
+    getOvernightModeStatus()
+      .then(setOvernightState)
+      .catch(() => undefined);
+
+    const overnightSocket = createOvernightModeSocket();
+    overnightSocket.on('overnight:sync', (payload: OvernightSyncPayload) => {
+      if (payload) setOvernightState(payload);
+    });
+
     const socket = createScraperSocket();
 
     socket.on('connect', () => setConnected(true));
@@ -213,8 +233,35 @@ export function App() {
 
     return () => {
       socket.disconnect();
+      overnightSocket.disconnect();
     };
   }, [refreshDownloadedHotels]);
+
+  const handleToggleOvernightQuick = async () => {
+    const nextEnabled = !(overnightState?.settings?.overnightModeEnabled ?? false);
+    setOvernightBusy(true);
+    try {
+      const next = await updateOvernightSettings({
+        overnightModeEnabled: nextEnabled,
+      });
+      setOvernightState(next);
+      pushToast(
+        nextEnabled ? 'success' : 'info',
+        nextEnabled
+          ? '🌙 Đã BẬT Chế độ Chạy Kỹ Xuyên Đêm + Win32 Chống màn hình chờ ASUS/Windows!'
+          : '☀️ Đã TẮT Chế độ Xuyên Đêm — đã ngắt rê chuột nền và trả về tốc độ ban ngày.',
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : 'Không thay đổi được trạng thái Chế độ Xuyên Đêm.',
+      );
+    } finally {
+      setOvernightBusy(false);
+    }
+  };
 
   const handleStart = async () => {
     setUiError(null);
@@ -445,6 +492,44 @@ export function App() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center overflow-hidden rounded-full border border-slate-200 bg-white shadow-xs">
+                <button
+                  type="button"
+                  disabled={overnightBusy}
+                  onClick={handleToggleOvernightQuick}
+                  title={
+                    overnightState?.settings?.overnightModeEnabled
+                      ? OVERNIGHT_MODE_UI_CONFIG.header.toggleOnTooltip
+                      : OVERNIGHT_MODE_UI_CONFIG.header.toggleOffTooltip
+                  }
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-bold transition cursor-pointer disabled:opacity-60 ${
+                    overnightState?.settings?.overnightModeEnabled
+                      ? 'bg-indigo-600 text-white hover:bg-indigo-700'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <Moon className="h-3.5 w-3.5 shrink-0" />
+                  <span className="sm:hidden">
+                    {overnightState?.settings?.overnightModeEnabled
+                      ? OVERNIGHT_MODE_UI_CONFIG.header.toggleOnMobileLabel
+                      : OVERNIGHT_MODE_UI_CONFIG.header.toggleOffLabel}
+                  </span>
+                  <span className="hidden sm:inline">
+                    {overnightState?.settings?.overnightModeEnabled
+                      ? OVERNIGHT_MODE_UI_CONFIG.header.toggleOnLabel
+                      : OVERNIGHT_MODE_UI_CONFIG.header.toggleOffLabel}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOvernightOpen(true)}
+                  title={OVERNIGHT_MODE_UI_CONFIG.header.openModalTooltip}
+                  className="border-l border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 cursor-pointer"
+                >
+                  {OVERNIGHT_MODE_UI_CONFIG.header.openModalButton}
+                </button>
+              </div>
+
               <AiHubHeaderButton />
 
               <button
@@ -874,6 +959,15 @@ export function App() {
       <StorageCleanupModal
         open={cleanupOpen}
         onClose={() => setCleanupOpen(false)}
+        onNotify={pushToast}
+      />
+
+      <OvernightControlModal
+        open={overnightOpen}
+        onClose={() => setOvernightOpen(false)}
+        state={overnightState}
+        downloadedHotels={downloadedHotels}
+        onStateUpdated={setOvernightState}
         onNotify={pushToast}
       />
 

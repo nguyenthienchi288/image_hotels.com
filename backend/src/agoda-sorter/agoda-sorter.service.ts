@@ -22,6 +22,8 @@ import {
   resolveAppProfileDir,
 } from '../common/chrome-profile.util';
 import { GeminiClientService } from '../image-tools/gemini-client.service';
+import { KeepAwakeJigglerService } from '../overnight-mode/keep-awake-jiggler.service';
+import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import {
   AgodaSorterCacheService,
   CachedAgodaPhotoClassification,
@@ -189,6 +191,8 @@ export class AgodaSorterService {
     private readonly cacheService: AgodaSorterCacheService,
     @Optional() private readonly activityLog?: ActivityLogService,
     @Optional() private readonly aiHub?: AiHubService,
+    @Optional() private readonly overnightMode?: OvernightModeService,
+    @Optional() private readonly keepAwake?: KeepAwakeJigglerService,
   ) {
     this.gateway.registerStateProvider(() => this.getSyncPayload());
   }
@@ -4027,6 +4031,7 @@ export class AgodaSorterService {
       );
 
       // Thao tác chuột chuẩn xác: tâm dưới/giữa thẻ nguồn -> nhích 10px -> thả nửa trái (0.28) hoặc nửa phải (0.72) -> giữ yên 150ms
+      await this.keepAwake?.pauseJiggleFor(3500);
       await this.withSafePage(session, `Kéo thả vị trí #${targetIdx + 1}`, async (page) => {
         await page.mouse.move(pt.startX, pt.startY);
         await page.mouse.down();
@@ -4651,6 +4656,7 @@ export class AgodaSorterService {
     },
   ): Promise<void> {
     const page = session.page;
+    await this.keepAwake?.pauseJiggleFor(3500);
     let sx = Math.round(pt.startX);
     let sy = Math.round(pt.startY);
     if (cardMeta?.srcRect) {
@@ -5053,10 +5059,13 @@ export class AgodaSorterService {
           });
         }
 
-        // Chờ DOM Agoda phản hồi (450-650ms) và kiểm tra Modal cảnh báo ngay sau khi kéo
-        await this.interruptibleSleep(
-          !this.state.warningModalDismissed ? 550 : 380,
-        );
+        // Chờ DOM Agoda phản hồi (450-650ms ngày, 1200ms xuyên đêm để chắc chắn Agoda hiện "Đã lưu thứ tự.")
+        const settleWaitMs = this.overnightMode?.isOvernightEnabled()
+          ? this.overnightMode.getDeepProfile().agodaDragPauseMs
+          : !this.state.warningModalDismissed
+            ? 550
+            : 380;
+        await this.interruptibleSleep(settleWaitMs);
         const modalRes = await this.dismissAgodaSortWarningModal(session.page);
         if (modalRes.found) {
           modalInterceptedAny = true;
@@ -5313,6 +5322,7 @@ export class AgodaSorterService {
       cardPair.vh - 40,
       Math.max(150, cardPair.srcRect.top + cardPair.srcRect.height * 0.6),
     );
+    await this.keepAwake?.pauseJiggleFor(3000);
     await page.mouse.move(hoverX, hoverY, { steps: 6 });
     await this.interruptibleSleep(450);
 
@@ -5610,6 +5620,11 @@ export class AgodaSorterService {
     sectionKind: AgodaSectionKind,
   ): Promise<void> {
     let session: AgodaSessionHandle | null = null;
+    const overnightKey = `agoda_apply_${Date.now()}`;
+    this.overnightMode?.registerActiveJob(
+      overnightKey,
+      `Sắp xếp ảnh Agoda [${sectionTitle}]`,
+    );
     try {
       const conn = await this.connectOrOpenAgodaPage({
         cdpUrl: dto?.cdpUrl,
@@ -6113,23 +6128,26 @@ export class AgodaSorterService {
         await waitServerSaveSettled();
         let audit = await readCurrentAudit();
 
-        // TẦNG 4 FINAL AUDIT & REPAIR: Sửa nốt bất kỳ vị trí lệch nào (nếu có) bằng Teleport 3 điểm
+        // TẦNG 4 FINAL AUDIT & REPAIR: Sửa nốt bất kỳ vị trí lệch nào (nếu có)
         let repairPass = 0;
+        const maxRepairPasses = this.overnightMode?.isOvernightEnabled()
+          ? this.overnightMode.getDeepProfile().agodaMaxRepairPasses
+          : 2;
         const MAX_REPAIR_PREF_REWINDS = 15;
         while (
           audit.exactMatches < audit.total &&
           !aiSortLocked &&
-          repairPass < 2
+          repairPass < maxRepairPasses
         ) {
           repairPass += 1;
           const firstMismatch = audit.mismatchedIndices[0] ?? 0;
           this.addLog(
             'warn',
-            `🔧 [Vòng sửa bù ${repairPass}/2] Đối chiếu còn ${audit.mismatchedIndices.length} vị trí lệch (bắt đầu từ #${
+            `🔧 [Vòng sửa bù ${repairPass}/${maxRepairPasses}] Đối chiếu còn ${audit.mismatchedIndices.length} vị trí lệch (bắt đầu từ #${
               firstMismatch + 1
             }) — đang chỉnh khớp 100%...`,
           );
-          this.state.step = `🔧 [Vòng sửa bù ${repairPass}/2] Đang chỉnh ${audit.mismatchedIndices.length} vị trí còn lệch...`;
+          this.state.step = `🔧 [Vòng sửa bù ${repairPass}/${maxRepairPasses}] Đang chỉnh ${audit.mismatchedIndices.length} vị trí còn lệch...`;
           this.emitState();
 
           let prefixRewindCount = 0;
@@ -6315,6 +6333,7 @@ export class AgodaSorterService {
       this.addLog('error', msg);
       this.emitState();
     } finally {
+      this.overnightMode?.unregisterActiveJob(overnightKey);
       await this.cleanupStaleIsolationDom(session?.page).catch(() => undefined);
       await this.clearAnyDeviceMetricsOverride(session).catch(() => undefined);
       this.activePage = null;

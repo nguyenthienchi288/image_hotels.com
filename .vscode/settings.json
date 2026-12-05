@@ -1,0 +1,23 @@
+{
+  "chat.agent.sandbox.network.allowLocalNetwork": true,
+  "files.watcherExclude": {
+    "**/.git/objects/**": true,
+    "**/node_modules/**": true,
+    "**/dist/**": true,
+    "**/downloads/**": true,
+    "**/*chrome-profile*/**": true,
+    "**/.models-cache/**": true,
+    "**/backend/data/**": true,
+    "**/_raw_backup/**": true,
+    "**/hotels.txt": true
+  },
+  "search.exclude": {
+    "**/node_modules": true,
+    "**/dist": true,
+    "**/downloads": true,
+    "**/*chrome-profile*": true,
+    "**/.models-cache": true,
+    "**/backend/data": true,
+    "**/hotels.txt": true
+  }
+}

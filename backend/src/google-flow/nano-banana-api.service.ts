@@ -10,6 +10,7 @@ import * as path from 'path';
 import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
 import { AiHubService } from '../ai-hub/ai-hub.service';
+import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import {
   GeminiClientService,
   GeminiProviderType,
@@ -129,6 +130,7 @@ export class NanoBananaApiService {
     private readonly promptLibrary: PromptLibraryService,
     @Optional() private readonly activityLog?: ActivityLogService,
     @Optional() private readonly aiHub?: AiHubService,
+    @Optional() private readonly overnightMode?: OvernightModeService,
   ) {
     this.gateway.registerApiStudioStateProvider(() => this.getState());
   }
@@ -1437,6 +1439,20 @@ export class NanoBananaApiService {
           this.state.config.jpegQuality,
         );
 
+        if (this.overnightMode?.isOvernightEnabled()) {
+          const check = await this.overnightMode.verifyImageWithSharp(
+            finalBuffer,
+            {
+              minWidth: Math.min(targetDim.width, 1920),
+              requireHorizontal16x9: task.aspectRatio === '16:9',
+              flow2kCheck: true,
+            },
+          );
+          if (!check.ok) {
+            throw new Error(`Hậu kiểm sharp 2K không đạt: ${check.reason}`);
+          }
+        }
+
         await fs.promises.mkdir(path.dirname(outputFilePath), {
           recursive: true,
         });
@@ -1529,15 +1545,25 @@ export class NanoBananaApiService {
       }
     };
 
+    const isOvernight = Boolean(this.overnightMode?.isOvernightEnabled());
+    const effectiveConcurrency = isOvernight
+      ? 1
+      : Math.min(this.state.config.concurrency, tasks.length);
+    this.overnightMode?.registerActiveJob(
+      'nano_banana_api',
+      `Nano Banana 2K: ${path.basename(this.state.rootDirPath)}`,
+    );
+
     try {
       const workers = Array.from(
-        { length: Math.min(this.state.config.concurrency, tasks.length) },
+        { length: effectiveConcurrency },
         async () => {
           while (true) {
             if (this.stopRequested || this.state.budgetStopped) return;
             const idx = cursor++;
             if (idx >= tasks.length) return;
             await runOneTask(tasks[idx]);
+            await this.overnightMode?.maybeFlushMemory(idx + 1);
           }
         },
       );
@@ -1580,6 +1606,7 @@ export class NanoBananaApiService {
       this.addLog('error', msg);
       this.emitState();
     } finally {
+      this.overnightMode?.unregisterActiveJob('nano_banana_api');
       this.activeAbortController = null;
     }
   }
