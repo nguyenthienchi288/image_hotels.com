@@ -799,6 +799,8 @@ export interface YanoljaJobState {
 
 // ==================== NAVER MAP NEARBY TYPES ====================
 
+export type NearbyMapProvider = 'google' | 'naver';
+
 export type NaverMapPresetCategory =
   | 'restaurants'
   | 'cafes'
@@ -827,10 +829,15 @@ export interface NaverMapBuildingOrigin {
   lat: number;
   lng: number;
   placeId?: string;
+  provider?: NearbyMapProvider;
+  formattedAddress?: string;
 }
 
 export interface StartNaverMapPayload {
   mode: NaverMapScanMode;
+  mapProvider?: NearbyMapProvider;
+  radiusKm?: number;
+  countryOrCityHint?: string;
   buildingQuery?: string;
   referenceBuilding?: string;
   directUrl?: string;
@@ -860,6 +867,7 @@ export interface NaverMapCdpStatus {
   cdpUrl: string;
   allTabsCount: number;
   naverTabs: NaverMapCdpTab[];
+  googleTabs?: NaverMapCdpTab[];
   message: string;
 }
 
@@ -878,7 +886,7 @@ export interface NaverMapPhoto {
   sizeBytes: number;
   sizeKB: number;
   isOfficial: boolean;
-  source?: 'pinterest' | 'naver';
+  source?: 'pinterest' | 'naver' | 'google_maps';
   wideShotTag?: string;
   sourcePinUrl?: string;
 }
@@ -905,8 +913,11 @@ export interface NaverMapPlace {
   businessHours?: string;
   descriptionKo?: string;
   summaryVi?: string;
+  mapProvider?: NearbyMapProvider;
   naverUrl: string;
   naverDirectionsUrl?: string;
+  googleMapsUrl?: string;
+  googleDirectionsUrl?: string;
   folderPath: string;
   lat?: number;
   lng?: number;
@@ -927,6 +938,9 @@ export interface NaverMapJobState {
   jobId: string;
   status: NaverMapJobStatus;
   mode: NaverMapScanMode;
+  mapProvider?: NearbyMapProvider;
+  radiusKm?: number;
+  countryOrCityHint?: string;
   buildingQuery: string;
   parsedInputKeyword?: string;
   buildingNameEn: string;
@@ -943,6 +957,7 @@ export interface NaverMapJobState {
   totalPhotosSaved: number;
   pinterestPhotosCount?: number;
   naverPhotosCount?: number;
+  googlePhotosCount?: number;
   filteredOutCloseupCount?: number;
   places: NaverMapPlace[];
   logs: NaverMapLogEntry[];
@@ -991,6 +1006,8 @@ export interface PinterestSearchRequest {
   addressEn?: string;
   addressKo?: string;
   buildingQuery?: string;
+  cityRegionHint?: string;
+  mapProvider?: NearbyMapProvider;
   categoryKey?: NaverMapCategoryKey;
   limit?: number;
   wideShotOnly?: boolean;

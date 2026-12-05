@@ -19,6 +19,7 @@ import {
   AddCustomPinterestPlaceDto,
   AddPinterestPhotosToPlaceDto,
   FinalizeNaverMapDto,
+  NearbyMapProvider,
   PinterestSearchRequest,
   RestoreNaverMapSelectionDto,
   RestorePlacePhotosDto,
@@ -39,8 +40,13 @@ export class NaverMapController {
   }
 
   @Post('open-chrome')
-  openChrome(@Body() body?: { cdpUrl?: string }) {
-    return this.naverMapService.openNaverMapOnChrome(body?.cdpUrl);
+  openChrome(
+    @Body() body?: { cdpUrl?: string; mapProvider?: NearbyMapProvider },
+  ) {
+    return this.naverMapService.openNaverMapOnChrome(
+      body?.cdpUrl,
+      body?.mapProvider,
+    );
   }
 
   @Get('status')
@@ -148,6 +154,7 @@ export class NaverMapController {
     body: {
       jobId?: string;
       referenceBuilding: string;
+      mapProvider?: NearbyMapProvider;
       cdpUrl?: string;
       autoLaunchChrome?: boolean;
     },

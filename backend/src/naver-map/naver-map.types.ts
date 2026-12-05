@@ -1,3 +1,5 @@
+export type NearbyMapProvider = 'google' | 'naver';
+
 export type NaverMapPresetCategory =
   | 'restaurants'
   | 'cafes'
@@ -26,9 +28,13 @@ export interface NaverMapBuildingOrigin {
   lat: number;
   lng: number;
   placeId?: string;
+  formattedAddress?: string;
+  cityRegionHint?: string;
+  mapProvider?: NearbyMapProvider;
 }
 
 export interface StartNaverMapDto {
+  mapProvider?: NearbyMapProvider;
   mode: NaverMapScanMode;
   buildingQuery?: string;
   referenceBuilding?: string;
@@ -37,6 +43,8 @@ export interface StartNaverMapDto {
   customKeyword?: string;
   maxPlacesPerCategory?: number;
   maxPhotosPerPlace?: number;
+  radiusKm?: number;
+  countryOrCityHint?: string;
   preferOfficialPhotos?: boolean;
   preferPinterestWidePhotos?: boolean;
   wideShotOnly?: boolean;
@@ -59,6 +67,7 @@ export interface NaverMapCdpStatus {
   cdpUrl: string;
   allTabsCount: number;
   naverTabs: NaverMapCdpTab[];
+  googleTabs?: NaverMapCdpTab[];
   message: string;
 }
 
@@ -77,7 +86,7 @@ export interface NaverMapPhoto {
   sizeBytes: number;
   sizeKB: number;
   isOfficial: boolean;
-  source?: 'pinterest' | 'naver';
+  source?: 'pinterest' | 'naver' | 'google_maps';
   wideShotTag?: string;
   sourcePinUrl?: string;
 }
@@ -86,6 +95,7 @@ export interface NaverMapPlace {
   placeId: string;
   indexInCategory: number;
   selected: boolean;
+  mapProvider?: NearbyMapProvider;
   categoryKey: NaverMapCategoryKey;
   categoryGroupEn: string;
   categoryGroupVi: string;
@@ -106,6 +116,8 @@ export interface NaverMapPlace {
   summaryVi?: string;
   naverUrl: string;
   naverDirectionsUrl?: string;
+  googleMapsUrl?: string;
+  googleDirectionsUrl?: string;
   folderPath: string;
   lat?: number;
   lng?: number;
@@ -124,11 +136,14 @@ export interface NaverMapLogEntry {
 
 export interface NaverMapJobState {
   jobId: string;
+  mapProvider?: NearbyMapProvider;
   status: NaverMapJobStatus;
   mode: NaverMapScanMode;
   buildingQuery: string;
   parsedInputKeyword?: string;
   buildingNameEn: string;
+  radiusKm?: number;
+  countryOrCityHint?: string;
   buildingCoords?: { lat: number; lng: number };
   buildingOrigin?: NaverMapBuildingOrigin;
   outputPath: string;
@@ -142,6 +157,7 @@ export interface NaverMapJobState {
   totalPhotosSaved: number;
   pinterestPhotosCount?: number;
   naverPhotosCount?: number;
+  googlePhotosCount?: number;
   filteredOutCloseupCount?: number;
   places: NaverMapPlace[];
   logs: NaverMapLogEntry[];
@@ -200,6 +216,8 @@ export interface PinterestSearchRequest {
   addressEn?: string;
   addressKo?: string;
   buildingQuery?: string;
+  cityRegionHint?: string;
+  mapProvider?: NearbyMapProvider;
   categoryKey?: NaverMapCategoryKey;
   limit?: number;
   wideShotOnly?: boolean;

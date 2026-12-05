@@ -26,6 +26,7 @@ import {
   ExternalLink,
   FolderCheck,
   FolderOpen,
+  Globe,
   Image as ImageIcon,
   Landmark,
   Loader2,
@@ -87,60 +88,42 @@ import {
   NaverMapPlace,
   NaverMapPresetCategory,
   NaverMapScanMode,
+  NearbyMapProvider,
   ToastMessage,
 } from '../types';
+import {
+  NEARBY_CATEGORY_CONFIG,
+  NEARBY_MAP_PROVIDER_CONFIG,
+  NEARBY_MAP_VISIBILITY_FLAGS,
+} from '../config/nearbyMapUiConfig';
 
 interface NaverMapScraperProps {
   onNotify?: (type: ToastMessage['type'], text: string) => void;
 }
 
-const CATEGORY_OPTIONS: Array<{
-  id: NaverMapPresetCategory;
-  labelVi: string;
-  labelKo: string;
-  icon: React.ReactNode;
-}> = [
-  {
-    id: 'restaurants',
-    labelVi: 'Nhà hàng / Quán ăn',
-    labelKo: '음식점',
-    icon: <Utensils className="h-4 w-4" />,
-  },
-  {
-    id: 'cafes',
-    labelVi: 'Cafe / Bakery / Lounge',
-    labelKo: '카페',
-    icon: <Coffee className="h-4 w-4" />,
-  },
-  {
-    id: 'bars',
-    labelVi: 'Quán Bar / Pub',
-    labelKo: '술집',
-    icon: <Martini className="h-4 w-4" />,
-  },
-  {
-    id: 'cocktail_wine',
-    labelVi: 'Cocktail & Wine Bar',
-    labelKo: '칵테일바',
-    icon: <Wine className="h-4 w-4" />,
-  },
-  {
-    id: 'attractions',
-    labelVi: 'Địa điểm nổi tiếng / Tham quan',
-    labelKo: '명소',
-    icon: <Landmark className="h-4 w-4" />,
-  },
-];
+const CATEGORY_ICONS: Record<NaverMapPresetCategory, React.ReactNode> = {
+  restaurants: <Utensils className="h-4 w-4" />,
+  cafes: <Coffee className="h-4 w-4" />,
+  bars: <Martini className="h-4 w-4" />,
+  cocktail_wine: <Wine className="h-4 w-4" />,
+  attractions: <Landmark className="h-4 w-4" />,
+};
+
+const CATEGORY_OPTIONS = NEARBY_CATEGORY_CONFIG.map((cat) => ({
+  ...cat,
+  icon: CATEGORY_ICONS[cat.id],
+}));
 
 const INITIAL_JOB_STATE: NaverMapJobState = {
   jobId: '',
   status: 'idle',
   mode: 'building_around',
+  mapProvider: 'naver',
   buildingQuery: '',
   parsedInputKeyword: '',
   buildingNameEn: '',
   outputPath: '',
-  step: 'Sẵn sàng quét Naver Map',
+  step: 'Sẵn sàng quét địa điểm quanh tòa nhà',
   currentCategoryLabel: '',
   currentCategoryIndex: 0,
   totalCategories: 0,
@@ -159,15 +142,56 @@ const INITIAL_CDP_STATE: NaverMapCdpStatus = {
   cdpUrl: 'http://127.0.0.1:9222',
   allTabsCount: 0,
   naverTabs: [],
+  googleTabs: [],
   message: 'Chưa kiểm tra kết nối Chrome (9222)',
 };
 
+function detectMapProviderFromText(raw: string): NearbyMapProvider | null {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return null;
+  if (
+    /(?:google\.[^/]+\/maps|maps\.app\.goo\.gl|goo\.gl\/maps)/i.test(trimmed) ||
+    /,\s*(?:canada|usa|united states|united kingdom|australia|ontario|british columbia|quebec|alberta)\b/i.test(
+      trimmed,
+    )
+  ) {
+    return 'google';
+  }
+  if (
+    /(?:map\.naver\.com|naver\.me)/i.test(trimmed) ||
+    /[\uAC00-\uD7A3]/.test(trimmed)
+  ) {
+    return 'naver';
+  }
+  return null;
+}
+
 function parseNaverInputPreview(raw: string): {
   isUrl: boolean;
+  provider?: NearbyMapProvider;
   keyword: string;
   zoomLevel?: number;
 } {
   const trimmed = (raw || '').trim();
+  if (/^https?:\/\/(?:www\.)?(?:google\.[^/]+\/maps|maps\.app\.goo\.gl|goo\.gl\/maps)/i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const placeMatch = parsed.pathname.match(/\/maps\/(?:place|search)\/([^/@?#]+)/i);
+      const keyword = placeMatch?.[1]
+        ? decodeURIComponent(placeMatch[1]).replace(/\+/g, ' ').trim()
+        : parsed.searchParams.get('q') || '';
+      const zMatch = trimmed.match(/@[-0-9.]+,[-0-9.]+,([0-9.]+)z/i);
+      const zoom = zMatch?.[1] ? Number(zMatch[1]) : undefined;
+      return {
+        isUrl: true,
+        provider: 'google',
+        keyword,
+        zoomLevel: Number.isFinite(zoom) && zoom && zoom > 0 ? zoom : undefined,
+      };
+    } catch {
+      return { isUrl: true, provider: 'google', keyword: '' };
+    }
+  }
   if (!/^https?:\/\/(m\.)?map\.naver\.com/i.test(trimmed)) {
     return { isUrl: false, keyword: trimmed };
   }
@@ -181,6 +205,7 @@ function parseNaverInputPreview(raw: string): {
     const zoom = cParam ? Number(cParam.split(',')[0]) : undefined;
     return {
       isUrl: true,
+      provider: 'naver',
       keyword,
       zoomLevel: Number.isFinite(zoom) && zoom && zoom > 0 ? zoom : undefined,
     };
@@ -191,6 +216,7 @@ function parseNaverInputPreview(raw: string): {
 
 import { ListPaginationBar } from './ListPaginationBar';
 
+const MAP_PROVIDER_STORAGE_KEY = 'nearby_map_provider';
 const REF_BUILDING_STORAGE_KEY = 'naver_map_ref_building';
 const CURATE_STATE_STORAGE_PREFIX = 'naver_map_curate_';
 const MAX_UNDO_STEPS = 50;
@@ -246,6 +272,26 @@ interface FinalizeBannerState {
 export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
   const [cdp, setCdp] = useState<NaverMapCdpStatus>(INITIAL_CDP_STATE);
   const [cdpBusy, setCdpBusy] = useState(false);
+
+  const [mapProvider, setMapProvider] = useState<NearbyMapProvider>(() => {
+    try {
+      return localStorage.getItem(MAP_PROVIDER_STORAGE_KEY) === 'google'
+        ? 'google'
+        : 'naver';
+    } catch {
+      return 'naver';
+    }
+  });
+  const [scanRadiusKm, setScanRadiusKm] = useState<number>(3.0);
+
+  const selectMapProvider = useCallback((next: NearbyMapProvider) => {
+    setMapProvider(next);
+    try {
+      localStorage.setItem(MAP_PROVIDER_STORAGE_KEY, next);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const [mode, setMode] = useState<NaverMapScanMode>('building_around');
   const [buildingQuery, setBuildingQuery] = useState('');
@@ -434,7 +480,15 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
   useEffect(() => {
     getNaverMapSession()
       .then((res) => {
-        if (res?.job) setJob(res.job);
+        if (res?.job) {
+          setJob(res.job);
+          if (res.job.mapProvider) {
+            setMapProvider(res.job.mapProvider);
+          }
+          if (typeof res.job.radiusKm === 'number' && res.job.radiusKm > 0) {
+            setScanRadiusKm(res.job.radiusKm);
+          }
+        }
         if (res?.cdp) setCdp(res.cdp);
       })
       .catch(() => undefined);
@@ -551,15 +605,16 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
   const handleOpenNaverChrome = async () => {
     setCdpBusy(true);
     try {
-      const next = await openNaverMapChrome();
+      const next = await openNaverMapChrome(undefined, mapProvider);
       setCdp(next);
-      onNotify?.('success', 'Đã mở Chrome thật (cổng 9222) với Naver Map!');
+      const copy = NEARBY_MAP_PROVIDER_CONFIG[mapProvider];
+      onNotify?.('success', `Đã mở Chrome thật (cổng 9222) với ${copy.shortLabel}!`);
     } catch (err) {
       onNotify?.(
         'error',
         err instanceof Error
           ? err.message
-          : 'Không mở được Chrome Naver Map.',
+          : `Không mở được Chrome ${NEARBY_MAP_PROVIDER_CONFIG[mapProvider].shortLabel}.`,
       );
     } finally {
       setCdpBusy(false);
@@ -575,10 +630,13 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
   };
 
   const handleStart = async () => {
+    const providerCopy = NEARBY_MAP_PROVIDER_CONFIG[mapProvider];
     if (mode === 'building_around' && !buildingQuery.trim()) {
       onNotify?.(
         'warning',
-        'Vui lòng nhập Tên tòa nhà tiếng Hàn hoặc dán link Naver Map.',
+        mapProvider === 'google'
+          ? 'Vui lòng nhập Tên/địa chỉ tòa nhà hoặc dán link Google Maps.'
+          : 'Vui lòng nhập Tên tòa nhà tiếng Hàn hoặc dán link Naver Map.',
       );
       return;
     }
@@ -612,6 +670,8 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
       }
       const started = await startNaverMapJob({
         mode,
+        mapProvider,
+        radiusKm: scanRadiusKm,
         buildingQuery: mode === 'building_around' ? buildingQuery.trim() : '',
         referenceBuilding: refToSend,
         directUrl: mode === 'current_view' ? directUrl.trim() : '',
@@ -630,7 +690,10 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
       setFinalizeResult(null);
       loadedCurateJobIdRef.current = started.jobId || '';
       setJob(started);
-      onNotify?.('info', 'Đã bắt đầu quét Naver Map & tải ảnh gốc!');
+      onNotify?.(
+        'info',
+        `Đã bắt đầu quét ${providerCopy.shortLabel} & tải ảnh góc rộng!`,
+      );
     } catch (err) {
       onNotify?.(
         'error',
@@ -668,6 +731,7 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
       const updated = await recalculateNaverMapDistance({
         jobId: job.jobId || undefined,
         referenceBuilding: targetRef,
+        mapProvider: job.mapProvider || mapProvider,
       });
       setJob(updated);
       onNotify?.(
@@ -1416,40 +1480,52 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
     );
   }, [job]);
 
+  const providerCopy = NEARBY_MAP_PROVIDER_CONFIG[mapProvider];
+  const activeJobProvider: NearbyMapProvider = job.mapProvider || mapProvider;
+  const activeJobProviderCopy = NEARBY_MAP_PROVIDER_CONFIG[activeJobProvider];
+
   return (
-    <div ref={rootRef} className="space-y-5">
+    <div ref={rootRef} className="min-w-0 max-w-full space-y-5 overflow-x-clip">
       <TaskApiToggleBar workflowKey="tool_naver_pinterest_wide" />
-      {/* 1. Thanh công cụ Chrome 9222 */}
+      {/* 1. Thanh công cụ Chrome 9222 & Nguồn Bản đồ */}
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
-              <MapPin className="h-5 w-5" />
+          <div className="flex min-w-0 items-center gap-3">
+            <div
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                mapProvider === 'google'
+                  ? 'bg-blue-50 text-blue-600'
+                  : 'bg-emerald-50 text-emerald-600'
+              }`}
+            >
+              {mapProvider === 'google' ? (
+                <Globe className="h-5 w-5" />
+              ) : (
+                <MapPin className="h-5 w-5" />
+              )}
             </div>
-            <div>
+            <div className="min-w-0">
               <h2 className="text-base font-bold text-slate-900">
-                Naver Map Nearby Scraper
+                {providerCopy.title}
               </h2>
-              <p className="text-xs text-slate-500">
-                Hỗ trợ tên tiếng Hàn hoặc dán trực tiếp link map.naver.com — tự định tâm, lấy thông tin chi tiết &amp; ảnh gốc .jpg
-              </p>
+              <p className="text-xs text-slate-500">{providerCopy.subtitle}</p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <span
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium ${
+              className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium ${
                 cdp.connected
                   ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
                   : 'border-amber-200 bg-amber-50 text-amber-700'
               }`}
             >
               <span
-                className={`h-2 w-2 rounded-full ${
+                className={`h-2 w-2 shrink-0 rounded-full ${
                   cdp.connected ? 'bg-emerald-500' : 'bg-amber-500'
                 }`}
               />
-              {cdp.message}
+              <span className="truncate">{cdp.message}</span>
             </span>
 
             <button
@@ -1476,7 +1552,7 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
               className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700 transition hover:bg-rose-100"
             >
               <Pin className="h-3.5 w-3.5" />
-              🔎 Tìm tự do trên Pinterest Web
+              Tìm tự do Pinterest Web
             </button>
 
             <button
@@ -1486,14 +1562,74 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
               className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:opacity-50"
             >
               <Chrome className="h-4 w-4" />
-              Mở Chrome Naver Map
+              {providerCopy.chromeButtonLabel}
             </button>
           </div>
         </div>
+
+        {NEARBY_MAP_VISIBILITY_FLAGS.showProviderSwitcher && (
+          <div className="mt-4 border-t border-slate-100 pt-3.5">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {(['google', 'naver'] as const).map((providerKey) => {
+                const cfg = NEARBY_MAP_PROVIDER_CONFIG[providerKey];
+                const active = mapProvider === providerKey;
+                return (
+                  <button
+                    key={providerKey}
+                    type="button"
+                    disabled={isRunning}
+                    onClick={() => selectMapProvider(providerKey)}
+                    className={`flex min-w-0 items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-left transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                      active
+                        ? 'border-blue-600 bg-blue-50/70 text-blue-950 shadow-xs'
+                        : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100/70'
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+                          active
+                            ? 'bg-blue-600 text-white'
+                            : 'border border-slate-200 bg-white text-slate-500'
+                        }`}
+                      >
+                        {providerKey === 'google' ? (
+                          <Globe className="h-4 w-4" />
+                        ) : (
+                          <MapPin className="h-4 w-4" />
+                        )}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-bold">
+                          {cfg.label}
+                        </div>
+                        <div className="truncate text-[11px] text-slate-500">
+                          {cfg.originSubtitle}
+                        </div>
+                      </div>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        active
+                          ? 'bg-blue-600 text-white'
+                          : 'bg-slate-200/80 text-slate-600'
+                      }`}
+                    >
+                      {cfg.regionTag}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mt-2 text-[11px] text-slate-500">
+              {providerCopy.chromeCheckHint}
+            </p>
+          </div>
+        )}
       </section>
 
       {/* 2. Khu vực Điều khiển & Nhập liệu thông minh */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <div className="mb-5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           <button
             type="button"
@@ -1514,12 +1650,12 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
             >
               <Search className="h-4 w-4" />
             </span>
-            <span>
+            <span className="min-w-0">
               <span className="block text-sm font-semibold text-slate-900">
-                Chế độ 1: Định vị tòa nhà ➔ Quét quanh tòa nhà
+                {providerCopy.mode1Title}
               </span>
               <span className="block text-xs text-slate-500">
-                Nhập tên tiếng Hàn hoặc dán link tòa nhà, giữ nguyên tâm bản đồ &amp; tìm trực tiếp từng nhóm dịch vụ
+                {providerCopy.mode1Desc}
               </span>
             </span>
           </button>
@@ -1543,12 +1679,12 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
             >
               <Compass className="h-4 w-4" />
             </span>
-            <span>
+            <span className="min-w-0">
               <span className="block text-sm font-semibold text-slate-900">
-                Chế độ 2: Quét trực tiếp Chrome (hoặc link danh mục)
+                {providerCopy.mode2Title}
               </span>
               <span className="block text-xs text-slate-500">
-                Quét danh sách đang mở trên tab Chrome 9222 hoặc dán thẳng 1 link danh mục Naver Map
+                {providerCopy.mode2Desc}
               </span>
             </span>
           </button>
@@ -1558,7 +1694,7 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
           <div className="space-y-4">
             <div>
               <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                Tên tòa nhà tiếng Hàn HOẶC Dán trực tiếp link https://map.naver.com/...
+                {providerCopy.buildingLabel}
               </label>
               <input
                 type="text"
@@ -1567,6 +1703,10 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
                 onChange={(e) => {
                   const val = e.target.value;
                   setBuildingQuery(val);
+                  const detected = detectMapProviderFromText(val);
+                  if (detected && !isRunning) {
+                    selectMapProvider(detected);
+                  }
                   if (val.trim()) {
                     setReferenceBuilding(val);
                     try {
@@ -1576,14 +1716,18 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
                     }
                   }
                 }}
-                placeholder="로이움지젤 서초애비뉴 hoặc https://map.naver.com/p/search/..."
+                placeholder={providerCopy.buildingPlaceholder}
                 className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
               />
               {parsedBuildingPreview.isUrl && (
-                <div className="mt-2 inline-flex flex-wrap items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs text-emerald-800">
-                  <Check className="h-3.5 w-3.5 text-emerald-600" />
+                <div className="mt-2 inline-flex max-w-full flex-wrap items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs text-emerald-800">
+                  <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
                   <span>
-                    Đã nhận diện link Naver Map — Từ khóa tách được:{' '}
+                    Đã nhận diện link{' '}
+                    {parsedBuildingPreview.provider === 'google'
+                      ? 'Google Maps'
+                      : 'Naver Map'}{' '}
+                    — Từ khóa:{' '}
                     <strong>
                       {parsedBuildingPreview.keyword || '(Trang địa điểm)'}
                     </strong>
@@ -1602,10 +1746,14 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
                 {CATEGORY_OPTIONS.map((cat) => {
                   const checked = selectedCategories.includes(cat.id);
+                  const catHint =
+                    mapProvider === 'google'
+                      ? cat.googleQueryHint
+                      : cat.naverQueryHint;
                   return (
                     <label
                       key={cat.id}
-                      className={`flex cursor-pointer items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs font-medium transition ${
+                      className={`flex min-w-0 cursor-pointer items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs font-medium transition ${
                         checked
                           ? 'border-blue-500 bg-blue-50/70 text-blue-900'
                           : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100/70'
@@ -1616,16 +1764,18 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
                         checked={checked}
                         disabled={isRunning}
                         onChange={() => toggleCategory(cat.id)}
-                        className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                        className="h-4 w-4 shrink-0 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                       />
                       <span
-                        className={checked ? 'text-blue-600' : 'text-slate-500'}
+                        className={`shrink-0 ${
+                          checked ? 'text-blue-600' : 'text-slate-500'
+                        }`}
                       >
                         {cat.icon}
                       </span>
                       <span className="truncate">
-                        {cat.labelVi}{' '}
-                        <span className="text-slate-400">({cat.labelKo})</span>
+                        {cat.label}{' '}
+                        <span className="text-slate-400">({catHint})</span>
                       </span>
                     </label>
                   );
@@ -1633,42 +1783,51 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
               </div>
             </div>
 
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                Từ khóa tùy chọn (có thể gõ Tiếng Việt hoặc Tiếng Anh, hệ thống tự dịch sang tiếng Hàn)
-              </label>
-              <input
-                type="text"
-                value={customKeyword}
-                disabled={isRunning}
-                onChange={(e) => setCustomKeyword(e.target.value)}
-                placeholder="Ví dụ: Tiệm bánh ngọt, Brunch, Rooftop Bar, Gym..."
-                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-              />
-            </div>
+            {NEARBY_MAP_VISIBILITY_FLAGS.showCustomKeywordInput && (
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                  {providerCopy.customKeywordLabel}
+                </label>
+                <input
+                  type="text"
+                  value={customKeyword}
+                  disabled={isRunning}
+                  onChange={(e) => setCustomKeyword(e.target.value)}
+                  placeholder={providerCopy.customKeywordPlaceholder}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                />
+              </div>
+            )}
           </div>
         ) : (
           <div className="space-y-3">
             <div className="rounded-xl border border-blue-200 bg-blue-50/60 px-4 py-3 text-xs text-blue-900">
-              Tự zoom bản đồ &amp; chọn danh mục trên cửa sổ Chrome 9222, hoặc dán trực tiếp 1 link danh mục Naver Map bên dưới rồi bấm{' '}
-              <strong>Bắt đầu quét</strong>.
+              Tự zoom bản đồ &amp; chọn danh mục trên cửa sổ Chrome 9222, hoặc dán trực tiếp link {providerCopy.shortLabel} bên dưới rồi bấm{' '}
+              <strong>{providerCopy.startButtonLabel}</strong>.
             </div>
             <div>
               <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                Link danh mục Naver Map (tùy chọn — để trống để đọc thẳng tab đang mở trên Chrome)
+                {providerCopy.mode2UrlLabel}
               </label>
               <input
                 type="text"
                 value={directUrl}
                 disabled={isRunning}
-                onChange={(e) => setDirectUrl(e.target.value)}
-                placeholder="https://map.naver.com/p/search/%EC%9D%8C%EC%8B%9D%EC%A0%90?c=17.00,0,0,2,dh"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setDirectUrl(val);
+                  const detected = detectMapProviderFromText(val);
+                  if (detected && !isRunning) {
+                    selectMapProvider(detected);
+                  }
+                }}
+                placeholder={providerCopy.mode2UrlPlaceholder}
                 className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
               />
               {parsedDirectPreview.isUrl && parsedDirectPreview.keyword && (
-                <div className="mt-2 inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs text-emerald-800">
-                  <Check className="h-3.5 w-3.5 text-emerald-600" />
-                  <span>
+                <div className="mt-2 inline-flex max-w-full items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs text-emerald-800">
+                  <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                  <span className="truncate">
                     Từ khóa danh mục tách được:{' '}
                     <strong>{parsedDirectPreview.keyword}</strong>
                   </span>
@@ -1678,7 +1837,7 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
 
             <div>
               <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                🏢 Tên / Link tòa nhà gốc (để đo khoảng cách km)
+                {providerCopy.mode2OriginLabel}
               </label>
               <div className="flex flex-wrap gap-2">
                 <input
@@ -1688,13 +1847,17 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
                   onChange={(e) => {
                     const val = e.target.value;
                     setReferenceBuilding(val);
+                    const detected = detectMapProviderFromText(val);
+                    if (detected && !isRunning) {
+                      selectMapProvider(detected);
+                    }
                     try {
                       localStorage.setItem(REF_BUILDING_STORAGE_KEY, val);
                     } catch {
                       // ignore
                     }
                   }}
-                  placeholder="로이움지젤 서초애비뉴 hoặc dán link tòa nhà Naver Map"
+                  placeholder={providerCopy.mode2OriginPlaceholder}
                   className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
                 />
                 {job.places.length > 0 && !isRunning && (
@@ -1718,7 +1881,13 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
         )}
 
         {/* Thông số + Nút hành động */}
-        <div className="mt-5 grid grid-cols-1 gap-4 border-t border-slate-100 pt-4 sm:grid-cols-3">
+        <div
+          className={`mt-5 grid grid-cols-1 gap-4 border-t border-slate-100 pt-4 sm:grid-cols-2 ${
+            NEARBY_MAP_VISIBILITY_FLAGS.showRadiusInput
+              ? 'lg:grid-cols-4'
+              : 'lg:grid-cols-3'
+          }`}
+        >
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-700">
               Số quán tối đa / danh mục
@@ -1757,18 +1926,38 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
             />
           </div>
 
+          {NEARBY_MAP_VISIBILITY_FLAGS.showRadiusInput && (
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                Bán kính quét tối đa (km)
+              </label>
+              <input
+                type="number"
+                min={0.5}
+                max={15}
+                step={0.5}
+                disabled={isRunning}
+                value={scanRadiusKm}
+                onChange={(e) =>
+                  setScanRadiusKm(
+                    Math.min(15, Math.max(0.5, Number(e.target.value) || 3.0)),
+                  )
+                }
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
+              />
+            </div>
+          )}
+
           <div className="flex items-end">
-            <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700">
+            <label className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700">
               <input
                 type="checkbox"
                 checked={preferOfficialPhotos}
                 disabled={isRunning}
                 onChange={(e) => setPreferOfficialPhotos(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                className="h-4 w-4 shrink-0 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
               />
-              <span>
-                Ưu tiên ảnh chính chủ &amp; nội thất, tự động lọc trùng lặp
-              </span>
+              <span>{providerCopy.officialPhotosLabel}</span>
             </label>
           </div>
         </div>
@@ -1795,10 +1984,11 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
               </button>
               <div className="text-xs">
                 <div className="font-bold text-slate-900">
-                  📌 Ưu tiên lấy ảnh Pinterest góc rộng
+                  Ưu tiên lấy ảnh Pinterest góc rộng
                 </div>
                 <div className="text-[11px] text-slate-500">
-                  Tìm ảnh góc rộng đẹp trên Pinterest trước, nếu thiếu sẽ tự bù từ Naver Map (ngoại thất/nội thất/toàn cảnh).
+                  Tìm ảnh góc rộng trên Pinterest trước, nếu thiếu sẽ tự bù từ{' '}
+                  {providerCopy.shortLabel} (ngoại thất/nội thất/toàn cảnh).
                 </div>
               </div>
             </div>
@@ -1810,10 +2000,10 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
               checked={wideShotOnly}
               disabled={isRunning}
               onChange={(e) => setWideShotOnly(e.target.checked)}
-              className="h-4 w-4 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
+              className="h-4 w-4 shrink-0 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
             />
             <span>
-              🏞️ Chỉ lấy hình tổng thể / bao quát (Cấm ảnh đồ ăn, ly cốc &amp; chi tiết lẻ)
+              Chỉ lấy hình tổng thể / bao quát (Loại ảnh đồ ăn, ly cốc &amp; chi tiết cận cảnh)
             </span>
           </label>
         </div>
@@ -1830,7 +2020,7 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
             ) : (
               <Play className="h-4 w-4" />
             )}
-            {isRunning ? 'Đang quét & tải ảnh...' : 'Bắt đầu quét'}
+            {isRunning ? 'Đang quét & tải ảnh...' : providerCopy.startButtonLabel}
           </button>
 
           {isRunning && (
@@ -1862,7 +2052,9 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
           <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
             <div>
-              <div className="font-semibold">Lỗi thực thi Naver Map</div>
+              <div className="font-semibold">
+                Lỗi thực thi {activeJobProviderCopy.shortLabel}
+              </div>
               <div className="mt-0.5">{job.error}</div>
             </div>
           </div>
@@ -1895,10 +2087,14 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
                 {job.totalPhotosSaved} ảnh .jpg
               </span>
               {((job.pinterestPhotosCount || 0) > 0 ||
-                (job.naverPhotosCount || 0) > 0) && (
+                (job.naverPhotosCount || 0) > 0 ||
+                (job.googlePhotosCount || 0) > 0) && (
                 <span className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 font-semibold text-rose-700">
-                  📌 Pinterest: {job.pinterestPhotosCount || 0} • Naver:{' '}
-                  {job.naverPhotosCount || 0}
+                  Pinterest: {job.pinterestPhotosCount || 0} •{' '}
+                  {activeJobProvider === 'google' ||
+                  (job.googlePhotosCount || 0) > 0
+                    ? `Google Maps: ${job.googlePhotosCount || 0}`
+                    : `Naver: ${job.naverPhotosCount || 0}`}
                 </span>
               )}
               <button
@@ -1974,17 +2170,22 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
             <div className="flex items-center gap-2.5 text-xs text-slate-700">
               <Building2 className="h-4 w-4 shrink-0 text-rose-600" />
               {job.buildingOrigin ? (
-                <span>
-                  🏢 Mốc đo khoảng cách:{' '}
+                <span className="min-w-0">
+                  Mốc đo khoảng cách:{' '}
                   <strong className="text-slate-900">
                     {job.buildingOrigin.nameEn}
                   </strong>{' '}
-                  <span className="text-slate-500">
-                    ({job.buildingOrigin.nameKo})
-                  </span>{' '}
+                  {(activeJobProvider !== 'google' ||
+                    NEARBY_MAP_VISIBILITY_FLAGS.showKoreanDualNameWhenGoogle) &&
+                    job.buildingOrigin.nameKo &&
+                    job.buildingOrigin.nameKo !== job.buildingOrigin.nameEn && (
+                      <span className="text-slate-500">
+                        ({job.buildingOrigin.nameKo}){' '}
+                      </span>
+                    )}
                   •{' '}
                   <span className="font-medium text-emerald-700">
-                    Đã xác định tọa độ GPS ({job.buildingOrigin.lat.toFixed(4)},{' '}
+                    Tọa độ ({job.buildingOrigin.lat.toFixed(4)},{' '}
                     {job.buildingOrigin.lng.toFixed(4)})
                   </span>
                 </span>
@@ -2010,8 +2211,8 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
                     // ignore
                   }
                 }}
-                placeholder="Đổi tòa nhà mốc (Hàn hoặc Link)..."
-                className="w-56 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
+                placeholder="Đổi tòa nhà mốc (tên/địa chỉ hoặc Link)..."
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none sm:w-56"
               />
               <button
                 type="button"
@@ -2035,7 +2236,7 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
                   className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-700"
                 >
                   <MapIcon className="h-3.5 w-3.5" />
-                  🗺️ Xem toàn bộ quán quanh Tòa nhà trên Bản đồ
+                  Xem bản đồ toàn bộ quán quanh Tòa nhà
                 </button>
               )}
             </div>
@@ -2143,7 +2344,7 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
                   disabled={finalizing}
                   onChange={(e) => setFinalizeFolderName(e.target.value)}
                   placeholder="final_selected_images"
-                  className="w-52 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none"
+                  className="w-full rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none sm:w-52"
                 />
                 <span className="hidden text-[11px] text-emerald-800/80 sm:inline">
                   Chỉ chứa duy nhất file .jpg theo tên Tiếng Anh (giữ nguyên dữ liệu gốc)
@@ -2433,8 +2634,15 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
 
                         <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700">
                           {place.categoryVi} / {place.categoryEn}
-                          {place.categoryKo ? ` • ${place.categoryKo}` : ''}
+                          {place.mapProvider !== 'google' && place.categoryKo
+                            ? ` • ${place.categoryKo}`
+                            : ''}
                         </span>
+                        {place.mapProvider === 'google' && (
+                          <span className="rounded-full border border-blue-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-blue-700">
+                            Google Maps
+                          </span>
+                        )}
 
                         {place.rating && (
                           <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700">
@@ -2470,11 +2678,11 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
                               <span
                                 className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${badgeStyle}`}
                               >
-                                📍 Cách tòa nhà: {km.toFixed(2)} km
+                                Cách tòa nhà: {km.toFixed(2)} km
                                 {km < 1 && place.distanceMeters !== undefined
                                   ? ` (${place.distanceMeters} m)`
                                   : ''}{' '}
-                                • 🚶 Đi bộ ~{walkKm.toFixed(2)} km (~{walkMin}{' '}
+                                • Đi bộ ~{walkKm.toFixed(2)} km (~{walkMin}{' '}
                                 phút)
                               </span>
                             );
@@ -2483,12 +2691,16 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
 
                       {/* Thông tin đối chiếu chi tiết */}
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
-                        <span>
-                          Tên Hàn gốc:{' '}
-                          <strong className="font-semibold text-slate-800">
-                            {place.nameKo}
-                          </strong>
-                        </span>
+                        {place.mapProvider !== 'google' &&
+                          place.nameKo &&
+                          place.nameKo !== place.nameEn && (
+                            <span>
+                              Tên Hàn gốc:{' '}
+                              <strong className="font-semibold text-slate-800">
+                                {place.nameKo}
+                              </strong>
+                            </span>
+                          )}
                         {place.businessHours && (
                           <span className="inline-flex items-center gap-1 text-emerald-700">
                             <Clock className="h-3.5 w-3.5" />
@@ -2502,23 +2714,40 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
                           </span>
                         )}
                         <a
-                          href={place.naverUrl}
+                          href={
+                            place.mapProvider === 'google'
+                              ? place.googleMapsUrl || place.naverUrl
+                              : place.naverUrl
+                          }
                           target="_blank"
                           rel="noreferrer"
                           className="inline-flex items-center gap-1 font-semibold text-emerald-700 hover:underline"
                         >
-                          Xem gốc trên Naver Map
+                          {place.mapProvider === 'google'
+                            ? 'Xem trên Google Maps'
+                            : 'Xem gốc trên Naver Map'}
                           <ExternalLink className="h-3 w-3" />
                         </a>
-                        {place.naverDirectionsUrl && (
+                        {(place.mapProvider === 'google'
+                          ? place.googleDirectionsUrl || place.naverDirectionsUrl
+                          : place.naverDirectionsUrl ||
+                            place.googleDirectionsUrl) && (
                           <a
-                            href={place.naverDirectionsUrl}
+                            href={
+                              place.mapProvider === 'google'
+                                ? place.googleDirectionsUrl ||
+                                  place.naverDirectionsUrl
+                                : place.naverDirectionsUrl ||
+                                  place.googleDirectionsUrl
+                            }
                             target="_blank"
                             rel="noreferrer"
                             className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-700 transition hover:bg-blue-100"
                           >
                             <Navigation className="h-3 w-3" />
-                            🗺️ Chỉ đường từ Tòa nhà (Naver)
+                            {place.mapProvider === 'google'
+                              ? 'Chỉ đường Google Maps'
+                              : 'Chỉ đường từ Tòa nhà (Naver)'}
                           </a>
                         )}
                         {job.buildingOrigin &&
@@ -2532,28 +2761,29 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
                               className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 transition hover:bg-emerald-100"
                             >
                               <Ruler className="h-3 w-3" />
-                              📐 Bản đồ vị trí &amp; Khoảng cách (Tiếng Việt)
+                              Bản đồ vị trí &amp; Khoảng cách
                             </button>
                           )}
                       </div>
 
                       {(place.addressEn ||
-                        place.roadAddressKo ||
-                        place.addressKo) && (
+                        (place.mapProvider !== 'google' &&
+                          (place.roadAddressKo || place.addressKo))) && (
                         <div className="text-xs text-slate-500">
                           {place.addressEn && (
                             <div>
                               <span className="font-medium text-slate-700">
-                                Địa chỉ EN:
+                                Địa chỉ:
                               </span>{' '}
                               {place.addressEn}
                             </div>
                           )}
-                          {(place.roadAddressKo || place.addressKo) && (
-                            <div className="text-[11px] text-slate-400">
-                              Hàn gốc: {place.roadAddressKo || place.addressKo}
-                            </div>
-                          )}
+                          {place.mapProvider !== 'google' &&
+                            (place.roadAddressKo || place.addressKo) && (
+                              <div className="text-[11px] text-slate-400">
+                                Hàn gốc: {place.roadAddressKo || place.addressKo}
+                              </div>
+                            )}
                         </div>
                       )}
 
@@ -2578,7 +2808,7 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
                         className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-700 transition hover:bg-rose-100"
                       >
                         <Pin className="h-3.5 w-3.5" />
-                        📌 Tìm ảnh Pinterest
+                        Tìm ảnh Pinterest
                       </button>
                       <span className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700">
                         {place.photos.length} ảnh .jpg
@@ -2624,7 +2854,11 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
 
                           {photo.source === 'pinterest' ? (
                             <span className="absolute left-1.5 top-1.5 rounded bg-rose-600/95 px-1.5 py-0.5 text-[9px] font-bold text-white shadow-xs">
-                              📌 Pinterest
+                              Pinterest
+                            </span>
+                          ) : photo.source === 'google_maps' ? (
+                            <span className="absolute left-1.5 top-1.5 rounded bg-blue-600/90 px-1.5 py-0.5 text-[9px] font-semibold text-white">
+                              Google Maps
                             </span>
                           ) : photo.isOfficial ? (
                             <span className="absolute left-1.5 top-1.5 rounded bg-emerald-600/90 px-1.5 py-0.5 text-[9px] font-semibold text-white">
@@ -2709,9 +2943,14 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
               <div className="min-w-0">
                 <div className="truncate text-sm font-bold text-white">
                   {activeLightboxPlace.nameEn}{' '}
-                  <span className="font-normal text-slate-400">
-                    ({activeLightboxPlace.nameKo})
-                  </span>
+                  {activeLightboxPlace.mapProvider !== 'google' &&
+                    activeLightboxPlace.nameKo &&
+                    activeLightboxPlace.nameKo !==
+                      activeLightboxPlace.nameEn && (
+                      <span className="font-normal text-slate-400">
+                        ({activeLightboxPlace.nameKo})
+                      </span>
+                    )}
                 </div>
                 <div className="text-xs text-slate-400">
                   Ảnh {(lightbox?.photoIndex ?? 0) + 1}/
@@ -2790,6 +3029,7 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
           buildingOrigin={job.buildingOrigin}
           places={filteredPlaces}
           focusedPlace={mapModal.focusedPlace}
+          mapProvider={activeJobProvider}
         />
       )}
 
@@ -2799,6 +3039,12 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
         mode={pinterestModal.mode}
         place={pinterestModal.place}
         buildingQuery={job.buildingNameEn || job.buildingQuery || buildingQuery}
+        mapProvider={activeJobProvider}
+        cityRegionHint={
+          job.countryOrCityHint ||
+          job.buildingOrigin?.formattedAddress ||
+          buildingQuery
+        }
         onClose={() =>
           setPinterestModal({ open: false, mode: 'free_search', place: null })
         }

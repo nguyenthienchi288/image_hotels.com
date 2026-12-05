@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ExternalLink, Loader2, Map as MapIcon, Navigation, X } from 'lucide-react';
-import { NaverMapBuildingOrigin, NaverMapPlace } from '../types';
+import { NaverMapBuildingOrigin, NaverMapPlace, NearbyMapProvider } from '../types';
+import { NEARBY_MAP_PROVIDER_CONFIG } from '../config/nearbyMapUiConfig';
 
 interface NaverMapDistanceModalProps {
   open: boolean;
@@ -8,6 +9,7 @@ interface NaverMapDistanceModalProps {
   buildingOrigin: NaverMapBuildingOrigin;
   places: NaverMapPlace[];
   focusedPlace?: NaverMapPlace | null;
+  mapProvider?: NearbyMapProvider;
 }
 
 interface LeafletGlobal {
@@ -114,7 +116,14 @@ export function NaverMapDistanceModal({
   buildingOrigin,
   places,
   focusedPlace,
+  mapProvider,
 }: NaverMapDistanceModalProps) {
+  const activeProvider: NearbyMapProvider =
+    mapProvider ||
+    buildingOrigin.provider ||
+    focusedPlace?.mapProvider ||
+    (places.some((p) => p.mapProvider === 'google') ? 'google' : 'naver');
+  const providerCopy = NEARBY_MAP_PROVIDER_CONFIG[activeProvider];
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<LeafletMap | null>(null);
   const [loadingMap, setLoadingMap] = useState(true);
@@ -176,10 +185,15 @@ export function NaverMapDistanceModal({
           `🏢 Mốc: ${escapeHtml(buildingOrigin.nameEn)}`,
           { permanent: true, direction: 'top', offset: [0, -14] },
         );
+        const originSubHtml =
+          activeProvider !== 'google' &&
+          buildingOrigin.nameKo &&
+          buildingOrigin.nameKo !== buildingOrigin.nameEn
+            ? `<br/><span style="color:#475569;font-size:12px;">${escapeHtml(buildingOrigin.nameKo)}</span>`
+            : '';
         originMarker.bindPopup(
           `<div style="font-family:sans-serif;min-width:180px;">
-            <strong style="color:#b91c1c;">🏢 ${escapeHtml(buildingOrigin.nameEn)}</strong><br/>
-            <span style="color:#475569;font-size:12px;">${escapeHtml(buildingOrigin.nameKo)}</span>
+            <strong style="color:#b91c1c;">Mốc: ${escapeHtml(buildingOrigin.nameEn)}</strong>${originSubHtml}
           </div>`,
         );
 
@@ -220,15 +234,29 @@ export function NaverMapDistanceModal({
             place.walkingDistanceKm !== undefined
               ? `🚶 Đi bộ ~${place.walkingDistanceKm} km (~${place.walkingMinutes || 1} phút)`
               : '';
-          const navBtn = place.naverDirectionsUrl
-            ? `<div style="margin-top:8px;"><a href="${escapeHtml(place.naverDirectionsUrl)}" target="_blank" rel="noreferrer" style="display:inline-block;padding:5px 10px;border-radius:6px;background:#059669;color:#fff;font-size:11px;font-weight:600;text-decoration:none;">🗺️ Chỉ đường trên Naver</a></div>`
+          const dirUrl =
+            activeProvider === 'google'
+              ? place.googleDirectionsUrl || place.naverDirectionsUrl
+              : place.naverDirectionsUrl || place.googleDirectionsUrl;
+          const dirBtnText =
+            activeProvider === 'google'
+              ? 'Chỉ đường Google Maps'
+              : 'Chỉ đường trên Naver';
+          const navBtn = dirUrl
+            ? `<div style="margin-top:8px;"><a href="${escapeHtml(dirUrl)}" target="_blank" rel="noreferrer" style="display:inline-block;padding:5px 10px;border-radius:6px;background:#059669;color:#fff;font-size:11px;font-weight:600;text-decoration:none;">${escapeHtml(dirBtnText)}</a></div>`
             : '';
+          const placeSubtitle =
+            activeProvider !== 'google' &&
+            place.nameKo &&
+            place.nameKo !== place.nameEn
+              ? `${escapeHtml(place.nameKo)} • ${escapeHtml(place.categoryVi)}`
+              : escapeHtml(place.categoryVi);
 
           marker.bindPopup(
             `<div style="font-family:sans-serif;min-width:210px;">
               <strong style="color:#0f172a;font-size:13px;">${escapeHtml(place.nameEn)}</strong><br/>
-              <span style="color:#64748b;font-size:11px;">${escapeHtml(place.nameKo)} • ${escapeHtml(place.categoryVi)}</span>
-              <div style="margin-top:6px;font-size:12px;font-weight:600;color:${color};">📍 ${escapeHtml(distLabel)}</div>
+              <span style="color:#64748b;font-size:11px;">${placeSubtitle}</span>
+              <div style="margin-top:6px;font-size:12px;font-weight:600;color:${color};">${escapeHtml(distLabel)}</div>
               ${walkHtml ? `<div style="font-size:11px;color:#334155;">${escapeHtml(walkHtml)}</div>` : ''}
               ${navBtn}
             </div>`,
@@ -320,7 +348,12 @@ export function NaverMapDistanceModal({
                   : `Bản đồ tổng quan các địa điểm quanh ${buildingOrigin.nameEn}`}
               </h3>
               <p className="text-xs text-slate-500">
-                🏢 Mốc: <strong>{buildingOrigin.nameEn}</strong> ({buildingOrigin.nameKo})
+                Mốc: <strong>{buildingOrigin.nameEn}</strong>
+                {activeProvider !== 'google' &&
+                  buildingOrigin.nameKo &&
+                  buildingOrigin.nameKo !== buildingOrigin.nameEn && (
+                    <> ({buildingOrigin.nameKo})</>
+                  )}
                 {focusedPlace && focusedPlace.distanceKm !== undefined && (
                   <>
                     {' '}
@@ -342,15 +375,25 @@ export function NaverMapDistanceModal({
           </div>
 
           <div className="flex items-center gap-2">
-            {focusedPlace?.naverDirectionsUrl && (
+            {(activeProvider === 'google'
+              ? focusedPlace?.googleDirectionsUrl ||
+                focusedPlace?.naverDirectionsUrl
+              : focusedPlace?.naverDirectionsUrl ||
+                focusedPlace?.googleDirectionsUrl) && (
               <a
-                href={focusedPlace.naverDirectionsUrl}
+                href={
+                  activeProvider === 'google'
+                    ? focusedPlace?.googleDirectionsUrl ||
+                      focusedPlace?.naverDirectionsUrl
+                    : focusedPlace?.naverDirectionsUrl ||
+                      focusedPlace?.googleDirectionsUrl
+                }
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-700"
               >
                 <Navigation className="h-3.5 w-3.5" />
-                Chỉ đường từ Tòa nhà (Naver)
+                {providerCopy.directionsCtaLabel}
                 <ExternalLink className="h-3 w-3" />
               </a>
             )}
@@ -401,7 +444,10 @@ export function NaverMapDistanceModal({
               Xa hơn (&gt; 1.5 km)
             </span>
           </div>
-          <span>Bấm vào từng điểm ghim để xem chi tiết &amp; mở chỉ đường Naver</span>
+          <span>
+            Bấm vào từng điểm ghim để xem chi tiết &amp; mở chỉ đường{' '}
+            {providerCopy.shortLabel}
+          </span>
         </div>
       </div>
     </div>

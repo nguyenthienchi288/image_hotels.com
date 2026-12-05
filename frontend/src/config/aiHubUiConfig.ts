@@ -187,12 +187,12 @@ export const AI_HUB_UI_CONFIG = {
     },
     {
       key: 'tool_naver_pinterest_wide',
-      title: 'Naver Map + Pinterest — Dịch tên & Lọc góc rộng',
-      shortTitle: 'Naver Map • Dịch & Lọc góc rộng',
+      title: 'Bản đồ Xung quanh (Google & Naver) + Pinterest — Dịch & Lọc góc rộng',
+      shortTitle: 'Bản đồ • Dịch & Lọc góc rộng',
       description:
-        'Dịch tên quán Hàn → Anh/Việt và giữ lại duy nhất ảnh kiến trúc/toàn cảnh góc rộng.',
+        'Chuẩn hóa từ khóa, dịch tên quán và giữ lại duy nhất ảnh kiến trúc/toàn cảnh góc rộng.',
       profileLabel: 'text_fast + vision_bulk',
-      offlineFallbackLabel: 'Translate miễn phí + SigLIP Offline nội bộ',
+      offlineFallbackLabel: 'Từ điển nội bộ + SigLIP Offline',
     },
     {
       key: 'tool_agoda_sorter_audit',

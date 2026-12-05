@@ -1,3 +1,5 @@
+import sharp from 'sharp';
+
 export interface ParsedNaverInput {
   rawInput: string;
   isUrl: boolean;
@@ -308,4 +310,50 @@ export function sanitizeExportFileBaseName(
     clean = `${clean}_place`;
   }
   return clean;
+}
+
+export async function computeDHash64(buffer: Buffer): Promise<bigint> {
+  const { data } = await sharp(buffer, { failOn: 'none' })
+    .rotate()
+    .greyscale()
+    .resize(9, 8, { fit: 'fill' })
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  let hash = 0n;
+  let bitIndex = 0n;
+  for (let y = 0; y < 8; y++) {
+    for (let x = 0; x < 8; x++) {
+      const left = data[y * 9 + x];
+      const right = data[y * 9 + x + 1];
+      if (left > right) {
+        hash |= 1n << bitIndex;
+      }
+      bitIndex += 1n;
+    }
+  }
+  return hash;
+}
+
+export function hammingDistance64(a: bigint, b: bigint): number {
+  let x = a ^ b;
+  let count = 0;
+  while (x > 0n) {
+    x &= x - 1n;
+    count += 1;
+  }
+  return count;
+}
+
+export function isVisualDHashDuplicate(
+  hash: bigint,
+  existingHashes: bigint[],
+  threshold = 6,
+): boolean {
+  for (const other of existingHashes) {
+    if (hammingDistance64(hash, other) <= threshold) {
+      return true;
+    }
+  }
+  return false;
 }

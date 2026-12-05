@@ -12,6 +12,7 @@ import { SceneClassifierService } from '../image-tools/scene-classifier.service'
 import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import {
   NaverMapCategoryKey,
+  NearbyMapProvider,
   PinterestSearchResponse,
   PinterestSearchResultItem,
 } from './naver-map.types';
@@ -57,11 +58,11 @@ const PINIMG_SIZE_PATH_RE =
   /^(https?:\/\/i\.pinimg\.com\/)(?:236x|474x|564x|736x|1200x|originals)(\/.+)$/i;
 
 const ALLOWED_PROXY_HOST_RE =
-  /(^|\.)(pinimg\.com|bing\.net|bing\.com|googleusercontent\.com|pstatic\.net|naver\.net)$/i;
+  /(^|\.)(pinimg\.com|bing\.net|bing\.com|googleusercontent\.com|ggpht\.com|pstatic\.net|naver\.net)$/i;
 
 export interface WideShotEvaluationCandidate {
   buffer: Buffer;
-  source: 'pinterest' | 'naver';
+  source: 'pinterest' | 'naver' | 'google_maps';
   label?: string;
 }
 
@@ -69,6 +70,52 @@ export interface WideShotEvaluationResult {
   keep: boolean;
   score: number;
   reason: string;
+}
+
+export function extractInternationalCityHint(
+  cityRegionHint?: string,
+  addressEn?: string,
+  buildingQuery?: string,
+): string {
+  const candidates = [cityRegionHint, addressEn, buildingQuery]
+    .map((s) => (s || '').trim())
+    .filter(Boolean);
+
+  const caCityMatch = candidates
+    .join(' ')
+    .match(
+      /\b(Toronto|Vancouver|Montreal|Montréal|Calgary|Ottawa|Edmonton|Mississauga|Winnipeg|Quebec City|Halifax|Victoria|Hamilton|Waterloo|Banff|Whistler|Niagara Falls|Kelowna|London|New York|Los Angeles|Chicago|Seattle|San Francisco|Boston|Miami|Tokyo|Singapore|Bangkok|London|Paris)\b(?:\s*,?\s*(ON|BC|QC|AB|MB|NS|NB|SK|NL|PE|CA|US|NY|WA))?/i,
+    );
+  if (caCityMatch) {
+    return caCityMatch[2]
+      ? `${caCityMatch[1]} ${caCityMatch[2].toUpperCase()}`
+      : caCityMatch[1];
+  }
+
+  for (const raw of candidates) {
+    if (/^https?:\/\//i.test(raw)) continue;
+    const parts = raw
+      .split(',')
+      .map((p) => p.trim())
+      .filter((p) => p && !/^\d+$/.test(p));
+    if (parts.length >= 2) {
+      const meaningful = parts.filter(
+        (p) => !/^(Canada|USA|United States|[A-Z]\d[A-Z]\s?\d[A-Z]\d|\d{5})$/i.test(p),
+      );
+      if (meaningful.length >= 2) {
+        const city = meaningful[meaningful.length - 2].replace(/\b[A-Z]\d[A-Z]\s?\d[A-Z]\d\b/g, '').trim();
+        const region = meaningful[meaningful.length - 1].replace(/\b[A-Z]\d[A-Z]\s?\d[A-Z]\d\b/g, '').trim();
+        const combined = `${city} ${region}`.replace(/\s+/g, ' ').trim();
+        if (combined && !/[\uAC00-\uD7AF]/.test(combined)) {
+          return combined;
+        }
+      }
+      if (meaningful.length === 1 && !/[\uAC00-\uD7AF]/.test(meaningful[0])) {
+        return meaningful[0];
+      }
+    }
+  }
+  return '';
 }
 
 export function extractAreaHint(
@@ -93,6 +140,8 @@ export function buildWideShotQueries(params: {
   addressEn?: string;
   addressKo?: string;
   buildingQuery?: string;
+  cityRegionHint?: string;
+  mapProvider?: NearbyMapProvider;
   categoryKey?: NaverMapCategoryKey;
 }): {
   primaryQuery: string;
@@ -100,13 +149,20 @@ export function buildWideShotQueries(params: {
   areaHint: string;
 } {
   const manual = (params.query || '').trim();
-  const areaHint = extractAreaHint(
+  const koAreaHint = extractAreaHint(
     params.addressEn,
     params.addressKo,
     params.buildingQuery,
   );
   const nameEn = (params.nameEn || '').trim();
   const nameKo = (params.nameKo || '').trim();
+
+  const hasHangul = /[\uAC00-\uD7AF\u3130-\u318F]/.test(
+    `${nameKo} ${params.addressKo || ''} ${manual}`,
+  );
+  const isInternational =
+    params.mapProvider === 'google' ||
+    (!hasHangul && !koAreaHint && Boolean(params.cityRegionHint || params.addressEn));
 
   let enSuffix = 'architecture exterior interior wide view';
   let koSuffix = '외관 내부 전경';
@@ -127,6 +183,40 @@ export function buildWideShotQueries(params: {
     koSuffix = '외관 내부 인테리어 전경';
   }
 
+  if (isInternational) {
+    const cityHint = extractInternationalCityHint(
+      params.cityRegionHint,
+      params.addressEn,
+      params.buildingQuery,
+    );
+    if (manual) {
+      const hasWideWord =
+        /\b(wide|exterior|interior|architecture|facade|panoram|view|building)\b/i.test(
+          manual,
+        );
+      const primaryQuery = hasWideWord
+        ? manual
+        : [manual, cityHint, enSuffix].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+      const secondaryQuery = [manual, cityHint].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+      return { primaryQuery, secondaryQuery, areaHint: cityHint };
+    }
+
+    const venueName = nameEn || nameKo;
+    const quotedVenue = venueName ? `"${venueName.replace(/"/g, '')}"` : '';
+    const primaryQuery = [quotedVenue, cityHint, 'architecture interior exterior wide view']
+      .filter(Boolean)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const secondaryQuery = [venueName, cityHint]
+      .filter(Boolean)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return { primaryQuery, secondaryQuery, areaHint: cityHint };
+  }
+
+  const areaHint = koAreaHint;
   if (manual) {
     const hasWideWord =
       /\b(wide|exterior|interior|architecture|facade|panoram|view|building)\b|외관|내부|전경/i.test(
@@ -588,6 +678,8 @@ export class PinterestSearchService implements OnModuleDestroy {
     addressEn?: string;
     addressKo?: string;
     buildingQuery?: string;
+    cityRegionHint?: string;
+    mapProvider?: NearbyMapProvider;
     categoryKey?: NaverMapCategoryKey;
     limit?: number;
     wideShotOnly?: boolean;

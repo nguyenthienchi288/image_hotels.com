@@ -457,8 +457,8 @@ export function App() {
     {
       id: 'naver-map',
       badge: 'Công cụ',
-      label: 'Naver Map Nearby',
-      subtitle: 'Quét quán & ảnh quanh tòa nhà',
+      label: 'Quét Xung Quanh',
+      subtitle: 'Google Maps & Naver Map',
       icon: <MapPin className="h-4 w-4" />,
     },
     {

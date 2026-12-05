@@ -15,6 +15,7 @@ import {
 } from '../services/api';
 import {
   NaverMapPlace,
+  NearbyMapProvider,
   PinterestSearchResultItem,
 } from '../types';
 
@@ -30,6 +31,8 @@ interface PinterestSearchModalProps {
   mode: 'place' | 'free_search';
   place: NaverMapPlace | null;
   buildingQuery?: string;
+  mapProvider?: NearbyMapProvider;
+  cityRegionHint?: string;
   onClose: () => void;
   onApplyToPlace: (
     place: NaverMapPlace,
@@ -48,10 +51,14 @@ export function PinterestSearchModal({
   mode,
   place,
   buildingQuery,
+  mapProvider,
+  cityRegionHint,
   onClose,
   onApplyToPlace,
   onAddCustomPlace,
 }: PinterestSearchModalProps) {
+  const effectiveProvider: NearbyMapProvider =
+    mapProvider || place?.mapProvider || 'naver';
   const [query, setQuery] = useState('');
   const [customPlaceNameEn, setCustomPlaceNameEn] = useState('');
   const [wideShotOnly, setWideShotOnly] = useState(true);
@@ -81,6 +88,8 @@ export function PinterestSearchModal({
         addressEn: place?.addressEn,
         addressKo: place?.roadAddressKo || place?.addressKo,
         buildingQuery,
+        cityRegionHint: cityRegionHint || undefined,
+        mapProvider: effectiveProvider,
         categoryKey: place?.categoryKey,
         limit: 20,
         wideShotOnly,
@@ -114,7 +123,11 @@ export function PinterestSearchModal({
     setError(null);
 
     if (mode === 'place' && place) {
-      const initialQ = `${place.nameEn} architecture exterior interior wide view`;
+      const regionSuffix =
+        effectiveProvider === 'google' && cityRegionHint
+          ? ` ${cityRegionHint}`
+          : '';
+      const initialQ = `${place.nameEn}${regionSuffix} architecture exterior interior wide view`;
       setQuery(initialQ);
       setCustomPlaceNameEn(place.nameEn);
       void runSearch(initialQ);
@@ -234,7 +247,11 @@ export function PinterestSearchModal({
                     void runSearch();
                   }
                 }}
-                placeholder="VD: Haeundae Blueline Park architecture wide view / 서울 카페 외관 전경..."
+                placeholder={
+                  effectiveProvider === 'google'
+                    ? 'VD: CN Tower Toronto architecture wide view / Coffee house interior wide...'
+                    : 'VD: Haeundae Blueline Park architecture wide view / 서울 카페 외관 전경...'
+                }
                 className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-9 pr-3 text-xs text-slate-900 focus:border-rose-500 focus:outline-none focus:ring-2 focus:ring-rose-500/20"
               />
             </div>
@@ -295,7 +312,11 @@ export function PinterestSearchModal({
                 <button
                   type="button"
                   onClick={() => {
-                    const q = `${place.nameEn} architecture exterior interior wide view`;
+                    const regionPart =
+                      effectiveProvider === 'google' && cityRegionHint
+                        ? ` ${cityRegionHint}`
+                        : '';
+                    const q = `${place.nameEn}${regionPart} architecture exterior interior wide view`;
                     setQuery(q);
                     void runSearch(q);
                   }}
@@ -303,17 +324,34 @@ export function PinterestSearchModal({
                 >
                   EN + Góc rộng
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const q = `${place.nameKo} 외관 내부 전경`;
-                    setQuery(q);
-                    void runSearch(q);
-                  }}
-                  className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
-                >
-                  Hàn + 외관 내부
-                </button>
+                {effectiveProvider !== 'google' &&
+                  place.nameKo &&
+                  place.nameKo !== place.nameEn && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const q = `${place.nameKo} 외관 내부 전경`;
+                        setQuery(q);
+                        void runSearch(q);
+                      }}
+                      className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                    >
+                      Hàn + 외관 내부
+                    </button>
+                  )}
+                {effectiveProvider === 'google' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const q = `${place.nameEn} interior architecture design`;
+                      setQuery(q);
+                      void runSearch(q);
+                    }}
+                    className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    EN + Nội thất
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {

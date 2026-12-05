@@ -33,7 +33,7 @@ const STEP_FILTERS: Array<{ id: FilterStep; label: string }> = [
   { id: 'step1', label: 'Tải ảnh' },
   { id: 'step2', label: 'Chuẩn hóa & Phân loại' },
   { id: 'step3', label: 'Google Flow' },
-  { id: 'naver-map', label: 'Naver Map' },
+  { id: 'naver-map', label: 'Bản đồ Xung quanh' },
   { id: 'agoda-sorter', label: 'Agoda Sorter' },
 ];
 
@@ -54,7 +54,7 @@ const STEP_BADGES: Record<
     className: 'bg-violet-50 text-violet-700 border-violet-200',
   },
   'naver-map': {
-    label: 'Naver Map',
+    label: 'Bản đồ Xung quanh',
     className: 'bg-amber-50 text-amber-700 border-amber-200',
   },
   'agoda-sorter': {

@@ -59,7 +59,8 @@ export interface PlannedFinalizeItem {
 
 export interface PlannedFinalizeManifestPlace {
   placeId: string;
-  nameKo: string;
+  mapProvider?: 'google' | 'naver';
+  nameKo?: string;
   nameEn: string;
   categoryGroupEn: string;
   categoryGroupVi: string;
@@ -67,6 +68,7 @@ export interface PlannedFinalizeManifestPlace {
   rating?: string;
   distanceKm?: number;
   naverUrl: string;
+  googleMapsUrl?: string;
   exportedFiles: string[];
 }
 
@@ -117,7 +119,8 @@ export function buildFinalizedFilePlan(places: NaverMapPlace[]): {
 
     manifestPlaces.push({
       placeId: place.placeId,
-      nameKo: place.nameKo,
+      mapProvider: place.mapProvider,
+      nameKo: place.nameKo || undefined,
       nameEn: effectiveNameEn,
       categoryGroupEn: place.categoryGroupEn,
       categoryGroupVi: place.categoryGroupVi,
@@ -125,6 +128,7 @@ export function buildFinalizedFilePlan(places: NaverMapPlace[]): {
       rating: place.rating,
       distanceKm: place.distanceKm,
       naverUrl: place.naverUrl,
+      googleMapsUrl: place.googleMapsUrl,
       exportedFiles,
     });
   }

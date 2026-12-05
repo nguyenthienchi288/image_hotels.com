@@ -55,6 +55,7 @@ const SAFE_CHROME_CACHE_SUBPATHS: readonly string[][] = [
 
 const PROFILE_FOLDER_NAMES = [
   'google-flow-chrome-profile',
+  'google-maps-chrome-profile',
   'chrome-profile',
   'yanolja-chrome-profile',
 ] as const;

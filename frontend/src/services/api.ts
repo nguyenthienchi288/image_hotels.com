@@ -48,6 +48,7 @@ import {
   NaverMapJobState,
   NaverMapPhoto,
   NaverMapPlace,
+  NearbyMapProvider,
   PinterestSearchRequest,
   PinterestSearchResponse,
   PromptLibraryListResponse,
@@ -1439,16 +1440,20 @@ export async function checkNaverMapCdp(
 
 export async function openNaverMapChrome(
   cdpUrl?: string,
+  mapProvider?: NearbyMapProvider,
 ): Promise<NaverMapCdpStatus> {
   const res = await fetch('/api/naver-map/open-chrome', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ cdpUrl }),
+    body: JSON.stringify({ cdpUrl, mapProvider }),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(
-      err.message || 'Không mở được Naver Map trên Chrome 9222.',
+      err.message ||
+        (mapProvider === 'google'
+          ? 'Không mở được Google Maps trên Chrome 9222.'
+          : 'Không mở được Naver Map trên Chrome 9222.'),
     );
   }
   return res.json();
@@ -1587,6 +1592,7 @@ export async function renameNaverMapPlace(params: {
 export async function recalculateNaverMapDistance(params: {
   jobId?: string;
   referenceBuilding: string;
+  mapProvider?: NearbyMapProvider;
 }): Promise<NaverMapJobState> {
   const res = await fetch('/api/naver-map/recalculate-distance', {
     method: 'POST',

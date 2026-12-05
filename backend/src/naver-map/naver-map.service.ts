@@ -27,6 +27,7 @@ import {
   resolveAppProfileDir,
   verifyRealVisibleChrome9222,
 } from '../common/chrome-profile.util';
+import { GoogleMapsNearbyService } from './google-maps-nearby.service';
 import { NaverMapGateway } from './naver-map.gateway';
 import {
   AddCustomPinterestPlaceDto,
@@ -43,6 +44,7 @@ import {
   NaverMapPhoto,
   NaverMapPlace,
   NaverMapPresetCategory,
+  NearbyMapProvider,
   RestoreNaverMapSelectionDto,
   RestorePlacePhotosDto,
   StartNaverMapDto,
@@ -201,13 +203,14 @@ const JUNK_IMAGE_REGEX =
 
 const EMPTY_JOB = (): NaverMapJobState => ({
   jobId: '',
+  mapProvider: 'naver',
   status: 'idle',
   mode: 'building_around',
   buildingQuery: '',
   parsedInputKeyword: '',
   buildingNameEn: '',
   outputPath: '',
-  step: 'Sẵn sàng quét Naver Map',
+  step: 'Sẵn sàng quét xung quanh (Google Maps & Naver Map)',
   currentCategoryLabel: '',
   currentCategoryIndex: 0,
   totalCategories: 0,
@@ -217,6 +220,7 @@ const EMPTY_JOB = (): NaverMapJobState => ({
   totalPhotosSaved: 0,
   pinterestPhotosCount: 0,
   naverPhotosCount: 0,
+  googlePhotosCount: 0,
   filteredOutCloseupCount: 0,
   places: [],
   logs: [],
@@ -267,6 +271,7 @@ export class NaverMapService {
   constructor(
     private readonly gateway: NaverMapGateway,
     private readonly pinterestSearch: PinterestSearchService,
+    private readonly googleMapsNearby: GoogleMapsNearbyService,
     @Optional() private readonly activityLog?: ActivityLogService,
     @Optional() private readonly aiHub?: AiHubService,
     @Optional() private readonly overnightMode?: OvernightModeService,
@@ -641,6 +646,19 @@ export class NaverMapService {
     return lower.includes('map.naver.com');
   }
 
+  private detectMapProvider(params: {
+    mapProvider?: NearbyMapProvider;
+    buildingQuery?: string;
+    directUrl?: string;
+    referenceBuilding?: string;
+  }): NearbyMapProvider {
+    if (params.mapProvider === 'google') return 'google';
+    const probe = `${params.buildingQuery || ''} ${params.directUrl || ''} ${params.referenceBuilding || ''}`;
+    if (this.googleMapsNearby.isGoogleMapsUrl(probe)) return 'google';
+    if (params.mapProvider === 'naver') return 'naver';
+    return 'naver';
+  }
+
   async checkCdpStatus(rawCdpUrl?: string): Promise<NaverMapCdpStatus> {
     const cdpUrl = this.normalizeCdpUrl(rawCdpUrl);
     const v = await verifyRealVisibleChrome9222(cdpUrl, this.workingProfileDir);
@@ -656,6 +674,7 @@ export class NaverMapService {
         cdpUrl,
         allTabsCount: 0,
         naverTabs: [],
+        googleTabs: [],
         message:
           'Chưa phát hiện cổng Chrome 9222 (sẽ tự khởi chạy khi bấm Mở hoặc Bắt đầu)',
       };
@@ -672,6 +691,14 @@ export class NaverMapService {
         url: t.url,
       }));
 
+    const googleTabs: NaverMapCdpTab[] = v.pages
+      .filter((t) => this.googleMapsNearby.isGoogleMapsUrl(t.url))
+      .map((t) => ({
+        id: t.id,
+        title: t.title || 'Google Maps',
+        url: t.url,
+      }));
+
     if (!v.visible || v.isHeadless) {
       const status: NaverMapCdpStatus = {
         ok: false,
@@ -683,6 +710,7 @@ export class NaverMapService {
         cdpUrl,
         allTabsCount: v.allTabsCount,
         naverTabs,
+        googleTabs,
         message:
           v.errorDetail ||
           'Cổng Chrome 9222 đang bị tiến trình ẩn/HeadlessChrome chiếm dụng. Hãy bấm Mở để dọn và mở lại cửa sổ thật.',
@@ -692,6 +720,7 @@ export class NaverMapService {
       return status;
     }
 
+    const mapTabsCount = naverTabs.length + googleTabs.length;
     const status: NaverMapCdpStatus = {
       ok: true,
       connected: true,
@@ -702,10 +731,11 @@ export class NaverMapService {
       cdpUrl,
       allTabsCount: v.allTabsCount,
       naverTabs,
+      googleTabs,
       message:
-        naverTabs.length > 0
-          ? `Đã kết nối Chrome 9222 thật (${naverTabs.length} tab Naver Map / ${v.allTabsCount} tab)`
-          : `Đã kết nối Chrome 9222 thật (${v.allTabsCount} tab đang mở, sẵn sàng mở Naver Map)`,
+        mapTabsCount > 0
+          ? `Đã kết nối Chrome 9222 thật (${googleTabs.length} tab Google Maps • ${naverTabs.length} tab Naver Map / ${v.allTabsCount} tab)`
+          : `Đã kết nối Chrome 9222 thật (${v.allTabsCount} tab đang mở, sẵn sàng mở Google/Naver Map)`,
     };
     this.cdpState = status;
     this.gateway.emitCdp(status);
@@ -718,15 +748,23 @@ export class NaverMapService {
 
   private async ensureChrome9222Running(
     cdpUrl: string,
+    mapProvider: NearbyMapProvider = 'naver',
   ): Promise<NaverMapCdpStatus> {
     const status = await this.checkCdpStatus(cdpUrl);
     if (status.connected) return status;
 
+    const startUrl =
+      mapProvider === 'google'
+        ? 'https://www.google.com/maps?hl=en'
+        : 'https://map.naver.com';
     const launchRes = await launchVisibleChrome9222({
       cdpUrl,
       profileDir: this.workingProfileDir,
-      startUrl: 'https://map.naver.com',
-      preferredUrlMatcher: (u) => this.isNaverMapUrl(u),
+      startUrl,
+      preferredUrlMatcher: (u) =>
+        mapProvider === 'google'
+          ? this.googleMapsNearby.isGoogleMapsUrl(u)
+          : this.isNaverMapUrl(u),
       onLog: (level, msg) => this.addLog(level, msg),
     });
     if (!launchRes.ok) {
@@ -739,17 +777,27 @@ export class NaverMapService {
     return this.checkCdpStatus(cdpUrl);
   }
 
-  async openNaverMapOnChrome(rawCdpUrl?: string): Promise<NaverMapCdpStatus> {
+  async openNaverMapOnChrome(
+    rawCdpUrl?: string,
+    mapProvider: NearbyMapProvider = 'naver',
+  ): Promise<NaverMapCdpStatus> {
     const cdpUrl = this.normalizeCdpUrl(rawCdpUrl);
-    const status = await this.ensureChrome9222Running(cdpUrl);
+    const status = await this.ensureChrome9222Running(cdpUrl, mapProvider);
+    const targetStartUrl =
+      mapProvider === 'google'
+        ? 'https://www.google.com/maps?hl=en'
+        : 'https://map.naver.com';
 
     await activateChromeWindow({
       cdpUrl,
       listeningPid: status.pid ?? null,
       hwndHint: status.mainWindowHandle ?? null,
       profileDir: this.workingProfileDir,
-      preferredUrlMatcher: (u) => this.isNaverMapUrl(u),
-      startUrlIfMissing: 'https://map.naver.com',
+      preferredUrlMatcher: (u) =>
+        mapProvider === 'google'
+          ? this.googleMapsNearby.isGoogleMapsUrl(u)
+          : this.isNaverMapUrl(u),
+      startUrlIfMissing: targetStartUrl,
     });
 
     return this.checkCdpStatus(cdpUrl);
@@ -1104,6 +1152,7 @@ export class NaverMapService {
   async recalculateDistance(params: {
     jobId?: string;
     referenceBuilding: string;
+    mapProvider?: NearbyMapProvider;
     cdpUrl?: string;
     autoLaunchChrome?: boolean;
   }): Promise<NaverMapJobState> {
@@ -1117,8 +1166,54 @@ export class NaverMapService {
     const refInput = (params?.referenceBuilding || '').trim();
     if (!refInput) {
       throw new BadRequestException(
-        'Vui lòng nhập Tên tòa nhà gốc hoặc Link Naver Map của tòa nhà để đo khoảng cách.',
+        'Vui lòng nhập Tên tòa nhà gốc hoặc Link bản đồ của tòa nhà để đo khoảng cách.',
       );
+    }
+
+    const isGoogle =
+      params?.mapProvider === 'google' ||
+      job.mapProvider === 'google' ||
+      this.googleMapsNearby.isGoogleMapsUrl(refInput);
+
+    if (isGoogle) {
+      const origin = await this.googleMapsNearby.resolveBuildingAnchor(
+        refInput,
+        {
+          countryOrCityHint: job.countryOrCityHint,
+          onLog: (lvl, msg) => this.addLog(lvl, msg),
+        },
+      );
+      this.buildingOrigin = origin;
+      job.buildingOrigin = origin;
+      job.buildingCoords = { lat: origin.lat, lng: origin.lng };
+
+      for (const place of job.places) {
+        if (place.lat !== undefined && place.lng !== undefined) {
+          const metrics = computeDistanceMetrics(
+            { lat: origin.lat, lng: origin.lng },
+            { lat: place.lat, lng: place.lng },
+          );
+          place.distanceMeters = metrics.distanceMeters;
+          place.distanceKm = metrics.distanceKm;
+          place.walkingDistanceKm = metrics.walkingDistanceKm;
+          place.walkingMinutes = metrics.walkingMinutes;
+          const dirUrl = this.googleMapsNearby.buildGoogleMapsDirectionsUrl(
+            origin,
+            { lat: place.lat, lng: place.lng },
+          );
+          place.googleDirectionsUrl = dirUrl;
+          place.naverDirectionsUrl = dirUrl;
+        }
+      }
+
+      this.writeSummaryJson(job);
+      this.persistLatestSession();
+      this.addLog(
+        'success',
+        `Đã tính lại khoảng cách km trên Google Maps từ "${origin.nameEn}" (${origin.lat.toFixed(5)}, ${origin.lng.toFixed(5)}) cho ${job.places.length} địa điểm.`,
+      );
+      this.emitJobStatus();
+      return job;
     }
 
     let browser: Browser | null = null;
@@ -1213,7 +1308,7 @@ export class NaverMapService {
   async startJob(dto: StartNaverMapDto): Promise<NaverMapJobState> {
     if (this.isRunning) {
       throw new BadRequestException(
-        'Đang có tiến trình quét Naver Map chạy. Vui lòng đợi hoặc bấm Dừng lại.',
+        'Đang có tiến trình quét xung quanh đang chạy. Vui lòng đợi hoặc bấm Dừng lại.',
       );
     }
 
@@ -1222,6 +1317,12 @@ export class NaverMapService {
     const rawBuildingInput = (dto?.buildingQuery || '').trim();
     const rawRefBuilding = (dto?.referenceBuilding || '').trim();
     const rawDirectUrl = (dto?.directUrl || '').trim();
+    const mapProvider = this.detectMapProvider({
+      mapProvider: dto?.mapProvider,
+      buildingQuery: rawBuildingInput,
+      directUrl: rawDirectUrl,
+      referenceBuilding: rawRefBuilding,
+    });
     const parsedInput = parseNaverInput(rawBuildingInput || rawDirectUrl);
 
     const customKeyword = (dto?.customKeyword || '').trim();
@@ -1234,13 +1335,24 @@ export class NaverMapService {
       30,
       Math.max(1, Number(dto?.maxPhotosPerPlace) || 8),
     );
+    const radiusKm =
+      dto?.radiusKm && Number(dto.radiusKm) > 0
+        ? Math.min(25, Math.max(0.5, Number(dto.radiusKm)))
+        : 3.0;
+    const countryOrCityHint = (dto?.countryOrCityHint || '').trim() || undefined;
     const preferOfficialPhotos = dto?.preferOfficialPhotos !== false;
     const preferPinterestWidePhotos = dto?.preferPinterestWidePhotos !== false;
     const wideShotOnly = dto?.wideShotOnly !== false;
     const cdpUrl = this.normalizeCdpUrl(dto?.cdpUrl);
 
     if (mode === 'building_around') {
-      if (!rawBuildingInput || (!parsedInput.keyword && !parsedInput.placeId)) {
+      if (mapProvider === 'google') {
+        if (!rawBuildingInput) {
+          throw new BadRequestException(
+            'Vui lòng nhập Tên tòa nhà / Địa chỉ (Canada, Quốc tế) hoặc dán link Google Maps.',
+          );
+        }
+      } else if (!rawBuildingInput || (!parsedInput.keyword && !parsedInput.placeId)) {
         throw new BadRequestException(
           'Vui lòng nhập Tên tòa nhà tiếng Hàn hoặc dán link https://map.naver.com/... hợp lệ.',
         );
@@ -1252,7 +1364,7 @@ export class NaverMapService {
       }
     }
 
-    const jobId = `naver_${Date.now()}`;
+    const jobId = `${mapProvider === 'google' ? 'gmap' : 'naver'}_${Date.now()}`;
     this.stopRequested = false;
     this.isRunning = true;
     this.seenPlaceIds.clear();
@@ -1265,13 +1377,22 @@ export class NaverMapService {
 
     this.currentJob = {
       jobId,
+      mapProvider,
       status: 'running',
       mode,
       buildingQuery: rawBuildingInput || rawRefBuilding || rawDirectUrl,
-      parsedInputKeyword: parsedInput.keyword || '',
+      parsedInputKeyword:
+        mapProvider === 'google'
+          ? rawBuildingInput || rawRefBuilding || rawDirectUrl
+          : parsedInput.keyword || '',
       buildingNameEn: '',
+      radiusKm,
+      countryOrCityHint,
       outputPath: '',
-      step: 'Đang kết nối / mở Chrome 9222...',
+      step:
+        mapProvider === 'google'
+          ? 'Đang khởi chạy trình duyệt độc lập cho Google Maps...'
+          : 'Đang kết nối / mở Chrome 9222...',
       currentCategoryLabel: '',
       currentCategoryIndex: 0,
       totalCategories:
@@ -1282,6 +1403,7 @@ export class NaverMapService {
       totalPhotosSaved: 0,
       pinterestPhotosCount: 0,
       naverPhotosCount: 0,
+      googlePhotosCount: 0,
       filteredOutCloseupCount: 0,
       places: [],
       logs: [],
@@ -1291,23 +1413,136 @@ export class NaverMapService {
     this.jobs.set(jobId, this.currentJob);
     this.emitJobStatus();
 
-    void this.runJobAsync({
-      mode,
-      rawBuildingInput,
-      rawRefBuilding,
-      rawDirectUrl,
-      parsedInput,
-      categories,
-      customKeyword,
-      maxPlacesPerCategory,
-      maxPhotosPerPlace,
-      preferOfficialPhotos,
-      preferPinterestWidePhotos,
-      wideShotOnly,
-      cdpUrl,
-    });
+    if (mapProvider === 'google') {
+      void this.runGoogleMapsJobAsync({
+        mode,
+        rawBuildingInput,
+        rawRefBuilding,
+        rawDirectUrl,
+        categories,
+        customKeyword,
+        maxPlacesPerCategory,
+        maxPhotosPerPlace,
+        radiusKm,
+        countryOrCityHint,
+        preferOfficialPhotos,
+        preferPinterestWidePhotos,
+        wideShotOnly,
+        cdpUrl,
+      });
+    } else {
+      void this.runJobAsync({
+        mode,
+        rawBuildingInput,
+        rawRefBuilding,
+        rawDirectUrl,
+        parsedInput,
+        categories,
+        customKeyword,
+        maxPlacesPerCategory,
+        maxPhotosPerPlace,
+        preferOfficialPhotos,
+        preferPinterestWidePhotos,
+        wideShotOnly,
+        cdpUrl,
+      });
+    }
 
     return this.currentJob;
+  }
+
+  private async runGoogleMapsJobAsync(params: {
+    mode: 'building_around' | 'current_view';
+    rawBuildingInput: string;
+    rawRefBuilding: string;
+    rawDirectUrl: string;
+    categories: NaverMapPresetCategory[];
+    customKeyword: string;
+    maxPlacesPerCategory: number;
+    maxPhotosPerPlace: number;
+    radiusKm: number;
+    countryOrCityHint?: string;
+    preferOfficialPhotos: boolean;
+    preferPinterestWidePhotos: boolean;
+    wideShotOnly: boolean;
+    cdpUrl: string;
+  }) {
+    try {
+      await this.googleMapsNearby.runNearbyJob({
+        ...params,
+        callbacks: {
+          getJob: () => this.currentJob,
+          prepareJobOutputFolder: (nameEn) => this.prepareJobOutputFolder(nameEn),
+          setBuildingOrigin: (origin) => {
+            this.buildingOrigin = origin;
+          },
+          addLog: (lvl, msg) => this.addLog(lvl, msg),
+          emitJobStatus: () => this.emitJobStatus(),
+          pushScrapedPlace: (place) => this.pushScrapedPlace(place),
+          buildPreviewUrl: (relPath) => this.buildPreviewUrl(relPath),
+          buildLocalUrl: (relPath) => this.buildStaticLocalUrl(relPath),
+          isStopRequested: () => this.stopRequested,
+        },
+      });
+
+      this.currentJob.status = this.stopRequested ? 'stopped' : 'completed';
+      this.currentJob.completedAt = Date.now();
+      this.currentJob.step = this.stopRequested
+        ? `Đã dừng an toàn (${this.currentJob.totalPlacesFound} địa điểm, ${this.currentJob.totalPhotosSaved} ảnh .jpg)`
+        : `Hoàn tất Google Maps! Đã cào ${this.currentJob.totalPlacesFound} địa điểm & ${this.currentJob.totalPhotosSaved} ảnh .jpg`;
+
+      if (this.currentJob.outputPath) {
+        this.writeSummaryJson(this.currentJob);
+      }
+      this.persistLatestSession();
+      this.addLog(
+        this.stopRequested ? 'warn' : 'success',
+        this.currentJob.step,
+      );
+      this.gateway.emitComplete({ ...this.currentJob });
+      this.activityLog?.record({
+        step: 'naver-map',
+        toolName: 'Quét Google Maps Nearby',
+        targetName:
+          this.currentJob.buildingNameEn ||
+          this.currentJob.buildingQuery ||
+          'Google Maps',
+        outputDir: this.currentJob.outputPath,
+        statsText: `${this.currentJob.totalPlacesFound} địa điểm • ${this.currentJob.totalPhotosSaved} ảnh (Pinterest: ${this.currentJob.pinterestPhotosCount || 0} • Google Maps: ${this.currentJob.googlePhotosCount || 0} • Lọc bỏ cận cảnh: ${this.currentJob.filteredOutCloseupCount || 0})`,
+        durationSec:
+          ((this.currentJob.completedAt || Date.now()) -
+            (this.currentJob.startedAt || Date.now())) /
+          1000,
+        status: this.stopRequested ? 'stopped' : 'success',
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.currentJob.status = 'error';
+      this.currentJob.error = message;
+      this.currentJob.completedAt = Date.now();
+      this.currentJob.step = `Lỗi Google Maps: ${message}`;
+      this.persistLatestSession();
+      this.addLog('error', `Lỗi Google Maps: ${message}`);
+      this.gateway.emitError({ message });
+      this.emitJobStatus();
+      this.activityLog?.record({
+        step: 'naver-map',
+        toolName: 'Quét Google Maps Nearby',
+        targetName:
+          this.currentJob.buildingNameEn ||
+          this.currentJob.buildingQuery ||
+          'Google Maps',
+        outputDir: this.currentJob.outputPath,
+        statsText: `Lỗi: ${message}`,
+        durationSec:
+          ((this.currentJob.completedAt || Date.now()) -
+            (this.currentJob.startedAt || Date.now())) /
+          1000,
+        status: 'error',
+      });
+    } finally {
+      this.isRunning = false;
+    }
   }
 
   stopJob(): { stopped: boolean; message: string } {
@@ -4441,22 +4676,27 @@ export class NaverMapService {
       const summaryPath = path.join(job.outputPath, 'places_summary.json');
       const payload = {
         jobId: job.jobId,
+        mapProvider: job.mapProvider || 'naver',
         mode: job.mode,
         buildingQuery: job.buildingQuery,
         parsedInputKeyword: job.parsedInputKeyword,
         buildingNameEn: job.buildingNameEn,
+        radiusKm: job.radiusKm,
+        countryOrCityHint: job.countryOrCityHint,
         buildingCoords: job.buildingCoords,
         buildingOrigin: job.buildingOrigin,
         totalPlacesFound: job.totalPlacesFound,
         totalPhotosSaved: job.totalPhotosSaved,
         pinterestPhotosCount: job.pinterestPhotosCount || 0,
         naverPhotosCount: job.naverPhotosCount || 0,
+        googlePhotosCount: job.googlePhotosCount || 0,
         filteredOutCloseupCount: job.filteredOutCloseupCount || 0,
         updatedAt: new Date().toISOString(),
         places: job.places.map((p) => ({
           placeId: p.placeId,
           indexInCategory: p.indexInCategory,
           selected: p.selected,
+          mapProvider: p.mapProvider || job.mapProvider || 'naver',
           categoryKey: p.categoryKey,
           categoryGroupEn: p.categoryGroupEn,
           categoryGroupVi: p.categoryGroupVi,
@@ -4483,6 +4723,8 @@ export class NaverMapService {
           walkingMinutes: p.walkingMinutes,
           naverUrl: p.naverUrl,
           naverDirectionsUrl: p.naverDirectionsUrl,
+          googleMapsUrl: p.googleMapsUrl,
+          googleDirectionsUrl: p.googleDirectionsUrl,
           photos: p.photos.map((ph) => ({
             photoId: ph.photoId,
             index: ph.index,
