@@ -57,6 +57,7 @@ import {
   SceneStructureMode,
   ToastMessage,
 } from '../types';
+import { stripEmojis } from './bento/BentoPrimitives';
 import { GeminiKeyPoolModal } from './GeminiKeyPoolModal';
 import { ListPaginationBar } from './ListPaginationBar';
 import { TaskApiToggleBar } from './TaskApiToggleBar';
@@ -231,22 +232,22 @@ const REJECT_REASON_LABELS: Record<
   { badge: string; short: string; colorClass: string }
 > = {
   detail_object: {
-    badge: '🔍 Đồ vật chi tiết',
+    badge: 'Đồ vật chi tiết',
     short: 'Đồ vật chi tiết',
     colorClass: 'bg-orange-600/95 text-white',
   },
   decoration: {
-    badge: '🌸 Đồ trang trí',
+    badge: 'Đồ trang trí',
     short: 'Đồ trang trí',
     colorClass: 'bg-rose-600/95 text-white',
   },
   has_text: {
-    badge: '🔤 Có chữ trong hình',
+    badge: 'Có chữ trong hình',
     short: 'Có chữ trong hình',
     colorClass: 'bg-red-700/95 text-white',
   },
   junk_other: {
-    badge: '🚫 Rác/QC',
+    badge: 'Rác/QC',
     short: 'Rác/QC',
     colorClass: 'bg-rose-700/95 text-white',
   },
@@ -577,7 +578,7 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
       percent: 0,
       imagesPerSecond: 0,
       message: geminiTurbo
-        ? '⚡ Đang chuẩn bị gửi lô đa ảnh lên Gemini Turbo...'
+        ? 'Đang chuẩn bị gửi lô đa ảnh lên Gemini Turbo...'
         : 'Đang chuẩn bị model AI local...',
     });
 
@@ -605,7 +606,7 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
       onNotify(
         'success',
         res.usedGeminiTurbo
-          ? `⚡ Gemini Turbo hoàn tất ${res.totalScanned} ảnh trong ${(res.durationMs / 1000).toFixed(1)}s (${totalRej} ảnh đồ vật/decor/có chữ tự lọc)!`
+          ? `Gemini Turbo hoàn tất ${res.totalScanned} ảnh trong ${(res.durationMs / 1000).toFixed(1)}s (${totalRej} ảnh đồ vật/decor/có chữ tự lọc).`
           : `Đã phân loại ${res.totalScanned} ảnh (${totalRej} ảnh tự lọc bỏ) bằng ${res.modelUsed}!`,
       );
     } catch (err) {
@@ -947,24 +948,23 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
       <TaskApiToggleBar workflowKey="step2_scene_classify" />
       <JobExecutionBar
         jobType="scene_classifier"
-        title="Tien trinh Phan loai Khong gian (Async Job)"
+        title="Tiến trình Phân loại Không gian"
         active={scanning}
         onJobAction={(msg, lvl) => onNotify(lvl || 'info', msg)}
       />
-      {/* 1. Thanh điều khiển quét AI Local */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="mb-4 flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+      {/* 1. Thanh điều khiển quét AI */}
+      <section className="bento-card">
+        <div className="mb-5 flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
           <div className="flex items-start gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
-              <Brain className="h-5 w-5" />
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600">
+              <Brain className="h-6 w-6" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-slate-900">
-                Phân loại Ảnh Khách sạn theo Không gian &amp; Danh mục OTA (AI Local)
+              <h2 className="text-xl font-bold text-slate-900 sm:text-2xl">
+                Phân loại ảnh khách sạn theo không gian OTA
               </h2>
-              <p className="mt-0.5 text-xs text-slate-500">
-                Sử dụng AI Vision offline (<code>SigLIP</code> / <code>CLIP</code>) +{' '}
-                <strong>Dual-Crop trung tâm</strong> để phân tách chuẩn 13 không gian OTA (Phòng ngủ, Phòng khách, Phòng tắm, Nhà bếp, Ngoại thất, View...).
+              <p className="mt-1 text-base text-slate-500">
+                Phân tách 13 không gian OTA chuẩn và tự động lọc ảnh vật dụng chi tiết, trang trí hoặc chứa chữ.
               </p>
             </div>
           </div>
@@ -975,9 +975,9 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
             <div className="flex-1">
               <label
                 htmlFor="scene-classifier-dir"
-                className="mb-1.5 block text-xs font-semibold text-slate-700"
+                className="mb-2 block text-base font-bold text-slate-800"
               >
-                Đường dẫn thư mục ảnh gốc trên máy (quét đệ quy mọi thư mục con)
+                Đường dẫn thư mục ảnh
               </label>
               <input
                 id="scene-classifier-dir"
@@ -988,26 +988,26 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                   hasManualPathRef.current = true;
                   setRootDirPath(e.target.value);
                 }}
-                placeholder="VD: C:\Users\...\backend\downloads\Ten_Khach_San"
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 font-mono text-xs text-slate-900 placeholder-slate-400 transition focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 disabled:opacity-60"
+                placeholder="VD: C:\Users\...\Ten_Khach_San"
+                className="bento-input font-mono"
               />
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="submit"
                 disabled={scanning || !rootDirPath.trim()}
-                className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex h-14 items-center gap-2 rounded-2xl bg-indigo-600 px-6 text-[17px] font-bold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
               >
                 {scanning ? (
                   <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <Loader2 className="h-5 w-5 animate-spin" />
                     Đang phân loại AI...
                   </>
                 ) : (
                   <>
-                    <Play className="h-4 w-4 fill-current" />
-                    🧠 Bắt đầu quét phân loại AI
+                    <Play className="h-5 w-5 fill-current" />
+                    Bắt đầu quét phân loại AI
                   </>
                 )}
               </button>
@@ -1016,7 +1016,7 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                 <button
                   type="button"
                   onClick={handleCancelScan}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm font-semibold text-rose-700 transition hover:bg-rose-100"
+                  className="inline-flex h-14 items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-5 text-base font-bold text-rose-700 transition hover:bg-rose-100 cursor-pointer"
                 >
                   <Square className="h-4 w-4 fill-current" />
                   Dừng quét
@@ -1025,8 +1025,8 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
             </div>
           </div>
 
-          {/* Công tắc bật/tắt ⚡ Lọc nhanh bằng Gemini Turbo + Trạng thái Khóa & Nút Test Key */}
-          <div className="flex flex-col gap-3 rounded-xl border border-amber-200/80 bg-gradient-to-r from-amber-50/70 via-white to-indigo-50/50 p-3.5 lg:flex-row lg:items-center lg:justify-between">
+          {/* Công tắc bật/tắt Lọc nhanh bằng Gemini Turbo + Trạng thái Khóa & Nút Test Key */}
+          <div className="flex flex-col gap-3 rounded-2xl border border-amber-200/80 bg-amber-50/40 p-4 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex items-start gap-3">
               <button
                 type="button"
@@ -1045,15 +1045,15 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                 />
               </button>
               <div>
-                <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-900">
+                <div className="flex flex-wrap items-center gap-2 text-base font-bold text-slate-900">
                   <Zap
                     className={`h-4 w-4 ${
                       geminiTurbo ? 'fill-amber-500 text-amber-500' : 'text-slate-400'
                     }`}
                   />
-                  <span>⚡ Lọc nhanh bằng Gemini Turbo</span>
+                  <span>Lọc nhanh bằng Gemini Turbo</span>
                   <span
-                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                    className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
                       geminiTurbo
                         ? 'bg-amber-100 text-amber-800 border border-amber-300'
                         : 'bg-slate-100 text-slate-600'
@@ -1062,34 +1062,33 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                     {geminiTurbo ? 'ĐANG BẬT' : 'ĐANG TẮT'}
                   </span>
                 </div>
-                <p className="mt-0.5 text-[11px] text-slate-600">
+                <p className="mt-0.5 text-sm text-slate-600">
                   {geminiTurbo
-                    ? 'Gửi lô 16 ảnh nén 320px qua Gemini Multi-Model Router — xoay vòng đa model chống nghẽn 429/503 & tự lọc ảnh rác.'
-                    : 'Chạy AI Local Offline trên máy (kèm tùy chọn hỏi Gemini Router riêng các ảnh khó).'}
+                    ? 'Đang bật Gemini Multi-Model Router để phân loại nhanh và lọc ảnh rác.'
+                    : 'Đang dùng AI Local Offline trên máy.'}
                 </p>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-sm">
               {geminiConfig?.hasDefaultKey ? (
-                <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800">
-                  <KeyRound className="h-3.5 w-3.5 text-emerald-600" />
-                  ✅{' '}
-                  {geminiConfig.loadBalanceBanner ||
-                    `Đã nạp sẵn khóa Gemini (${geminiConfig.maskedKey})`}
+                <span className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-sm font-semibold text-emerald-800">
+                  <KeyRound className="h-4 w-4 text-emerald-600" />
+                  {stripEmojis(geminiConfig.loadBalanceBanner) ||
+                    `Đã nạp khóa Gemini (${geminiConfig.maskedKey})`}
                 </span>
               ) : geminiConfigError ? (
                 <span
                   title={geminiConfigError}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-medium text-rose-700"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-sm font-medium text-rose-700"
                 >
-                  <KeyRound className="h-3.5 w-3.5" />
-                  ⚠️ {geminiConfigError}
+                  <KeyRound className="h-4 w-4" />
+                  {geminiConfigError}
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-medium text-amber-800">
-                  <KeyRound className="h-3.5 w-3.5" />
-                  Chưa bật Key Gemini (hoặc Công tắc Tổng đang tắt)
+                <span className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-sm font-medium text-amber-800">
+                  <KeyRound className="h-4 w-4" />
+                  Chưa bật Key Gemini
                 </span>
               )}
 
@@ -1097,31 +1096,31 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                 type="button"
                 disabled={scanning}
                 onClick={() => setShowKeyPoolModal(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-[11px] font-semibold text-indigo-800 shadow-xs transition hover:bg-indigo-100 disabled:opacity-50 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-sm font-semibold text-indigo-800 shadow-xs transition hover:bg-indigo-100 disabled:opacity-50 cursor-pointer"
               >
-                <KeyRound className="h-3.5 w-3.5 text-indigo-600" />
-                🔑 Quản lý 6 API Keys
+                <KeyRound className="h-4 w-4 text-indigo-600" />
+                Quản lý 6 API Keys
               </button>
 
               <button
                 type="button"
                 disabled={testingKey || scanning}
                 onClick={handleTestGeminiKey}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
               >
                 {testingKey ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
+                  <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
                 ) : (
-                  <PlugZap className="h-3.5 w-3.5 text-indigo-600" />
+                  <PlugZap className="h-4 w-4 text-indigo-600" />
                 )}
-                🔌 Kiểm tra Key
+                Kiểm tra Key
               </button>
             </div>
           </div>
 
           {keyTestResult && (
             <div
-              className={`rounded-xl border px-3.5 py-2 text-xs ${
+              className={`rounded-2xl border px-4 py-3 text-sm ${
                 keyTestResult.ok
                   ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                   : 'border-rose-200 bg-rose-50 text-rose-700'
@@ -1129,7 +1128,7 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
             >
               {keyTestResult.ok ? (
                 <span>
-                  ✅ Kết nối Gemini thành công! Giao thức:{' '}
+                  Kết nối Gemini thành công! Giao thức:{' '}
                   <strong>{keyTestResult.provider}</strong> • Model:{' '}
                   <strong>{keyTestResult.model}</strong> • Độ trễ:{' '}
                   <strong>{keyTestResult.latencyMs}ms</strong>
@@ -1138,13 +1137,13 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                       {' '}
                       • Router Pool:{' '}
                       <strong className="text-indigo-700">
-                        {keyTestResult.poolSummary}
+                        {stripEmojis(keyTestResult.poolSummary)}
                       </strong>
                     </>
                   )}
                 </span>
               ) : (
-                <span>❌ Lỗi kiểm tra Key: {keyTestResult.error}</span>
+                <span>Lỗi kiểm tra Key: {keyTestResult.error}</span>
               )}
             </div>
           )}
@@ -1208,10 +1207,10 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                       }`}
                     />
                     <span>
-                      🛡️ Tự động lọc bỏ ảnh rác (Đồ vật chi tiết • Đồ trang trí • Có chữ)
+                      Tự động lọc bỏ ảnh rác (Đồ vật chi tiết • Đồ trang trí • Có chữ)
                     </span>
                     <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                      className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
                         autoFilterEnabled
                           ? 'bg-rose-600 text-white'
                           : 'bg-slate-200 text-slate-700'
@@ -1220,78 +1219,78 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                       {autoFilterEnabled ? 'ĐANG BẬT' : 'ĐANG TẮT'}
                     </span>
                   </div>
-                  <p className="mt-0.5 text-[11px] text-slate-600">
-                    Chỉ giữ ảnh không gian phòng/ngoại cảnh tổng thể sạch — tự động loại bỏ khi xuất thư mục sang Bước 3.
+                  <p className="mt-0.5 text-sm text-slate-600">
+                    Chỉ giữ ảnh không gian phòng/ngoại cảnh tổng thể sạch khi xuất thư mục sang Bước 3.
                   </p>
                 </div>
               </div>
             </div>
 
             {autoFilterEnabled && (
-              <div className="mt-2.5 flex flex-wrap items-center gap-4 border-t border-rose-200/70 pt-2.5 text-xs text-slate-800">
+              <div className="mt-3 flex flex-wrap items-center gap-4 border-t border-rose-200/70 pt-3 text-sm text-slate-800">
                 <label className="inline-flex cursor-pointer items-center gap-2 select-none">
                   <input
                     type="checkbox"
                     checked={filterDetailObject}
                     onChange={(e) => setFilterDetailObject(e.target.checked)}
-                    className="h-4 w-4 rounded border-rose-300 text-rose-600"
+                    className="h-5 w-5 rounded border-rose-300 text-rose-600"
                   />
-                  <span>🔍 Bỏ ảnh cận cảnh đồ vật chi tiết</span>
+                  <span>Bỏ ảnh cận cảnh đồ vật chi tiết</span>
                 </label>
                 <label className="inline-flex cursor-pointer items-center gap-2 select-none">
                   <input
                     type="checkbox"
                     checked={filterDecoration}
                     onChange={(e) => setFilterDecoration(e.target.checked)}
-                    className="h-4 w-4 rounded border-rose-300 text-rose-600"
+                    className="h-5 w-5 rounded border-rose-300 text-rose-600"
                   />
-                  <span>🌸 Bỏ ảnh đồ trang trí (hoa, tranh, decor)</span>
+                  <span>Bỏ ảnh đồ trang trí (hoa, tranh, decor)</span>
                 </label>
                 <label className="inline-flex cursor-pointer items-center gap-2 select-none">
                   <input
                     type="checkbox"
                     checked={filterHasText}
                     onChange={(e) => setFilterHasText(e.target.checked)}
-                    className="h-4 w-4 rounded border-rose-300 text-rose-600"
+                    className="h-5 w-5 rounded border-rose-300 text-rose-600"
                   />
-                  <span>🔤 Bỏ ảnh có chữ trong hình (banner, bảng hiệu, chữ chèn)</span>
+                  <span>Bỏ ảnh có chữ trong hình</span>
                 </label>
               </div>
             )}
           </div>
 
-          {/* Tùy chọn nâng cao (Dual-Crop & Gemini Vision fallback) */}
+          {/* Tùy chọn nâng cao */}
           <div className="border-t border-slate-100 pt-3">
             <button
               type="button"
               onClick={() => setShowAdvanced((p) => !p)}
-              className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+              className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
             >
-              <Settings2 className="h-3.5 w-3.5 text-slate-500" />
-              <span>⚙️ Tùy chọn AI nâng cao</span>
+              <Settings2 className="h-4 w-4 text-slate-500" />
+              <span>Tùy chọn AI nâng cao</span>
               <span className="text-slate-400">
                 ({useCenterCrop ? 'Dual-Crop BẬT' : 'Single-Crop'} •{' '}
                 {enableGemini ? 'Gemini Fallback BẬT' : '100% Offline'})
               </span>
               {showAdvanced ? (
-                <ChevronUp className="h-3.5 w-3.5 text-slate-400" />
+                <ChevronUp className="h-4 w-4 text-slate-400" />
               ) : (
-                <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                <ChevronDown className="h-4 w-4 text-slate-400" />
               )}
             </button>
 
             {showAdvanced && (
-              <div className="mt-3 space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-700">
+              <div className="mt-3 space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700">
                 <label className="flex cursor-pointer items-center gap-2.5 select-none">
                   <input
                     type="checkbox"
                     disabled={scanning}
                     checked={useCenterCrop}
                     onChange={(e) => setUseCenterCrop(e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                    className="h-5 w-5 rounded border-slate-300 text-indigo-600"
                   />
                   <span>
-                    Bật <strong>Dual-Crop vùng trung tâm (70%)</strong> — giúp tách chính xác ảnh Studio/Căn hộ có cả giường ngủ lẫn bếp hoặc sofa
+                    Bật <strong>Dual-Crop vùng trung tâm (70%)</strong> — phân tách chính xác phòng vừa có giường vừa có bếp
                   </span>
                 </label>
 
@@ -1302,10 +1301,10 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                       disabled={scanning}
                       checked={enableGemini}
                       onChange={(e) => setEnableGemini(e.target.checked)}
-                      className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                      className="h-5 w-5 rounded border-slate-300 text-indigo-600"
                     />
                     <span>
-                      Dùng <strong>Gemini Flash</strong> kiểm tra lại riêng các ảnh khó (<code>⚠️ Cần kiểm tra</code>) — không bắt buộc
+                      Dùng <strong>Gemini Flash</strong> kiểm tra lại riêng các ảnh khó (<code>Cần kiểm tra</code>)
                     </span>
                   </label>
 
@@ -1423,8 +1422,8 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                     : 'cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400 opacity-60'
                 }`}
               >
-                <Undo2 className="h-3.5 w-3.5" />
-                ↩️ Hoàn tác{undoStack.length > 0 ? ` (${undoStack.length})` : ''}
+                <Undo2 className="h-4 w-4" />
+                Hoàn tác{undoStack.length > 0 ? ` (${undoStack.length})` : ''}
               </button>
 
               <button
@@ -1527,52 +1526,52 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveFilter('REJECTED_ALL')}
-                  className={`inline-flex items-center gap-1 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition ${
+                  className={`inline-flex items-center gap-1 rounded-full border px-3.5 py-1.5 text-sm font-semibold transition cursor-pointer ${
                     activeFilter === 'REJECTED_ALL'
                       ? 'border-rose-600 bg-rose-600 text-white shadow-xs'
                       : 'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
                   }`}
                 >
-                  <Ban className="h-3.5 w-3.5" />
-                  🚫 Đã lọc bỏ ({rejectReasonStats.total})
+                  <Ban className="h-4 w-4" />
+                  Đã lọc bỏ ({rejectReasonStats.total})
                 </button>
                 {rejectReasonStats.detail_object > 0 && (
                   <button
                     type="button"
                     onClick={() => setActiveFilter('REJECTED_DETAIL')}
-                    className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+                    className={`rounded-full border px-3.5 py-1.5 text-sm font-semibold transition cursor-pointer ${
                       activeFilter === 'REJECTED_DETAIL'
                         ? 'border-orange-600 bg-orange-600 text-white shadow-xs'
                         : 'border-orange-300 bg-orange-50 text-orange-800 hover:bg-orange-100'
                     }`}
                   >
-                    🔍 Đồ vật chi tiết ({rejectReasonStats.detail_object})
+                    Đồ vật chi tiết ({rejectReasonStats.detail_object})
                   </button>
                 )}
                 {rejectReasonStats.decoration > 0 && (
                   <button
                     type="button"
                     onClick={() => setActiveFilter('REJECTED_DECOR')}
-                    className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+                    className={`rounded-full border px-3.5 py-1.5 text-sm font-semibold transition cursor-pointer ${
                       activeFilter === 'REJECTED_DECOR'
                         ? 'border-rose-600 bg-rose-600 text-white shadow-xs'
                         : 'border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100'
                     }`}
                   >
-                    🌸 Đồ trang trí ({rejectReasonStats.decoration})
+                    Đồ trang trí ({rejectReasonStats.decoration})
                   </button>
                 )}
                 {rejectReasonStats.has_text > 0 && (
                   <button
                     type="button"
                     onClick={() => setActiveFilter('REJECTED_TEXT')}
-                    className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+                    className={`rounded-full border px-3.5 py-1.5 text-sm font-semibold transition cursor-pointer ${
                       activeFilter === 'REJECTED_TEXT'
                         ? 'border-red-700 bg-red-700 text-white shadow-xs'
                         : 'border-red-300 bg-red-50 text-red-800 hover:bg-red-100'
                     }`}
                   >
-                    🔤 Có chữ trong hình ({rejectReasonStats.has_text})
+                    Có chữ trong hình ({rejectReasonStats.has_text})
                   </button>
                 )}
               </>
@@ -1697,10 +1696,10 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                       <div className="space-y-1">
                         <div className="flex items-center justify-between gap-1.5">
                           <span
-                            className="truncate rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700"
+                            className="truncate rounded bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-700"
                             title={`Thư mục gốc: ${item.sourceFolder}`}
                           >
-                            📁 {item.sourceFolder}
+                            {item.sourceFolder}
                           </span>
                           <span className="shrink-0 text-[10px] text-slate-400">
                             {item.width}×{item.height}

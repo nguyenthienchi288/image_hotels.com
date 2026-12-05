@@ -26,24 +26,24 @@ export const ProgressPanel: React.FC<ProgressPanelProps> = ({
     totalImages > 0 ? Math.min(100, Math.round((processed / totalImages) * 100)) : 0;
 
   return (
-    <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+    <section className="bento-card">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-sm font-bold text-slate-900">
+          <h2 className="text-xl font-bold text-slate-900">
             Tiến trình quét &amp; Tải ảnh theo nhóm
           </h2>
-          <p className="text-xs text-slate-500">{step}</p>
+          <p className="text-sm text-slate-500">{step}</p>
         </div>
 
-        <div className="flex items-center gap-2 text-xs font-semibold">
-          <span className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1 text-slate-700">
-            Tabs: <strong>{tabs.length}</strong>
+        <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+          <span className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-1.5 text-slate-700">
+            Nhóm: <strong>{tabs.length}</strong>
           </span>
-          <span className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-1 text-blue-700">
+          <span className="rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-1.5 text-blue-700">
             Đã tải: <strong>{downloadedImages}</strong>/{totalImages}
           </span>
           {failedImages > 0 && (
-            <span className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1 text-rose-700">
+            <span className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-1.5 text-rose-700">
               Lỗi: <strong>{failedImages}</strong>
             </span>
           )}

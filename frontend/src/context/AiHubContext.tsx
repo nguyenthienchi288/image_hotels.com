@@ -103,8 +103,8 @@ export const AiHubProvider: React.FC<{
       onNotify?.(
         nextEnabled ? 'success' : 'info',
         nextEnabled
-          ? '⚡ Đã BẬT API Pool Toàn Cục (6 Keys × 10 Models).'
-          : '📴 Đã TẮT API Toàn Cục — tất cả công việc chạy 100% Offline.',
+          ? 'Đã BẬT API Pool Toàn Cục (6 Keys x 10 Models).'
+          : 'Đã TẮT API Toàn Cục — tất cả công việc chạy 100% Offline.',
       );
     } catch (err) {
       handleError(err, 'Không đổi được trạng thái Công tắc Tổng.');

@@ -13,6 +13,7 @@ import {
   HotelCatalogSearchResponse,
   RemoteOverviewResponse,
 } from '../types';
+import { BentoStatTile, stripEmojis } from './bento/BentoPrimitives';
 
 interface RemoteMonitorPanelProps {
   open: boolean;
@@ -49,7 +50,7 @@ export const RemoteMonitorPanel: React.FC<RemoteMonitorPanelProps> = ({
       if (/401|PIN/i.test(msg)) {
         setPinRequiredError(true);
       } else {
-        onNotify('error', msg);
+        onNotify('error', stripEmojis(msg));
       }
     } finally {
       setLoading(false);
@@ -72,13 +73,13 @@ export const RemoteMonitorPanel: React.FC<RemoteMonitorPanelProps> = ({
       if (res.verified) {
         setSavedRemotePin(pinInput);
         setPinRequiredError(false);
-        onNotify('success', 'Da xac thuc ma PIN truy cap tu xa.');
+        onNotify('success', 'Đã xác thực mã PIN truy cập từ xa.');
         await refreshOverview();
       }
     } catch (err) {
       onNotify(
         'error',
-        err instanceof Error ? err.message : 'Xac thuc PIN that bai.',
+        err instanceof Error ? stripEmojis(err.message) : 'Xác thực PIN thất bại.',
       );
     }
   };
@@ -92,7 +93,7 @@ export const RemoteMonitorPanel: React.FC<RemoteMonitorPanelProps> = ({
     } catch (err) {
       onNotify(
         'error',
-        err instanceof Error ? err.message : 'Tim kiem that bai.',
+        err instanceof Error ? stripEmojis(err.message) : 'Tìm kiếm thất bại.',
       );
     } finally {
       setSearchingCatalog(false);
@@ -102,20 +103,26 @@ export const RemoteMonitorPanel: React.FC<RemoteMonitorPanelProps> = ({
   const handleFinishEarly = async (jobType: string) => {
     try {
       const res = await requestAsyncJobFinishEarly(jobType);
-      onNotify('info', res.message);
+      onNotify('info', stripEmojis(res.message));
       await refreshOverview();
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Loi Finish Early');
+      onNotify(
+        'error',
+        err instanceof Error ? stripEmojis(err.message) : 'Lỗi chốt sớm tiến trình.',
+      );
     }
   };
 
   const handleCancelJob = async (jobType: string) => {
     try {
       const res = await requestAsyncJobCancel(jobType);
-      onNotify('info', res.message);
+      onNotify('info', stripEmojis(res.message));
       await refreshOverview();
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Loi Cancel');
+      onNotify(
+        'error',
+        err instanceof Error ? stripEmojis(err.message) : 'Lỗi hủy tiến trình.',
+      );
     }
   };
 
@@ -124,54 +131,54 @@ export const RemoteMonitorPanel: React.FC<RemoteMonitorPanelProps> = ({
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-2 sm:p-4">
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-3">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-2 sm:p-4 backdrop-blur-xs">
+      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-5 py-4">
           <div className="min-w-0 flex-1">
-            <h2 className="truncate text-sm font-bold text-slate-900 sm:text-base">
+            <h2 className="truncate text-lg font-bold text-slate-900 sm:text-xl">
               {copy.title}
             </h2>
-            <p className="text-xs text-slate-500">{copy.subtitle}</p>
+            <p className="text-[14px] text-slate-500">{copy.subtitle}</p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
               disabled={loading}
               onClick={() => void refreshOverview()}
-              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+              className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-[14px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
             >
-              {loading ? 'Dang tai...' : copy.refreshButton}
+              {loading ? 'Đang tải...' : copy.refreshButton}
             </button>
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer"
+              className="rounded-xl bg-slate-900 px-4 py-2 text-[14px] font-semibold text-white hover:bg-slate-800 cursor-pointer"
             >
               {copy.closeButton}
             </button>
           </div>
         </div>
 
-        <div className="flex-1 space-y-5 overflow-y-auto p-3.5 sm:p-5">
+        <div className="flex-1 space-y-6 overflow-y-auto p-5">
           {pinRequiredError && (
             <form
               onSubmit={handlePinSubmit}
-              className="rounded-xl border border-amber-200 bg-amber-50 p-3.5"
+              className="rounded-2xl border border-amber-200 bg-amber-50 p-4"
             >
-              <div className="text-xs font-bold text-amber-900">
+              <div className="text-[15px] font-bold text-amber-900">
                 {copy.pinTitle}
               </div>
-              <div className="mt-2 flex flex-wrap gap-2">
+              <div className="mt-2.5 flex flex-wrap gap-2">
                 <input
                   type="password"
                   value={pinInput}
                   onChange={(e) => setPinInput(e.target.value)}
                   placeholder={copy.pinPlaceholder}
-                  className="min-w-0 flex-1 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs text-slate-900"
+                  className="bento-input min-w-0 flex-1 h-11 text-[14px]"
                 />
                 <button
                   type="submit"
-                  className="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800 cursor-pointer"
+                  className="rounded-xl bg-amber-700 px-4 py-2 text-[14px] font-semibold text-white hover:bg-amber-800 cursor-pointer"
                 >
                   {copy.pinSubmitButton}
                 </button>
@@ -182,116 +189,89 @@ export const RemoteMonitorPanel: React.FC<RemoteMonitorPanelProps> = ({
           {overview && (
             <>
               <section>
-                <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">
+                <h3 className="mb-3 text-[13px] font-bold uppercase tracking-wider text-slate-500">
                   {copy.sectionHealth}
                 </h3>
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-                    <div className="text-[11px] font-semibold text-slate-500">
-                      SQLite WAL Engine
-                    </div>
-                    <div className="mt-1 text-sm font-bold text-slate-900">
-                      {overview.database
-                        ? `${overview.database.journalMode.toUpperCase()} (${Math.round((overview.database.dbSizeBytes || 0) / 1024)} KB)`
-                        : 'N/A'}
-                    </div>
-                    <div className="mt-0.5 text-[11px] text-slate-600">
-                      Hotels indexed:{' '}
-                      {overview.database?.tables?.hotel_directory ?? 0}
-                    </div>
-                  </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <BentoStatTile
+                    label="Cơ sở dữ liệu SQLite"
+                    value={
+                      overview.database
+                        ? `${Math.round((overview.database.dbSizeBytes || 0) / 1024)} KB`
+                        : 'N/A'
+                    }
+                    sublabel={`Chỉ mục KS: ${overview.database?.tables?.hotel_directory ?? 0}`}
+                  />
 
-                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-                    <div className="text-[11px] font-semibold text-slate-500">
-                      Worker Threads Pool
-                    </div>
-                    <div className="mt-1 text-sm font-bold text-slate-900">
-                      {overview.workerPool
-                        ? `${overview.workerPool.busyWorkers}/${overview.workerPool.activeLimit} busy`
-                        : 'N/A'}
-                    </div>
-                    <div className="mt-0.5 text-[11px] text-slate-600">
-                      Done: {overview.workerPool?.completedTasks ?? 0} | Queue:{' '}
-                      {overview.workerPool?.queuedTasks ?? 0}
-                    </div>
-                  </div>
+                  <BentoStatTile
+                    label="Luồng xử lý nền"
+                    value={
+                      overview.workerPool
+                        ? `${overview.workerPool.busyWorkers}/${overview.workerPool.activeLimit}`
+                        : 'N/A'
+                    }
+                    sublabel={`Xong: ${overview.workerPool?.completedTasks ?? 0} | Chờ: ${overview.workerPool?.queuedTasks ?? 0}`}
+                    tone="blue"
+                  />
 
-                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-                    <div className="text-[11px] font-semibold text-slate-500">
-                      AI Hub &amp; Xuyen Dem
-                    </div>
-                    <div className="mt-1 text-sm font-bold text-slate-900">
-                      {overview.aiHub?.masterEnabled ? 'API ON' : 'API OFF'} |{' '}
-                      {overview.overnightMode.enabled
-                        ? 'Overnight ON'
-                        : 'Day Mode'}
-                    </div>
-                    <div className="mt-0.5 text-[11px] text-slate-600">
-                      RSS: {overview.process.rssMb} MB | Up:{' '}
-                      {overview.process.uptimeSec}s
-                    </div>
-                  </div>
+                  <BentoStatTile
+                    label="AI Hub & Xuyên đêm"
+                    value={overview.aiHub?.masterEnabled ? 'Đang bật' : 'Đang tắt'}
+                    sublabel={`${overview.overnightMode.enabled ? 'Chế độ xuyên đêm' : 'Chế độ ban ngày'} • ${overview.process.rssMb} MB`}
+                    tone={overview.aiHub?.masterEnabled ? 'emerald' : 'slate'}
+                  />
 
-                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-                    <div className="text-[11px] font-semibold text-slate-500">
-                      Chrome Port {overview.chrome9222.port}
-                    </div>
-                    <div className="mt-1 text-sm font-bold text-slate-900">
-                      {overview.chrome9222.connected
-                        ? overview.chrome9222.visible
-                          ? 'Visible Window OK'
-                          : 'Connected (Hidden)'
-                        : 'Not Connected'}
-                    </div>
-                    <div className="mt-0.5 truncate text-[11px] text-slate-600">
-                      Tabs: {overview.chrome9222.tabsCount}
-                    </div>
-                  </div>
+                  <BentoStatTile
+                    label={`Chrome cổng ${overview.chrome9222.port}`}
+                    value={overview.chrome9222.connected ? 'Đã kết nối' : 'Chưa kết nối'}
+                    sublabel={`Số tab: ${overview.chrome9222.tabsCount}`}
+                    tone={overview.chrome9222.connected ? 'emerald' : 'amber'}
+                  />
                 </div>
               </section>
 
               <section>
-                <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">
+                <h3 className="mb-3 text-[13px] font-bold uppercase tracking-wider text-slate-500">
                   {copy.sectionJobs}
                 </h3>
                 {overview.asyncJobs.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-slate-200 p-3 text-xs text-slate-500">
+                  <div className="rounded-2xl border border-dashed border-slate-200 p-4 text-[14px] text-slate-500">
                     {copy.emptyJobsText}
                   </div>
                 ) : (
-                  <div className="space-y-2">
+                  <div className="space-y-2.5">
                     {overview.asyncJobs.slice(0, 8).map((job) => (
                       <div
                         key={job.jobId}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2"
+                        className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-slate-200 bg-white px-4 py-3"
                       >
                         <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-900">
+                          <div className="flex flex-wrap items-center gap-2 text-[14px] font-bold text-slate-900">
                             <span>{job.jobType}</span>
-                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[12px] font-semibold text-slate-700">
                               {job.status}
                             </span>
                           </div>
-                          <div className="text-[11px] text-slate-500">
-                            Tien do: {job.progress}% ({job.processedCount}/
+                          <div className="text-[13px] text-slate-500 tabular-nums">
+                            Tiến độ: {job.progress}% ({job.processedCount}/
                             {job.totalCount})
                           </div>
                         </div>
                         {job.status === 'running' && (
-                          <div className="flex flex-wrap gap-1.5">
+                          <div className="flex flex-wrap gap-2">
                             <button
                               type="button"
                               onClick={() => void handleFinishEarly(job.jobType)}
-                              className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 cursor-pointer"
+                              className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-[13px] font-semibold text-amber-800 hover:bg-amber-100 cursor-pointer"
                             >
-                              Hoan tat som
+                              Hoàn tất sớm
                             </button>
                             <button
                               type="button"
                               onClick={() => void handleCancelJob(job.jobType)}
-                              className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                              className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-[13px] font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
                             >
-                              Huy
+                              Hủy
                             </button>
                           </div>
                         )}
@@ -305,43 +285,43 @@ export const RemoteMonitorPanel: React.FC<RemoteMonitorPanelProps> = ({
 
           {flags.showHotelCatalogSearch && (
             <section>
-              <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">
+              <h3 className="mb-3 text-[13px] font-bold uppercase tracking-wider text-slate-500">
                 {copy.sectionCatalog}
               </h3>
               <form
                 onSubmit={handleSearchCatalog}
-                className="flex flex-wrap gap-2"
+                className="flex flex-wrap gap-2.5"
               >
                 <input
                   type="text"
                   value={catalogQuery}
                   onChange={(e) => setCatalogQuery(e.target.value)}
                   placeholder={copy.catalogPlaceholder}
-                  className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900"
+                  className="bento-input min-w-0 flex-1 h-12 text-[15px]"
                 />
                 <button
                   type="submit"
                   disabled={searchingCatalog}
-                  className="rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
+                  className="bento-btn-primary h-12 px-5 text-[15px] cursor-pointer"
                 >
-                  {searchingCatalog ? 'Dang tim...' : copy.catalogSearchButton}
+                  {searchingCatalog ? 'Đang tìm...' : copy.catalogSearchButton}
                 </button>
               </form>
               {catalogResult && (
-                <div className="mt-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5">
-                  <div className="mb-1.5 text-[11px] font-medium text-slate-600">
-                    Tim thay {catalogResult.items.length} ket qua trong{' '}
-                    {catalogResult.elapsedMs}ms (tong chi muc:{' '}
+                <div className="mt-3 rounded-2xl border border-slate-200 bg-slate-50 p-3.5">
+                  <div className="mb-2 text-[13px] font-semibold text-slate-600">
+                    Tìm thấy {catalogResult.items.length} kết quả trong{' '}
+                    {catalogResult.elapsedMs}ms (tổng chỉ mục:{' '}
                     {catalogResult.totalIndexed})
                   </div>
-                  <div className="max-h-40 space-y-1 overflow-y-auto">
+                  <div className="max-h-44 space-y-1.5 overflow-y-auto">
                     {catalogResult.items.map((it) => (
                       <div
                         key={it.id}
-                        className="truncate rounded-lg bg-white px-2.5 py-1 text-xs text-slate-800 border border-slate-100"
+                        className="truncate rounded-xl border border-slate-100 bg-white px-3 py-2 text-[14px] text-slate-800"
                         title={it.rawLine}
                       >
-                        <span className="mr-2 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                        <span className="mr-2 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
                           {it.sourceHint}
                         </span>
                         {it.rawLine}
@@ -355,26 +335,26 @@ export const RemoteMonitorPanel: React.FC<RemoteMonitorPanelProps> = ({
 
           {flags.showTraceViewer && overview && (
             <section>
-              <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">
+              <h3 className="mb-3 text-[13px] font-bold uppercase tracking-wider text-slate-500">
                 {copy.sectionTraces}
               </h3>
               {overview.recentTraces.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-slate-200 p-3 text-xs text-slate-500">
+                <div className="rounded-2xl border border-dashed border-slate-200 p-4 text-[14px] text-slate-500">
                   {copy.emptyTracesText}
                 </div>
               ) : (
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   {overview.recentTraces.map((tr) => (
                     <div
                       key={tr.traceId}
-                      className="rounded-xl border border-slate-200 bg-white p-2.5"
+                      className="rounded-2xl border border-slate-200 bg-white p-3.5"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="truncate text-xs font-bold text-slate-900">
-                            [{tr.moduleName}] {tr.errorMessage}
+                          <div className="truncate text-[14px] font-bold text-slate-900">
+                            [{tr.moduleName}] {stripEmojis(tr.errorMessage || '')}
                           </div>
-                          <div className="truncate text-[11px] text-slate-500">
+                          <div className="truncate text-[13px] text-slate-500">
                             {new Date(tr.createdAt).toLocaleString('vi-VN')} |{' '}
                             {tr.targetUrl || 'N/A'}
                           </div>
@@ -387,21 +367,21 @@ export const RemoteMonitorPanel: React.FC<RemoteMonitorPanelProps> = ({
                                 prev === tr.traceId ? '' : tr.traceId,
                               )
                             }
-                            className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-[13px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
                           >
                             {selectedTraceId === tr.traceId
-                              ? 'An anh chup'
-                              : 'Xem anh chup'}
+                              ? 'Ẩn ảnh chụp'
+                              : 'Xem ảnh chụp'}
                           </button>
                         )}
                       </div>
                       {selectedTrace?.traceId === tr.traceId &&
                         tr.screenshotUrl && (
-                          <div className="mt-2 overflow-hidden rounded-lg border border-slate-200 bg-slate-50 p-2">
+                          <div className="mt-2.5 overflow-hidden rounded-xl border border-slate-200 bg-slate-50 p-2">
                             <img
                               src={tr.screenshotUrl}
                               alt={tr.traceId}
-                              className="max-h-64 w-auto rounded border border-slate-200"
+                              className="max-h-64 w-auto rounded-lg border border-slate-200"
                             />
                           </div>
                         )}

@@ -76,35 +76,32 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   const samplePreview = `LivingArea${autoRename.separator}${sampleNum}${autoRename.suffix || '_ai.jpg'}`;
 
   return (
-    <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+    <section className="bento-card space-y-5">
       <TaskApiToggleBar workflowKey="step1_scraper_translate" />
       <form onSubmit={handleSubmit} className="space-y-4">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-start">
           <div className="flex-1">
             <div className="relative">
-              <Globe className="pointer-events-none absolute left-3.5 top-1/2 h-5 w-5 -translate-y-1/2 text-blue-600" />
+              <Globe className="pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-blue-600" />
               <input
                 type="url"
                 required
                 disabled={isBusy}
                 value={url}
                 onChange={(e) => handleInputChange(e.target.value)}
-                placeholder="Dán đường dẫn khách sạn Hotels.com (tự nhận diện link NOL Yanolja)..."
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-3 pl-11 pr-4 text-sm text-slate-900 placeholder-slate-400 transition focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:cursor-not-allowed disabled:opacity-60"
+                placeholder="Dán đường dẫn khách sạn Hotels.com..."
+                className="bento-input pl-12"
               />
             </div>
-            <p className="mt-1.5 px-1 text-xs text-slate-500">
-              Tự động chuẩn hóa link Hotels.com sang Tiếng Anh (Folder &amp; Filename).
-            </p>
             {isYanoljaUrl && onSwitchToYanolja && (
-              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-800">
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">
                 <span>
-                  Phát hiện đường dẫn <strong>NOL Yanolja</strong> — bấm để chuyển sang chế độ NOL Yanolja.
+                  Phát hiện đường dẫn <strong>NOL Yanolja</strong> — bấm để chuyển nhanh.
                 </span>
                 <button
                   type="button"
                   onClick={() => onSwitchToYanolja(url)}
-                  className="rounded-lg bg-blue-600 px-3 py-1 font-semibold text-white transition hover:bg-blue-700"
+                  className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-bold text-white transition hover:bg-blue-700 cursor-pointer"
                 >
                   Chuyển sang NOL Yanolja
                 </button>
@@ -112,23 +109,23 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-3">
             <button
               type="submit"
               disabled={isBusy || !url.trim()}
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+              className="bento-btn-primary"
             >
               {isBusy ? (
                 <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <Loader2 className="h-5 w-5 animate-spin" />
                   {isWaitingVerification
-                    ? 'Đang chờ xác minh trên Chrome...'
+                    ? 'Đang chờ xác minh...'
                     : 'Đang chạy...'}
                 </>
               ) : (
                 <>
-                  <Play className="h-4 w-4 fill-current" />
-                  Bắt đầu chạy &amp; Tải ảnh
+                  <Play className="h-5 w-5 fill-current" />
+                  Tải ảnh ngay
                 </>
               )}
             </button>
@@ -137,7 +134,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               <button
                 type="button"
                 onClick={onStop}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700 transition hover:bg-rose-100"
+                className="inline-flex h-14 items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-5 text-base font-bold text-rose-700 transition hover:bg-rose-100 cursor-pointer"
               >
                 <Square className="h-4 w-4 fill-current" />
                 Dừng
@@ -147,23 +144,22 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
         </div>
 
         {/* Tùy chọn nâng cao (mặc định thu gọn) */}
-        <div className="border-t border-slate-100 pt-3">
+        <div className="border-t border-slate-100 pt-4">
           <button
             type="button"
             onClick={() => setShowAdvanced((prev) => !prev)}
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
+            className="inline-flex items-center gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-base font-semibold text-slate-700 transition hover:bg-slate-100 cursor-pointer"
           >
-            <Settings2 className="h-3.5 w-3.5 text-slate-500" />
-            <span>⚙️ Tùy chọn nâng cao</span>
-            <span className="text-slate-400">
-              ({visualMode ? 'Chrome Visual' : 'Headless'} •{' '}
-              {convertToJpg ? 'Convert .JPG' : 'Giữ gốc'}
-              {autoRename.enabled ? ' • Đổi tên _ai.jpg' : ''})
+            <Settings2 className="h-4 w-4 text-slate-500" />
+            <span>Tùy chọn nâng cao</span>
+            <span className="text-sm font-normal text-slate-500">
+              ({visualMode ? 'Visual' : 'Headless'} •{' '}
+              {convertToJpg ? 'Chuyển .JPG' : 'Giữ gốc'})
             </span>
             {showAdvanced ? (
-              <ChevronUp className="h-3.5 w-3.5 text-slate-400" />
+              <ChevronUp className="h-4 w-4 text-slate-500" />
             ) : (
-              <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+              <ChevronDown className="h-4 w-4 text-slate-500" />
             )}
           </button>
 

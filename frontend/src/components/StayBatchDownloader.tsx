@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { BENTO_UI_MASTER_CONFIG } from '../config/bentoUiMasterConfig';
 import { TaskApiToggleBar } from './TaskApiToggleBar';
 import {
   AlertCircle,
@@ -371,88 +372,18 @@ export const StayBatchDownloader: React.FC<StayBatchDownloaderProps> = ({
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <TaskApiToggleBar workflowKey="step1_scraper_translate" />
-      {/* 1. Khung nhập đa link hỗn hợp + Tên thư mục gộp chung */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <form onSubmit={handleStart} className="space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div>
-              <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
+      {/* 1. Bento Grid nhập đa link hỗn hợp + Tên thư mục & Thống kê */}
+      <form onSubmit={handleStart} className="space-y-6">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <section className="bento-card lg:col-span-8 flex flex-col justify-between gap-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
                 <FolderTree className="h-5 w-5 text-blue-600" />
-                Tải hàng loạt đa link hỗn hợp (Gộp chung 1 thư mục duy nhất)
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-500">
-                Dán 1 hoặc nhiều link <code>hotels.com</code> &amp;{' '}
-                <code>nol.yanolja.com</code> bất kỳ — tự lọc bỏ tiền tố rác, khử trùng link &amp; tự gộp chung ảnh cùng hạng mục/phòng vào 1 cây thư mục.
-              </p>
-            </div>
-          </div>
-
-          {/* Textarea đa dòng tự co giãn */}
-          <div>
-            <textarea
-              ref={textareaRef}
-              rows={5}
-              disabled={isBusy}
-              value={rawInput}
-              onChange={(e) => {
-                setRawInput(e.target.value);
-                if (uiError) setUiError(null);
-              }}
-              placeholder={
-                'Dán danh sách link hỗn hợp tại đây (mỗi dòng 1 link hoặc dán cả đoạn có tiền tố):\nLINK 1: https://vi.hotels.com/ho3577245952/\nLINK 2: https://kr.hotels.com/ho3402837152/\nLINK 3:https://nol.yanolja.com/stay/domestic/10061797?...'
-              }
-              className="min-h-[128px] w-full resize-y rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 font-mono text-xs leading-relaxed text-slate-900 placeholder-slate-400 transition focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:cursor-not-allowed disabled:opacity-60"
-            />
-
-            {/* Thanh nhận diện trực tiếp (Live Link Summary) */}
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                {extracted.links.length > 0 ? (
-                  <span className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1 font-semibold text-blue-800">
-                    <Link2 className="h-3.5 w-3.5 text-blue-600" />
-                    Đã nhận diện {extracted.links.length} link:{' '}
-                    {extracted.yanoljaCount > 0 && (
-                      <span className="text-indigo-700">
-                        {extracted.yanoljaCount} NOL Yanolja
-                      </span>
-                    )}
-                    {extracted.yanoljaCount > 0 &&
-                      extracted.hotelsCount > 0 && <span>•</span>}
-                    {extracted.hotelsCount > 0 && (
-                      <span className="text-blue-700">
-                        {extracted.hotelsCount} Hotels.com
-                      </span>
-                    )}
-                  </span>
-                ) : (
-                  <span className="text-xs text-slate-400">
-                    Chưa có link Hotels.com hoặc NOL Yanolja hợp lệ nào được nhận diện.
-                  </span>
-                )}
-
-                {extracted.duplicateCount > 0 && (
-                  <span className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-800">
-                    Đã tự khử {extracted.duplicateCount} link trùng
-                  </span>
-                )}
-
-                {extracted.unsupportedUrls.length > 0 && (
-                  <span className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-medium text-rose-700">
-                    Bỏ qua {extracted.unsupportedUrls.length} URL không hỗ trợ
-                  </span>
-                )}
-
-                {extracted.links.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowLinkPreview((p) => !p)}
-                    className="text-[11px] font-medium text-slate-600 underline hover:text-slate-900"
-                  >
-                    {showLinkPreview ? 'Ẩn danh sách' : 'Xem URL đã tách'}
-                  </button>
-                )}
+                <h2 className="text-xl font-bold text-slate-900 sm:text-2xl">
+                  {BENTO_UI_MASTER_CONFIG.modules.download.batchInputTitle}
+                </h2>
               </div>
 
               {rawInput.trim() && !isBusy && (
@@ -462,26 +393,63 @@ export const StayBatchDownloader: React.FC<StayBatchDownloaderProps> = ({
                     setRawInput('');
                     setShowLinkPreview(false);
                   }}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-50 hover:text-rose-600"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 hover:text-rose-600 cursor-pointer"
                 >
-                  <Eraser className="h-3.5 w-3.5" />
+                  <Eraser className="h-4 w-4" />
                   Xóa nhanh
                 </button>
               )}
             </div>
 
+            <textarea
+              ref={textareaRef}
+              rows={8}
+              disabled={isBusy}
+              value={rawInput}
+              onChange={(e) => {
+                setRawInput(e.target.value);
+                if (uiError) setUiError(null);
+              }}
+              placeholder={BENTO_UI_MASTER_CONFIG.modules.download.batchPlaceholder}
+              className="min-h-[240px] w-full resize-y rounded-2xl border border-slate-200 bg-slate-50 p-4 font-mono text-base leading-relaxed text-slate-900 placeholder:font-sans placeholder:text-slate-400 transition focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:cursor-not-allowed disabled:opacity-60"
+            />
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+              <div className="flex flex-wrap items-center gap-2">
+                {extracted.duplicateCount > 0 && (
+                  <span className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-1 font-semibold text-amber-800">
+                    Khử {extracted.duplicateCount} link trùng
+                  </span>
+                )}
+                {extracted.unsupportedUrls.length > 0 && (
+                  <span className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-1 font-semibold text-rose-700">
+                    Bỏ qua {extracted.unsupportedUrls.length} URL không hỗ trợ
+                  </span>
+                )}
+                {extracted.links.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowLinkPreview((p) => !p)}
+                    className="font-semibold text-blue-600 underline hover:text-blue-700 cursor-pointer"
+                  >
+                    {showLinkPreview ? 'Ẩn danh sách URL' : 'Xem URL đã tách'}
+                  </button>
+                )}
+              </div>
+            </div>
+
             {showLinkPreview && extracted.links.length > 0 && (
-              <div className="mt-2 max-h-40 space-y-1 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-[11px]">
+              <div className="max-h-44 space-y-1.5 overflow-y-auto rounded-2xl border border-slate-200 bg-slate-50 p-3 text-sm">
                 {extracted.links.map((item, idx) => (
                   <div
                     key={item.url}
                     className="flex items-center gap-2 truncate"
                   >
-                    <span className="w-5 shrink-0 font-bold text-slate-400">
+                    <span className="w-6 shrink-0 font-bold text-slate-400">
                       {idx + 1}.
                     </span>
                     <span
-                      className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                      className={`shrink-0 rounded-lg px-2 py-0.5 text-xs font-bold ${
                         item.source === 'hotels'
                           ? 'bg-blue-100 text-blue-700'
                           : 'bg-indigo-100 text-indigo-700'
@@ -496,51 +464,81 @@ export const StayBatchDownloader: React.FC<StayBatchDownloaderProps> = ({
                 ))}
               </div>
             )}
-          </div>
+          </section>
 
-          {/* Tên thư mục gốc gộp chung + Nút chạy */}
-          <div className="flex flex-col gap-3 lg:flex-row lg:items-end">
-            <div className="flex-1">
-              <label
-                htmlFor="unified-root-folder-input"
-                className="mb-1 block text-xs font-semibold text-slate-700"
+          <section className="bento-card lg:col-span-4 flex flex-col justify-between gap-5">
+            <div className="space-y-5">
+              <div className="rounded-2xl border border-blue-200/80 bg-blue-50/60 p-5">
+                <div className="text-sm font-semibold text-slate-600">
+                  Liên kết hợp lệ
+                </div>
+                <div className="mt-1 text-4xl font-extrabold tracking-tight text-blue-600 tabular-nums">
+                  {extracted.links.length}
+                </div>
+                <div className="mt-2 flex flex-wrap gap-2 text-sm font-semibold text-slate-700">
+                  <span className="rounded-xl bg-white px-2.5 py-1 border border-slate-200">
+                    Hotels: {extracted.hotelsCount}
+                  </span>
+                  <span className="rounded-xl bg-white px-2.5 py-1 border border-slate-200">
+                    Yanolja: {extracted.yanoljaCount}
+                  </span>
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="unified-root-folder-input"
+                  className="mb-2 block text-base font-bold text-slate-900"
+                >
+                  Tên thư mục lưu (tùy chọn)
+                </label>
+                <input
+                  id="unified-root-folder-input"
+                  type="text"
+                  disabled={isBusy}
+                  value={unifiedRootFolder}
+                  onChange={(e) => setUnifiedRootFolder(e.target.value)}
+                  placeholder="VD: Bayment_Residence_Busan"
+                  className="bento-input"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowAdvanced((prev) => !prev)}
+                className="flex w-full items-center justify-between rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-base font-semibold text-slate-700 transition hover:bg-slate-100 cursor-pointer"
               >
-                Tên thư mục gộp chung (tùy chọn)
-              </label>
-              <input
-                id="unified-root-folder-input"
-                type="text"
-                disabled={isBusy}
-                value={unifiedRootFolder}
-                onChange={(e) => setUnifiedRootFolder(e.target.value)}
-                placeholder="Tên thư mục gộp chung (VD: Bayment_Residence_Busan)"
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 placeholder-slate-400 transition focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:opacity-60"
-              />
-              <p className="mt-1 px-0.5 text-[11px] text-slate-500">
-                Nếu để trống, hệ thống tự lấy tên Tiếng Anh chuẩn hóa của link đầu tiên (hoặc{' '}
-                <code>Merged_Stay_YYYYMMDD_HHmm</code>).
-              </p>
+                <span className="flex items-center gap-2">
+                  <Settings2 className="h-4 w-4 text-slate-500" />
+                  <span>Tùy chọn tải nâng cao</span>
+                </span>
+                {showAdvanced ? (
+                  <ChevronUp className="h-4 w-4 text-slate-500" />
+                ) : (
+                  <ChevronDown className="h-4 w-4 text-slate-500" />
+                )}
+              </button>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5 lg:pb-5">
+            <div className="space-y-3">
               <button
                 type="submit"
                 disabled={isBusy || extracted.links.length === 0}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                className="bento-btn-primary w-full"
               >
                 {isBusy ? (
                   <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <Loader2 className="h-5 w-5 animate-spin" />
                     {isWaitingVerification
-                      ? 'Đang chờ xác minh Chrome...'
-                      : `Đang chạy (${Math.min(batch.currentLinkIndex + 1, Math.max(1, batch.totalLinks))}/${Math.max(1, batch.totalLinks)})...`}
+                      ? 'Đang chờ xác minh...'
+                      : `Đang tải (${Math.min(batch.currentLinkIndex + 1, Math.max(1, batch.totalLinks))}/${Math.max(1, batch.totalLinks)})`}
                   </>
                 ) : (
                   <>
-                    <Play className="h-4 w-4 fill-current" />
+                    <Play className="h-5 w-5 fill-current" />
                     {extracted.links.length > 1
-                      ? `Bắt đầu tải ${extracted.links.length} link vào 1 thư mục`
-                      : 'Bắt đầu chạy & Tải ảnh'}
+                      ? `Tải ${extracted.links.length} link ngay`
+                      : BENTO_UI_MASTER_CONFIG.modules.download.batchActionLabel}
                   </>
                 )}
               </button>
@@ -549,225 +547,194 @@ export const StayBatchDownloader: React.FC<StayBatchDownloaderProps> = ({
                 <button
                   type="button"
                   onClick={handleStop}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm font-semibold text-rose-700 transition hover:bg-rose-100"
+                  className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 text-base font-bold text-rose-700 transition hover:bg-rose-100 cursor-pointer"
                 >
                   <Square className="h-4 w-4 fill-current" />
                   Dừng chạy
                 </button>
               )}
             </div>
-          </div>
+          </section>
+        </div>
 
-          {/* Tùy chọn nâng cao (Hotels.com + NOL Yanolja) */}
-          <div className="border-t border-slate-100 pt-3">
-            <button
-              type="button"
-              onClick={() => setShowAdvanced((prev) => !prev)}
-              className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
-            >
-              <Settings2 className="h-3.5 w-3.5 text-slate-500" />
-              <span>⚙️ Tùy chọn nâng cao</span>
-              <span className="text-slate-400">
-                (Hotels: {visualMode ? 'Visual' : 'Headless'} •{' '}
-                {convertHotelsToJpg ? '.JPG' : 'Gốc'} | Yanolja:{' '}
-                {preserveYanoljaOriginal
-                  ? 'File gốc'
-                  : convertYanoljaToJpg
-                    ? '.JPG'
-                    : 'Chuẩn gốc'}
-                )
-              </span>
-              {showAdvanced ? (
-                <ChevronUp className="h-3.5 w-3.5 text-slate-400" />
-              ) : (
-                <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-              )}
-            </button>
+        {showAdvanced && (
+          <section className="bento-card-compact space-y-4 text-base text-slate-700">
+            <div className="font-bold text-slate-900">Cấu hình Hotels.com</div>
+            <div className="flex flex-wrap items-center gap-6">
+              <label className="flex cursor-pointer items-center gap-2.5 select-none">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={visualMode}
+                  disabled={isBusy}
+                  onClick={() => setVisualMode(!visualMode)}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none disabled:opacity-50 ${
+                    visualMode ? 'bg-blue-600' : 'bg-slate-300'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                      visualMode ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+                <span className="flex items-center gap-1.5 font-semibold text-slate-800">
+                  <Eye className="h-4 w-4 text-blue-600" />
+                  Chrome Visual Mode
+                </span>
+              </label>
 
-            {showAdvanced && (
-              <div className="mt-3 space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-700">
-                <div className="font-semibold text-slate-800">
-                  Cấu hình Hotels.com
-                </div>
-                <div className="flex flex-wrap items-center gap-6">
-                  <label className="flex cursor-pointer items-center gap-2.5 select-none">
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={visualMode}
-                      disabled={isBusy}
-                      onClick={() => setVisualMode(!visualMode)}
-                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors focus:outline-none disabled:opacity-50 ${
-                        visualMode ? 'bg-blue-600' : 'bg-slate-300'
-                      }`}
-                    >
-                      <span
-                        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                          visualMode ? 'translate-x-5' : 'translate-x-0.5'
-                        }`}
-                      />
-                    </button>
-                    <span className="flex items-center gap-1.5 font-medium text-slate-700">
-                      <Eye className="h-3.5 w-3.5 text-blue-600" />
-                      Chrome Visual Mode
-                    </span>
-                  </label>
+              <label className="flex cursor-pointer items-center gap-2.5 select-none">
+                <input
+                  type="checkbox"
+                  disabled={isBusy}
+                  checked={includeAllPhotos}
+                  onChange={(e) => setIncludeAllPhotos(e.target.checked)}
+                  className="h-5 w-5 rounded border-slate-300 text-blue-600"
+                />
+                <FolderCheck className="h-4 w-4 text-blue-600" />
+                <span>Bao gồm &apos;All_Photos&apos;</span>
+              </label>
 
-                  <label className="flex cursor-pointer items-center gap-2 select-none">
-                    <input
-                      type="checkbox"
-                      disabled={isBusy}
-                      checked={includeAllPhotos}
-                      onChange={(e) => setIncludeAllPhotos(e.target.checked)}
-                      className="h-4 w-4 rounded border-slate-300 text-blue-600"
-                    />
-                    <FolderCheck className="h-3.5 w-3.5 text-blue-600" />
-                    Bao gồm &apos;All_Photos&apos;
-                  </label>
+              <label className="flex cursor-pointer items-center gap-2.5 select-none">
+                <input
+                  type="checkbox"
+                  disabled={isBusy}
+                  checked={convertHotelsToJpg}
+                  onChange={(e) => setConvertHotelsToJpg(e.target.checked)}
+                  className="h-5 w-5 rounded border-slate-300 text-blue-600"
+                />
+                <FileImage className="h-4 w-4 text-emerald-600" />
+                <span>Chuyển ảnh Hotels.com sang .JPG</span>
+              </label>
 
-                  <label className="flex cursor-pointer items-center gap-2 select-none">
-                    <input
-                      type="checkbox"
-                      disabled={isBusy}
-                      checked={convertHotelsToJpg}
-                      onChange={(e) => setConvertHotelsToJpg(e.target.checked)}
-                      className="h-4 w-4 rounded border-slate-300 text-blue-600"
-                    />
-                    <FileImage className="h-3.5 w-3.5 text-emerald-600" />
-                    Chuyển ảnh Hotels.com sang .JPG
-                  </label>
+              <label className="flex cursor-pointer items-center gap-2.5 select-none">
+                <input
+                  type="checkbox"
+                  disabled={isBusy}
+                  checked={autoRename.enabled}
+                  onChange={(e) =>
+                    setAutoRename({
+                      ...autoRename,
+                      enabled: e.target.checked,
+                    })
+                  }
+                  className="h-5 w-5 rounded border-slate-300 text-blue-600"
+                />
+                <Sparkles className="h-4 w-4 text-blue-600" />
+                <span>Đổi tên _ai.jpg ({samplePreview})</span>
+              </label>
+            </div>
 
-                  <label className="flex cursor-pointer items-center gap-2 select-none">
-                    <input
-                      type="checkbox"
-                      disabled={isBusy}
-                      checked={autoRename.enabled}
-                      onChange={(e) =>
-                        setAutoRename({
-                          ...autoRename,
-                          enabled: e.target.checked,
-                        })
-                      }
-                      className="h-4 w-4 rounded border-slate-300 text-blue-600"
-                    />
-                    <Sparkles className="h-3.5 w-3.5 text-blue-600" />
-                    Đổi tên _ai.jpg ({samplePreview})
-                  </label>
-                </div>
-
-                {autoRename.enabled && (
-                  <div className="flex flex-wrap items-center gap-4 border-t border-slate-200 pt-3">
-                    <label className="flex items-center gap-1.5">
-                      <span className="text-slate-500">Ký tự nối:</span>
-                      <select
-                        disabled={isBusy}
-                        value={autoRename.separator}
-                        onChange={(e) =>
-                          setAutoRename({
-                            ...autoRename,
-                            separator: e.target
-                              .value as AutoRenameConfig['separator'],
-                          })
-                        }
-                        className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-slate-900"
-                      >
-                        <option value="">Viết liền (&quot;&quot;)</option>
-                        <option value="_">Gạch dưới (_)</option>
-                        <option value="-">Gạch ngang (-)</option>
-                        <option value=" ">Khoảng trắng ( )</option>
-                      </select>
-                    </label>
-                    <label className="flex items-center gap-1.5">
-                      <span className="text-slate-500">Định dạng số:</span>
-                      <select
-                        disabled={isBusy}
-                        value={autoRename.padLength}
-                        onChange={(e) =>
-                          setAutoRename({
-                            ...autoRename,
-                            padLength: Number(
-                              e.target.value,
-                            ) as AutoRenameConfig['padLength'],
-                          })
-                        }
-                        className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-slate-900"
-                      >
-                        <option value={1}>1, 2, 3...</option>
-                        <option value={2}>01, 02, 03...</option>
-                        <option value={3}>001, 002, 003...</option>
-                      </select>
-                    </label>
-                    <label className="flex items-center gap-1.5">
-                      <span className="text-slate-500">Hậu tố:</span>
-                      <input
-                        type="text"
-                        disabled={isBusy}
-                        value={autoRename.suffix}
-                        onChange={(e) =>
-                          setAutoRename({
-                            ...autoRename,
-                            suffix: e.target.value,
-                          })
-                        }
-                        className="w-28 rounded-lg border border-slate-200 bg-white px-2 py-1 text-slate-900"
-                      />
-                    </label>
-                  </div>
-                )}
-
-                <div className="border-t border-slate-200 pt-3 font-semibold text-slate-800">
-                  Cấu hình NOL Yanolja
-                </div>
-                <div className="flex flex-wrap items-center gap-6">
-                  <label className="flex cursor-pointer items-center gap-2 select-none">
-                    <input
-                      type="checkbox"
-                      disabled={isBusy}
-                      checked={preserveYanoljaOriginal}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setPreserveYanoljaOriginal(checked);
-                        if (checked) setConvertYanoljaToJpg(false);
-                      }}
-                      className="h-4 w-4 rounded border-slate-300 text-blue-600"
-                    />
-                    <span className="font-medium text-emerald-700">
-                      Tải file hình gốc nguyên bản (không nén)
-                    </span>
-                  </label>
-
-                  <label className="flex cursor-pointer items-center gap-2 select-none">
-                    <input
-                      type="checkbox"
-                      disabled={isBusy || preserveYanoljaOriginal}
-                      checked={
-                        preserveYanoljaOriginal ? false : convertYanoljaToJpg
-                      }
-                      onChange={(e) => setConvertYanoljaToJpg(e.target.checked)}
-                      className="h-4 w-4 rounded border-slate-300 text-blue-600 disabled:opacity-40"
-                    />
-                    <span
-                      className={
-                        preserveYanoljaOriginal
-                          ? 'text-slate-400'
-                          : 'text-slate-700'
-                      }
-                    >
-                      Chuyển sang .JPG nếu file gốc là WebP/PNG
-                    </span>
-                  </label>
-                </div>
+            {autoRename.enabled && (
+              <div className="flex flex-wrap items-center gap-4 border-t border-slate-200 pt-4 text-base">
+                <label className="flex items-center gap-2">
+                  <span className="font-medium text-slate-600">Ký tự nối:</span>
+                  <select
+                    disabled={isBusy}
+                    value={autoRename.separator}
+                    onChange={(e) =>
+                      setAutoRename({
+                        ...autoRename,
+                        separator: e.target
+                          .value as AutoRenameConfig['separator'],
+                      })
+                    }
+                    className="h-11 rounded-xl border border-slate-200 bg-slate-50 px-3 text-slate-900"
+                  >
+                    <option value="">Viết liền (&quot;&quot;)</option>
+                    <option value="_">Gạch dưới (_)</option>
+                    <option value="-">Gạch ngang (-)</option>
+                    <option value=" ">Khoảng trắng ( )</option>
+                  </select>
+                </label>
+                <label className="flex items-center gap-2">
+                  <span className="font-medium text-slate-600">Định dạng số:</span>
+                  <select
+                    disabled={isBusy}
+                    value={autoRename.padLength}
+                    onChange={(e) =>
+                      setAutoRename({
+                        ...autoRename,
+                        padLength: Number(
+                          e.target.value,
+                        ) as AutoRenameConfig['padLength'],
+                      })
+                    }
+                    className="h-11 rounded-xl border border-slate-200 bg-slate-50 px-3 text-slate-900"
+                  >
+                    <option value={1}>1, 2, 3...</option>
+                    <option value={2}>01, 02, 03...</option>
+                    <option value={3}>001, 002, 003...</option>
+                  </select>
+                </label>
+                <label className="flex items-center gap-2">
+                  <span className="font-medium text-slate-600">Hậu tố:</span>
+                  <input
+                    type="text"
+                    disabled={isBusy}
+                    value={autoRename.suffix}
+                    onChange={(e) =>
+                      setAutoRename({
+                        ...autoRename,
+                        suffix: e.target.value,
+                      })
+                    }
+                    className="h-11 w-32 rounded-xl border border-slate-200 bg-slate-50 px-3 text-slate-900"
+                  />
+                </label>
               </div>
             )}
-          </div>
 
-          {uiError && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-700">
-              {uiError}
+            <div className="border-t border-slate-200 pt-4 font-bold text-slate-900">
+              Cấu hình NOL Yanolja
             </div>
-          )}
-        </form>
-      </section>
+            <div className="flex flex-wrap items-center gap-6">
+              <label className="flex cursor-pointer items-center gap-2.5 select-none">
+                <input
+                  type="checkbox"
+                  disabled={isBusy}
+                  checked={preserveYanoljaOriginal}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setPreserveYanoljaOriginal(checked);
+                    if (checked) setConvertYanoljaToJpg(false);
+                  }}
+                  className="h-5 w-5 rounded border-slate-300 text-blue-600"
+                />
+                <span className="font-semibold text-emerald-700">
+                  Tải file hình gốc nguyên bản (không nén)
+                </span>
+              </label>
+
+              <label className="flex cursor-pointer items-center gap-2.5 select-none">
+                <input
+                  type="checkbox"
+                  disabled={isBusy || preserveYanoljaOriginal}
+                  checked={preserveYanoljaOriginal ? false : convertYanoljaToJpg}
+                  onChange={(e) => setConvertYanoljaToJpg(e.target.checked)}
+                  className="h-5 w-5 rounded border-slate-300 text-blue-600 disabled:opacity-40"
+                />
+                <span
+                  className={
+                    preserveYanoljaOriginal
+                      ? 'text-slate-400'
+                      : 'text-slate-700 font-medium'
+                  }
+                >
+                  Chuyển sang .JPG nếu file gốc là WebP/PNG
+                </span>
+              </label>
+            </div>
+          </section>
+        )}
+
+        {uiError && (
+          <div className="rounded-2xl border border-rose-200 bg-rose-50 px-5 py-3.5 text-base font-medium text-rose-700">
+            {uiError}
+          </div>
+        )}
+      </form>
 
       {/* 2. Bảng trạng thái hàng đợi từng link chạy tuần tự */}
       {batch.links.length > 0 && (

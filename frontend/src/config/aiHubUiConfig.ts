@@ -27,14 +27,14 @@ export interface StrategyUiMeta {
  */
 export const AI_HUB_UI_CONFIG = {
   headerButton: {
-    activePrefix: '⚡ API Pool: BẬT',
-    offlineLabel: '📴 API: ĐANG TẮT (100% Offline)',
-    tooltip: 'Mở Trung tâm Công tắc API & Bộ Cân Bằng Tải (6 Keys × 10 Models)',
+    activePrefix: 'API 6 Keys',
+    offlineLabel: 'API Offline',
+    tooltip: 'Mở Trung tâm Công tắc API & Bộ Cân Bằng Tải (6 Keys x 10 Models)',
   },
 
   drawer: {
-    title: '🎛️ Trung Tâm API & Cân Bằng Tải',
-    subtitle: 'Điều phối bể 6 API Keys × 10 Models & công tắc 7 công việc',
+    title: 'Trung tâm API & Cân bằng tải',
+    subtitle: 'Điều phối bể 6 API Keys x 10 Models & công tắc 7 công việc',
     closeLabel: 'Đóng',
     sections: {
       switchesTitle: '1. Công tắc Tổng & Từng Công Việc',
@@ -44,7 +44,7 @@ export const AI_HUB_UI_CONFIG = {
     masterSwitch: {
       title: 'Công tắc Tổng Gemini API toàn dự án',
       onDesc:
-        'Đang BẬT — các công việc được phép sẽ rải tải mượt qua bể 6 Keys × 10 Models.',
+        'Đang BẬT — các công việc được phép sẽ rải tải mượt qua bể 6 Keys x 10 Models.',
       offDesc:
         'Đang TẮT — toàn bộ 7 công việc chuyển tức thì sang chế độ Offline / Trình duyệt (0 Token).',
       onBadge: 'ĐANG BẬT',
@@ -57,17 +57,17 @@ export const AI_HUB_UI_CONFIG = {
       concurrencyLabel: 'Số luồng gọi API đồng thời toàn hệ thống',
       concurrencyHint: 'Giới hạn luồng chạy song song cùng lúc (1–8).',
       pacingLabel: 'Hệ số giãn nhịp chống dồn Burst',
-      cooldownLabel: 'Thời gian cách ly riêng 1 ngăn (Key × Model) khi lỗi',
+      cooldownLabel: 'Thời gian cách ly riêng 1 ngăn (Key x Model) khi lỗi',
       autoFallbackLabel:
-        '🛡️ Tự động chuyển sang Offline 0 Token nếu tắt API hoặc cạn sạch Quota',
-      resetButton: '↺ Khôi phục mặc định tối ưu',
+        'Tự động chuyển sang Offline 0 Token nếu tắt API hoặc cạn sạch Quota',
+      resetButton: 'Khôi phục mặc định tối ưu',
       modelsToggleTitle: 'Bật/Tắt từng Model trong 10 Models & Tải hôm nay',
     },
     keysSection: {
-      testAllButton: '🔌 Kiểm tra sức khỏe toàn bộ 6 Keys',
+      testAllButton: 'Kiểm tra sức khỏe toàn bộ 6 Keys',
       testingLabel: 'Đang kiểm tra đồng thời 6 Keys...',
       refreshButton: 'Làm mới',
-      addTitle: '➕ Thêm API Key mới vào Pool',
+      addTitle: 'Thêm API Key mới vào Pool',
       labelPlaceholder: 'Tên gợi nhớ (VD: Key Phụ)',
       keyPlaceholder: 'Dán API Key (AQ.... hoặc AIza....)',
       projectPlaceholder: 'Project ID (tùy chọn)',
@@ -81,7 +81,7 @@ export const AI_HUB_UI_CONFIG = {
     offBadge: 'TẮT (Offline)',
     masterOffBadge: 'TỔNG ĐANG TẮT',
     fallbackPrefix: 'Khi tắt:',
-    openDrawerButton: '⚙️ Chỉnh tải',
+    openDrawerButton: 'Chỉnh tải',
   },
 
   pacingOptions: [

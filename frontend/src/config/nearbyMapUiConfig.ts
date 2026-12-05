@@ -47,18 +47,18 @@ export const NEARBY_MAP_PROVIDER_CONFIG: Record<
     title: 'Quét Địa Điểm Xung Quanh — Google Maps & Pinterest',
     subtitle:
       'Định vị tòa nhà tại Canada/Quốc tế trên Google Maps, tự động tìm địa điểm lân cận theo bán kính km và tải ảnh góc rộng từ Pinterest + Google Photos.',
-    mode1Title: 'Chế độ 1: Định vị tòa nhà -> Quét quanh tòa nhà',
+    mode1Title: 'Quét quanh tòa nhà',
     mode1Desc:
-      'Nhập tên/địa chỉ tòa nhà hoặc link Google Maps; hệ thống chạy trình duyệt cô lập riêng (không đụng Chrome 9222).',
-    mode2Title: 'Chế độ 2: Đọc link / Tab Chrome 9222 hiện tại',
+      'Định vị tự động tại Canada/Quốc tế trên trình duyệt độc lập.',
+    mode2Title: 'Từ tab Chrome 9222 đang mở',
     mode2Desc:
-      'Dán link Google Maps hoặc đọc trực tiếp tab Google Maps đang mở trên Chrome 9222 (chỉ đọc, không đóng tab).',
-    buildingLabel: 'Tòa nhà / Địa chỉ mục tiêu (Canada & Quốc tế)',
+      'Đọc trực tiếp danh sách Google Maps hoặc dán link bản đồ.',
+    buildingLabel: 'Tên hoặc địa chỉ tòa nhà (Quốc tế)',
     buildingPlaceholder:
-      'VD: Parade II - CityPlace, 15 Iceboat Terrace, Toronto, ON, Canada hoặc link Google Maps...',
-    customKeywordLabel: 'Từ khóa tự do (tùy chọn, VD: brunch, bakery, rooftop)',
+      'VD: 15 Iceboat Terrace, Toronto, ON hoặc link Google Maps...',
+    customKeywordLabel: 'Từ khóa thêm (tùy chọn)',
     customKeywordPlaceholder:
-      'VD: brunch, ramen, specialty coffee, nhà hàng hải sản...',
+      'VD: brunch, bakery, specialty coffee...',
     mode2UrlLabel:
       'Link Google Maps trực tiếp (để trống nếu muốn đọc tab đang mở trên Chrome 9222)',
     mode2UrlPlaceholder:
@@ -84,18 +84,18 @@ export const NEARBY_MAP_PROVIDER_CONFIG: Record<
     title: 'Quét Địa Điểm Xung Quanh — Naver Map & Pinterest',
     subtitle:
       'Định vị tòa nhà tại Hàn Quốc trên Naver Map, tự động tìm quán ngon/điểm tham quan lân cận và tải ảnh góc rộng từ Pinterest + Naver.',
-    mode1Title: 'Chế độ 1: Định vị tòa nhà -> Quét tự động quanh tòa nhà',
+    mode1Title: 'Quét quanh tòa nhà',
     mode1Desc:
-      'Nhập tên tiếng Anh/Hàn hoặc link map.naver.com; tự động dịch Hàn-Anh-Việt và gom ảnh theo từng quán.',
-    mode2Title: 'Chế độ 2: Quét danh sách / Tab đang mở (Chrome 9222)',
+      'Nhập tên tiếng Anh/Hàn hoặc link map.naver.com để quét lân cận.',
+    mode2Title: 'Từ tab Chrome 9222 đang mở',
     mode2Desc:
-      'Dán link Naver Map hoặc lấy trực tiếp danh sách quán đang mở trên Chrome 9222.',
-    buildingLabel: 'Tòa nhà / Địa chỉ Hàn Quốc',
+      'Dán link Naver Map hoặc đọc trực tiếp tab đang mở trên Chrome 9222.',
+    buildingLabel: 'Tên hoặc địa chỉ tòa nhà (Hàn Quốc)',
     buildingPlaceholder:
-      'VD: Lotte World Tower Seoul, hoặc tiếng Hàn: 서울 강남구 테헤란로 152, hoặc link map.naver.com...',
-    customKeywordLabel: 'Từ khóa tự do thêm (tùy chọn)',
+      'VD: Lotte World Tower Seoul hoặc link map.naver.com...',
+    customKeywordLabel: 'Từ khóa thêm (tùy chọn)',
     customKeywordPlaceholder:
-      'VD: hanwoo bbq, rooftop cafe, tiệm bánh kem Hàn Quốc...',
+      'VD: hanwoo bbq, rooftop cafe, tiệm bánh kem...',
     mode2UrlLabel:
       'Link Naver Map (hoặc để trống để quét trực tiếp tab đang mở trên Chrome 9222)',
     mode2UrlPlaceholder:
@@ -126,35 +126,35 @@ export interface NearbyCategoryUiItem {
 export const NEARBY_CATEGORY_CONFIG: NearbyCategoryUiItem[] = [
   {
     id: 'restaurants',
-    label: 'Nhà hàng (Restaurants)',
+    label: 'Nhà hàng',
     googleQueryHint: 'Restaurants',
     naverQueryHint: '맛집',
     desc: 'Quán ăn, nhà hàng nổi bật lân cận',
   },
   {
     id: 'cafes',
-    label: 'Quán Cafe (Cafes)',
+    label: 'Cafe & Bánh ngọt',
     googleQueryHint: 'Cafes',
     naverQueryHint: '카페',
     desc: 'Cà phê, tiệm bánh, không gian làm việc',
   },
   {
     id: 'bars',
-    label: 'Quán Bar & Pub (Bars)',
+    label: 'Quán Bar & Pub',
     googleQueryHint: 'Bars',
     naverQueryHint: '바 펍',
     desc: 'Bar, craft beer, pub buổi tối',
   },
   {
     id: 'cocktail_wine',
-    label: 'Cocktail & Wine Bar',
+    label: 'Cocktail & Wine',
     googleQueryHint: 'Cocktail Wine Bar',
     naverQueryHint: '칵테일 바 와인바',
     desc: 'Lounge cocktail, rượu vang, rooftop bar',
   },
   {
     id: 'attractions',
-    label: 'Điểm tham quan (Attractions)',
+    label: 'Điểm tham quan',
     googleQueryHint: 'Tourist Attractions',
     naverQueryHint: '관광명소 가볼만한곳',
     desc: 'Công viên, bảo tàng, điểm check-in kiến trúc',

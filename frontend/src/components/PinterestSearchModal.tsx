@@ -208,34 +208,34 @@ export function PinterestSearchModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+        className="flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl"
       >
         {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-gradient-to-r from-rose-50 via-white to-amber-50 px-5 py-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-gradient-to-r from-blue-50/70 via-white to-slate-50 px-6 py-4">
           <div>
-            <h3 className="text-sm font-bold text-slate-900">
+            <h3 className="text-lg font-bold text-slate-900">
               {mode === 'place' && place
-                ? `📌 Tìm ảnh góc rộng trên Web Pinterest cho "${place.nameEn}"`
-                : '🔎 Tìm kiếm tự do ảnh tổng thể / góc rộng trên Web Pinterest'}
+                ? `Tìm ảnh góc rộng trên Web Pinterest cho "${place.nameEn}"`
+                : 'Tìm kiếm tự do ảnh tổng thể / góc rộng trên Web Pinterest'}
             </h3>
-            <p className="text-[11px] text-slate-500">
-              Tự động nâng cấp URL lên độ phân giải gốc cao nhất (/originals/ → /1200x/ → /736x/), lọc bỏ ảnh ghép dọc &amp; đồ ăn cận cảnh.
+            <p className="text-[14px] text-slate-500">
+              Tự động nâng cấp URL lên độ phân giải gốc cao nhất (/originals/ -&gt; /1200x/ -&gt; /736x/), lọc bỏ ảnh ghép dọc và đồ ăn cận cảnh.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+            className="rounded-xl border border-slate-200 bg-white p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
           >
-            <X className="h-4 w-4" />
+            <X className="h-5 w-5" />
           </button>
         </div>
 
         {/* Search Controls */}
-        <div className="space-y-3 border-b border-slate-100 bg-slate-50/70 px-5 py-3.5 text-xs">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="space-y-3 border-b border-slate-100 bg-slate-50/70 px-6 py-4 text-[14px]">
+          <div className="flex flex-wrap items-center gap-2.5">
             <div className="relative min-w-[260px] flex-1">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
                 value={query}
@@ -252,7 +252,7 @@ export function PinterestSearchModal({
                     ? 'VD: CN Tower Toronto architecture wide view / Coffee house interior wide...'
                     : 'VD: Haeundae Blueline Park architecture wide view / 서울 카페 외관 전경...'
                 }
-                className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-9 pr-3 text-xs text-slate-900 focus:border-rose-500 focus:outline-none focus:ring-2 focus:ring-rose-500/20"
+                className="bento-input h-12 pl-10 pr-4 text-[15px]"
               />
             </div>
 
@@ -263,7 +263,7 @@ export function PinterestSearchModal({
                 disabled={searching || submitting}
                 onChange={(e) => setCustomPlaceNameEn(e.target.value)}
                 placeholder="Tên EN lưu thư mục (VD: Haeundae_Sky_Capsule)"
-                className="w-64 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-rose-500 focus:outline-none"
+                className="bento-input h-12 w-full sm:w-64 text-[15px]"
               />
             )}
 
@@ -271,27 +271,27 @@ export function PinterestSearchModal({
               type="button"
               disabled={searching}
               onClick={() => void runSearch()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-rose-700 disabled:opacity-50"
+              className="bento-btn-primary h-12 px-5 text-[15px]"
             >
               {searching ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
-                <Search className="h-3.5 w-3.5" />
+                <Search className="h-4 w-4" />
               )}
               {searching ? 'Đang tìm...' : 'Tìm trên Pinterest'}
             </button>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3">
-              <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-slate-700 select-none">
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="inline-flex cursor-pointer items-center gap-2 text-[14px] font-medium text-slate-700 select-none">
                 <input
                   type="checkbox"
                   checked={wideShotOnly}
                   onChange={(e) => setWideShotOnly(e.target.checked)}
-                  className="h-3.5 w-3.5 rounded border-slate-300 text-rose-600"
+                  className="h-4 w-4 rounded border-slate-300 text-blue-600"
                 />
-                <span>🏞️ Chỉ lấy hình tổng thể / khung ngang (bỏ collage dọc)</span>
+                <span>Chỉ lấy hình tổng thể / khung ngang (bỏ ảnh ghép dọc)</span>
               </label>
 
               <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-indigo-700 select-none">
@@ -460,21 +460,21 @@ export function PinterestSearchModal({
         </div>
 
         {/* Footer Actions */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-5 py-3 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-6 py-4 text-[14px]">
           <div className="text-slate-600">
-            Đã chọn <strong className="text-rose-700">{selectedItems.length}</strong> ảnh
+            Đã chọn <strong className="text-blue-700">{selectedItems.length}</strong> ảnh
             {usedFallback && (
-              <span className="ml-2 text-[11px] text-slate-400">
+              <span className="ml-2 text-[13px] text-slate-400">
                 (có bổ sung kết quả qua index Web Pinterest)
               </span>
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
               onClick={onClose}
-              className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 font-semibold text-slate-600 hover:bg-slate-100"
+              className="bento-btn-secondary h-11 px-4 text-[15px]"
             >
               Đóng
             </button>
@@ -485,28 +485,28 @@ export function PinterestSearchModal({
                   type="button"
                   disabled={submitting || selectedItems.length === 0}
                   onClick={() => void handlePlaceSubmit('append')}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 font-bold text-white shadow-xs transition hover:bg-emerald-700 disabled:opacity-50"
+                  className="inline-flex h-11 items-center gap-2 rounded-2xl bg-emerald-600 px-5 text-[15px] font-bold text-white shadow-xs transition hover:bg-emerald-700 disabled:opacity-50"
                 >
                   {submitting ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="h-4 w-4 animate-spin" />
                   ) : (
-                    <ImagePlus className="h-3.5 w-3.5" />
+                    <ImagePlus className="h-4 w-4" />
                   )}
-                  ➕ Thêm {selectedItems.length} ảnh vào địa điểm
+                  Thêm {selectedItems.length} ảnh vào địa điểm
                 </button>
 
                 <button
                   type="button"
                   disabled={submitting || selectedItems.length === 0}
                   onClick={() => void handlePlaceSubmit('replace')}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 font-bold text-white shadow-xs transition hover:bg-rose-700 disabled:opacity-50"
+                  className="bento-btn-primary h-11 px-5 text-[15px]"
                 >
                   {submitting ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="h-4 w-4 animate-spin" />
                   ) : (
-                    <RefreshCw className="h-3.5 w-3.5" />
+                    <RefreshCw className="h-4 w-4" />
                   )}
-                  🔄 Thay thế ảnh bằng {selectedItems.length} ảnh này
+                  Thay thế ảnh bằng {selectedItems.length} ảnh này
                 </button>
               </>
             ) : (
@@ -514,14 +514,14 @@ export function PinterestSearchModal({
                 type="button"
                 disabled={submitting || selectedItems.length === 0}
                 onClick={() => void handleFreeSearchSubmit()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 font-bold text-white shadow-xs transition hover:bg-rose-700 disabled:opacity-50"
+                className="bento-btn-primary h-11 px-5 text-[15px]"
               >
                 {submitting ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
-                  <ImagePlus className="h-3.5 w-3.5" />
+                  <ImagePlus className="h-4 w-4" />
                 )}
-                ✅ Tải {selectedItems.length} ảnh góc rộng vào danh sách đã chốt
+                Tải {selectedItems.length} ảnh góc rộng vào danh sách đã chốt
               </button>
             )}
           </div>

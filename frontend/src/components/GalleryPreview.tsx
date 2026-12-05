@@ -70,14 +70,14 @@ export const GalleryPreview: React.FC<GalleryPreviewProps> = ({
       : getZipUrl(job.jobId, tabFolder);
 
   return (
-    <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+    <section className="bento-card">
       {/* Header + Action Buttons */}
       <div className="mb-5 flex flex-col justify-between gap-4 border-b border-slate-200 pb-4 lg:flex-row lg:items-center">
-        <div>
-          <div className="flex items-center gap-2">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2.5">
             <Images className="h-5 w-5 text-blue-600" />
-            <h2 className="text-base font-bold text-slate-900">
-              {job.hotelName || 'Thư viện ảnh theo Tab'}
+            <h2 className="text-xl font-bold text-slate-900">
+              {job.hotelName || 'Thư viện ảnh theo nhóm'}
             </h2>
           </div>
           {job.outputPath && (

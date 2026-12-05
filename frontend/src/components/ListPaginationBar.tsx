@@ -33,7 +33,7 @@ export const ListPaginationBar: React.FC<ListPaginationBarProps> = ({
 
   return (
     <div
-      className={`mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs ${
+      className={`mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-[14px] ${
         isDark
           ? 'border-slate-700/70 bg-slate-900/70 text-slate-300'
           : 'border-slate-200 bg-slate-50 text-slate-600'

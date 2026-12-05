@@ -8,6 +8,7 @@ import {
   RotateCcw,
   Trash2,
 } from 'lucide-react';
+import { BENTO_UI_MASTER_CONFIG } from '../../config/bentoUiMasterConfig';
 import { FlowFallbackRecord } from '../../types';
 
 interface FlowAlternativeExportsListProps {
@@ -37,26 +38,22 @@ export const FlowAlternativeExportsList: React.FC<FlowAlternativeExportsListProp
   onClearFallbackRecords,
   onOpenFallbackUrlOnChrome,
 }) => {
+  if (
+    BENTO_UI_MASTER_CONFIG.visibilityFlags.hideEmptyFlowFallbackList &&
+    fallbackRecords.length === 0
+  ) {
+    return null;
+  }
+
   return (
-    <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-      <div className="flex flex-col gap-3 border-b border-slate-200 px-5 py-4">
+    <section className="overflow-hidden rounded-3xl border border-slate-200/80 bg-white shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
+      <div className="flex flex-col gap-3 border-b border-slate-200 px-6 py-5">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div>
-            <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
-              <AlertTriangle className="h-4 w-4 text-amber-500" />
-              Danh sách file xuất thay thế khi nghẽn 2K ({fallbackRecords.length} file)
+            <h3 className="flex items-center gap-2 text-lg font-bold text-slate-900">
+              <AlertTriangle className="h-5 w-5 text-amber-500" />
+              Danh sách ảnh xuất thay thế ({fallbackRecords.length} tệp)
             </h3>
-            <p className="mt-0.5 text-xs text-slate-500">
-              Lưu tại{' '}
-              <code className="rounded bg-slate-100 px-1">
-                backend/downloads/flow_fallback_files.json
-              </code>{' '}
-              và{' '}
-              <code className="rounded bg-slate-100 px-1">
-                danh_sach_anh_fallback.txt
-              </code>
-              .
-            </p>
           </div>
 
           <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-0.5 text-xs">

@@ -74,11 +74,11 @@ export const LiveMonitor: React.FC<LiveMonitorProps> = ({
       )}
 
       {/* Nhật ký hoạt động nền sáng */}
-      <div className="flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
-          <div className="flex items-center gap-2">
-            <Terminal className="h-4 w-4 text-blue-600" />
-            <h2 className="text-sm font-semibold text-slate-900">
+      <div className="flex flex-col overflow-hidden rounded-3xl border border-slate-200/80 bg-white shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-6 py-4">
+          <div className="flex items-center gap-2.5">
+            <Terminal className="h-5 w-5 text-blue-600" />
+            <h2 className="text-lg font-bold text-slate-900">
               Nhật ký hoạt động
             </h2>
             {(isRunning || isWaitingVerification) && (

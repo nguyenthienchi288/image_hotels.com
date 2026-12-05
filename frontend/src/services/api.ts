@@ -2317,7 +2317,7 @@ export async function getAsyncJobsList(limit = 20): Promise<{
     headers: buildRemoteHeaders(),
   });
   if (!res.ok) {
-    throw new Error(await parseHttpErrorDetail(res, 'Khong tai duoc danh sach tien trinh.'));
+    throw new Error(await parseHttpErrorDetail(res, 'Không tải được danh sách tiến trình.'));
   }
   return res.json();
 }
@@ -2332,7 +2332,7 @@ export async function getAsyncJobLatest(jobType: string): Promise<{
     { headers: buildRemoteHeaders() },
   );
   if (!res.ok) {
-    throw new Error(await parseHttpErrorDetail(res, 'Khong doc duoc trang thai tien trinh.'));
+    throw new Error(await parseHttpErrorDetail(res, 'Không đọc được trạng thái tiến trình.'));
   }
   return res.json();
 }
@@ -2350,7 +2350,7 @@ export async function requestAsyncJobFinishEarly(jobType: string): Promise<{
     },
   );
   if (!res.ok) {
-    throw new Error(await parseHttpErrorDetail(res, 'Khong gui duoc lenh Hoan tat som.'));
+    throw new Error(await parseHttpErrorDetail(res, 'Không gửi được lệnh Hoàn tất sớm.'));
   }
   return res.json();
 }
@@ -2368,7 +2368,7 @@ export async function requestAsyncJobCancel(jobType: string): Promise<{
     },
   );
   if (!res.ok) {
-    throw new Error(await parseHttpErrorDetail(res, 'Khong gui duoc lenh Huy bo.'));
+    throw new Error(await parseHttpErrorDetail(res, 'Không gửi được lệnh Hủy bỏ.'));
   }
   return res.json();
 }
@@ -2382,7 +2382,7 @@ export async function searchHotelCatalog(
     { headers: buildRemoteHeaders() },
   );
   if (!res.ok) {
-    throw new Error(await parseHttpErrorDetail(res, 'Khong tim kiem duoc danh muc khach san.'));
+    throw new Error(await parseHttpErrorDetail(res, 'Không tìm kiếm được danh mục khách sạn.'));
   }
   return res.json();
 }
@@ -2392,7 +2392,7 @@ export async function getRemoteOverview(): Promise<RemoteOverviewResponse> {
     headers: buildRemoteHeaders(),
   });
   if (!res.ok) {
-    throw new Error(await parseHttpErrorDetail(res, 'Khong tai duoc thong tin giam sat tu xa.'));
+    throw new Error(await parseHttpErrorDetail(res, 'Không tải được thông tin giám sát từ xa.'));
   }
   return res.json();
 }
@@ -2408,7 +2408,7 @@ export async function verifyRemoteAccessPin(pin: string): Promise<{
     body: JSON.stringify({ pin }),
   });
   if (!res.ok) {
-    throw new Error(await parseHttpErrorDetail(res, 'Ma PIN khong chinh xac.'));
+    throw new Error(await parseHttpErrorDetail(res, 'Mã PIN không chính xác.'));
   }
   return res.json();
 }
@@ -2421,7 +2421,7 @@ export async function listAutomationTraces(limit = 50): Promise<{
     headers: buildRemoteHeaders(),
   });
   if (!res.ok) {
-    throw new Error(await parseHttpErrorDetail(res, 'Khong tai duoc danh sach Trace loi.'));
+    throw new Error(await parseHttpErrorDetail(res, 'Không tải được danh sách Trace lỗi.'));
   }
   return res.json();
 }
@@ -2431,7 +2431,7 @@ export async function getMediaHubStatus(): Promise<MediaHubStatusResponse> {
     headers: buildRemoteHeaders(),
   });
   if (!res.ok) {
-    throw new Error(await parseHttpErrorDetail(res, 'Khong tai duoc trang thai Media Hub.'));
+    throw new Error(await parseHttpErrorDetail(res, 'Không tải được trạng thái Kho Media.'));
   }
   return res.json();
 }
@@ -2449,7 +2449,7 @@ export async function optimizeMediaHubFolder(payload: {
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    throw new Error(await parseHttpErrorDetail(res, 'Chuan hoa kep that bai.'));
+    throw new Error(await parseHttpErrorDetail(res, 'Xuất ảnh kép thất bại.'));
   }
   return res.json();
 }
@@ -2463,7 +2463,7 @@ export async function saveCloudStorageConfig(
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    throw new Error(await parseHttpErrorDetail(res, 'Khong luu duoc cau hinh Cloud S3/R2.'));
+    throw new Error(await parseHttpErrorDetail(res, 'Không lưu được cấu hình Cloud S3/R2.'));
   }
   return res.json();
 }
@@ -2480,7 +2480,7 @@ export async function uploadMediaToCloud(payload: {
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    throw new Error(await parseHttpErrorDetail(res, 'Dong bo Cloud that bai.'));
+    throw new Error(await parseHttpErrorDetail(res, 'Đồng bộ đám mây thất bại.'));
   }
   return res.json();
 }
@@ -2498,7 +2498,7 @@ export async function generateOtaManifest(payload: {
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    throw new Error(await parseHttpErrorDetail(res, 'Khong tao duoc OTA Manifest.'));
+    throw new Error(await parseHttpErrorDetail(res, 'Không tạo được OTA Manifest.'));
   }
   return res.json();
 }

@@ -56,6 +56,7 @@ import {
   readCachedPromptTemplates,
   syncPromptAspectRatio,
 } from '../utils/minimalistPrompts';
+import { stripEmojis } from './bento/BentoPrimitives';
 import { PromptLibraryModal } from './PromptLibraryModal';
 
 interface MultiFolderUltraStationProps {
@@ -99,27 +100,27 @@ const ASPECT_RATIO_OPTIONS: Array<{
   label: string;
   shortLabel: string;
 }> = [
-  { id: '16:9', label: '🖥️ Ngang 16:9 (Mặc định)', shortLabel: 'Khung ngang 16:9' },
-  { id: '4:3', label: '🖼️ Ngang 4:3', shortLabel: 'Khung ngang 4:3' },
-  { id: '3:2', label: '📷 Ngang 3:2', shortLabel: 'Khung ngang 3:2' },
-  { id: '1:1', label: '⬜ Vuông 1:1', shortLabel: 'Khung vuông 1:1' },
-  { id: '9:16', label: '📱 Dọc 9:16', shortLabel: 'Khung dọc 9:16' },
-  { id: '3:4', label: '📲 Dọc 3:4', shortLabel: 'Khung dọc 3:4' },
-  { id: 'original', label: '📏 Giữ tỷ lệ gốc', shortLabel: 'Giữ tỷ lệ gốc' },
+  { id: '16:9', label: 'Ngang 16:9 (Mặc định)', shortLabel: 'Khung ngang 16:9' },
+  { id: '4:3', label: 'Ngang 4:3', shortLabel: 'Khung ngang 4:3' },
+  { id: '3:2', label: 'Ngang 3:2', shortLabel: 'Khung ngang 3:2' },
+  { id: '1:1', label: 'Vuông 1:1', shortLabel: 'Khung vuông 1:1' },
+  { id: '9:16', label: 'Dọc 9:16', shortLabel: 'Khung dọc 9:16' },
+  { id: '3:4', label: 'Dọc 3:4', shortLabel: 'Khung dọc 3:4' },
+  { id: 'original', label: 'Giữ tỷ lệ gốc', shortLabel: 'Giữ tỷ lệ gốc' },
 ];
 
 const RESOLUTION_OPTIONS: Array<{ id: StudioOutputResolution; label: string }> = [
   { id: '1K', label: '1K (Nhanh)' },
-  { id: '2K', label: '2K (2560×1440 - Mặc định)' },
+  { id: '2K', label: '2K (2560x1440 - Mặc định)' },
   { id: '4K', label: '4K (Siêu nét)' },
 ];
 
 const LIGHTING_OPTIONS: Array<{ id: StudioLightingPreset; label: string }> = [
   { id: 'default', label: 'Mặc định theo từng phòng' },
-  { id: 'morning_sun', label: '☀️ Nắng sáng sớm' },
-  { id: 'warm_sunset', label: '🌅 Hoàng hôn ấm' },
-  { id: 'blue_hour', label: '🌆 Buổi tối Giờ xanh' },
-  { id: 'spa_warm_3200k', label: '🛁 Đèn vàng nhẹ 3200K' },
+  { id: 'morning_sun', label: 'Nắng sáng sớm' },
+  { id: 'warm_sunset', label: 'Hoàng hôn ấm' },
+  { id: 'blue_hour', label: 'Buổi tối Giờ xanh' },
+  { id: 'spa_warm_3200k', label: 'Đèn vàng nhẹ 3200K' },
 ];
 
 interface FolderUiRow extends MultiStationScannedFolder {
@@ -579,46 +580,45 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
     <div className="space-y-5">
       <TaskApiToggleBar workflowKey="step3_flow_smart_match" />
       {/* 1. CẤU HÌNH TẠO ẢNH & PROMPT MẶC ĐỊNH */}
-      <section className="rounded-xl border border-indigo-200 bg-white p-4 shadow-sm">
+      <section className="bento-card-compact">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="rounded-lg bg-indigo-100 px-2.5 py-1 font-bold text-indigo-900">
-              📐 {activeRatioMeta.shortLabel} • Chất lượng {config.outputResolution}
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="rounded-xl bg-indigo-100 px-3 py-1 font-bold text-indigo-900">
+              {activeRatioMeta.shortLabel} • Chất lượng {config.outputResolution}
             </span>
             <span
-              className={`rounded-lg border px-2.5 py-1 font-semibold ${
+              className={`rounded-xl border px-3 py-1 font-semibold ${
                 config.minimalistDeclutter
                   ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
                   : 'border-slate-200 bg-slate-50 text-slate-600'
               }`}
             >
               {config.minimalistDeclutter
-                ? '🧹 Tối Giản: Xóa hoa/tranh/decor'
+                ? 'Tối Giản: Xóa hoa/tranh/decor'
                 : 'Giữ nguyên đồ vật gốc'}
             </span>
-            <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-800">
+            <span className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1 font-semibold text-emerald-800">
               {config.routingMode === 'smart_hybrid'
-                ? '⚖️ Smart Hybrid (Pro phòng chính + 2.1 phòng phụ)'
+                ? 'Smart Hybrid (Pro phòng chính + 2.1 phụ)'
                 : config.routingMode === 'quality_pro'
-                  ? '💎 100% Nano Banana Pro'
+                  ? '100% Nano Banana Pro'
                   : config.routingMode === 'eco_2_lite'
-                    ? '🍌 100% Nano Banana 2 Lite'
-                    : '⚡ 100% Nano Banana 2.1'}
+                    ? '100% Nano Banana 2 Lite'
+                    : '100% Nano Banana 2.1'}
             </span>
             <span
-              className={`rounded-lg border px-2.5 py-1 font-semibold ${
+              className={`rounded-xl border px-3 py-1 font-semibold ${
                 config.safeWaitMode
                   ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
                   : 'border-slate-200 bg-slate-50 text-slate-600'
               }`}
             >
               {config.safeWaitMode
-                ? `🛡️ An toàn: Đợi 100% (tối đa ${config.maxWaitTimeoutSec}s)`
-                : `⚡ Liên hoàn nhanh (${config.delayMs}ms)`}
+                ? `An toàn: Đợi 100% (${config.maxWaitTimeoutSec}s)`
+                : `Liên hoàn nhanh (${config.delayMs}ms)`}
             </span>
-            <span className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-medium text-slate-600">
-              ⏱️ Đợi sau Task 1: {config.waitAfterTask1Sec}s • Delay:{' '}
-              {config.delayMs}ms
+            <span className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1 font-medium text-slate-600">
+              Đợi sau Task 1: {config.waitAfterTask1Sec}s
             </span>
           </div>
 
@@ -627,32 +627,32 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
               type="button"
               disabled={isRunning}
               onClick={() => setPromptModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-3.5 py-2 text-sm font-bold text-indigo-800 hover:bg-indigo-100 cursor-pointer disabled:opacity-50"
             >
-              <Settings2 className="h-3.5 w-3.5 text-indigo-600" />
-              ⚙️ Quản lý &amp; Sửa tất cả Prompt
+              <Settings2 className="h-4 w-4 text-indigo-600" />
+              Quản lý Prompt
             </button>
             <button
               type="button"
               onClick={() => setConfigExpanded((p) => !p)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
             >
-              <Settings2 className="h-3.5 w-3.5 text-indigo-600" />
-              ⚙️ Chỉnh Cấu Hình Tạo Ảnh &amp; Prompt
+              <Settings2 className="h-4 w-4 text-indigo-600" />
+              Chỉnh cấu hình
               {configExpanded ? (
-                <ChevronUp className="h-3.5 w-3.5" />
+                <ChevronUp className="h-4 w-4" />
               ) : (
-                <ChevronDown className="h-3.5 w-3.5" />
+                <ChevronDown className="h-4 w-4" />
               )}
             </button>
           </div>
         </div>
 
         {configExpanded && (
-          <div className="mt-4 space-y-4 border-t border-slate-100 pt-4 text-xs">
+          <div className="mt-4 space-y-4 border-t border-slate-100 pt-4 text-sm">
             {/* Công tắc Chế độ Tối Giản */}
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/50 px-3.5 py-2.5">
-              <label className="inline-flex cursor-pointer items-center gap-2 font-semibold text-emerald-950 select-none">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/50 px-4 py-3">
+              <label className="inline-flex cursor-pointer items-center gap-2.5 font-semibold text-emerald-950 select-none">
                 <input
                   type="checkbox"
                   disabled={isRunning}
@@ -663,14 +663,14 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
                       minimalistDeclutter: e.target.checked,
                     }))
                   }
-                  className="h-4 w-4 rounded border-emerald-400 text-emerald-600"
+                  className="h-5 w-5 rounded border-emerald-400 text-emerald-600"
                 />
                 <span>
-                  🧹 Chế độ Tối Giản: Tự động xóa hoa, tranh treo tường &amp; đồ trang trí thừa
+                  Chế độ Tối Giản: Tự động xóa hoa, tranh treo tường &amp; đồ trang trí thừa
                 </span>
               </label>
               <span
-                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
                   config.minimalistDeclutter
                     ? 'bg-emerald-600 text-white'
                     : 'bg-slate-200 text-slate-700'
@@ -697,7 +697,7 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
                     }
                     className="h-4 w-4 rounded border-slate-300 text-indigo-600"
                   />
-                  🔗 Tự động đồng bộ câu chữ tỷ lệ vào toàn bộ 13 Prompt
+                  Tự động đồng bộ câu chữ tỷ lệ vào toàn bộ 13 Prompt
                 </label>
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -806,13 +806,11 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
                   className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold"
                 >
                   <option value="smart_hybrid">
-                    ⚖️ Smart Hybrid (Pro chính + 2.1 phụ)
+                    Smart Hybrid (Pro chính + 2.1 phụ)
                   </option>
-                  <option value="quality_pro">💎 100% Nano Banana Pro</option>
-                  <option value="eco_2_lite">
-                    🍌 100% Nano Banana 2 Lite
-                  </option>
-                  <option value="eco_2_1">⚡ 100% Nano Banana 2.1</option>
+                  <option value="quality_pro">100% Nano Banana Pro</option>
+                  <option value="eco_2_lite">100% Nano Banana 2 Lite</option>
+                  <option value="eco_2_1">100% Nano Banana 2.1</option>
                 </select>
               </label>
 
@@ -898,8 +896,8 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
       </section>
 
       {/* 2. QUÉT THƯ MỤC & Ô NHẬP LINK GOOGLE FLOW RIÊNG TỪNG THƯ MỤC */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
-        <div className="flex flex-col gap-2.5 sm:flex-row">
+      <section className="bento-card space-y-4">
+        <div className="flex flex-col gap-3 sm:flex-row">
           <input
             type="text"
             value={rootDirPath}
@@ -908,21 +906,21 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
               hasManualPathRef.current = true;
               setRootDirPath(e.target.value);
             }}
-            placeholder="Nhập đường dẫn thư mục dự án trên máy (VD: C:\...\Ten_Khach_San_Classified)"
-            className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
+            placeholder="Nhập đường dẫn thư mục dự án (VD: C:\...\Ten_Khach_San)"
+            className="bento-input flex-1 font-mono"
           />
           <button
             type="button"
             disabled={scanning || isRunning || !rootDirPath.trim()}
             onClick={() => handleScan()}
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+            className="bento-btn-dark shrink-0"
           >
             {scanning ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
+              <Loader2 className="h-5 w-5 animate-spin" />
             ) : (
-              <FolderSearch className="h-4 w-4" />
+              <FolderSearch className="h-5 w-5" />
             )}
-            🔍 Quét Thư Mục Máy &amp; Khớp Google Flow
+            Quét Thư Mục &amp; Khớp Flow
           </button>
         </div>
 
@@ -1039,28 +1037,28 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
                           {row.imageCount} ảnh
                         </span>
                         {hasDirectUrl ? (
-                          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
-                            🔗 Chạy theo Link trực tiếp
+                          <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-bold text-emerald-800">
+                            Chạy theo Link trực tiếp
                           </span>
                         ) : (
-                          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
-                            🧭 Dò cột Thư viện
+                          <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600">
+                            Dò cột Thư viện
                             {row.libraryMatched ? ' (Đã khớp)' : ''}
                           </span>
                         )}
                         {row.task1Completed && (
-                          <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-semibold text-blue-800">
-                            ✓ Task 1
+                          <span className="rounded-full bg-blue-100 px-2 py-0.5 text-xs font-semibold text-blue-800">
+                            Task 1 xong
                           </span>
                         )}
                         {row.task2CompletedCount > 0 && (
-                          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
-                            ✓ 2K ({row.task2CompletedCount})
+                          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-800">
+                            2K ({row.task2CompletedCount})
                           </span>
                         )}
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
                         <select
                           value={row.modelOverride}
                           disabled={isRunning}
@@ -1074,17 +1072,15 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
                               void persistLinks(scanSummary.rootDirPath, next);
                             }
                           }}
-                          className="rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-800"
+                          className="rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-800"
                         >
                           <option value="auto">
-                            🤖 Tự động (
+                            Tự động (
                             {row.recommendedSlot === 'banana_pro' ? 'Pro' : '2.1'})
                           </option>
-                          <option value="banana_pro">💎 Nano Banana Pro</option>
-                          <option value="banana_2_lite">
-                            🍌 Nano Banana 2 Lite
-                          </option>
-                          <option value="banana_2_1">⚡ Nano Banana 2.1</option>
+                          <option value="banana_pro">Nano Banana Pro</option>
+                          <option value="banana_2_lite">Nano Banana 2 Lite</option>
+                          <option value="banana_2_1">Nano Banana 2.1</option>
                         </select>
 
                         <select
@@ -1148,8 +1144,8 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
                               void persistLinks(scanSummary.rootDirPath, folderRows);
                             }
                           }}
-                          placeholder="🔗 Dán link thư mục/chỉnh sửa trên Google Flow (https://flow.google.com/...)"
-                          className="w-full rounded-lg border border-slate-200 bg-slate-50 pl-8 pr-3 py-1.5 font-mono text-[11px] text-slate-800 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                          placeholder="Dán link thư mục/chỉnh sửa trên Google Flow (https://flow.google.com/...)"
+                          className="h-11 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 font-mono text-xs text-slate-800 focus:border-indigo-500 focus:bg-white focus:outline-none"
                         />
                       </div>
 
@@ -1158,14 +1154,14 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
                         disabled={!cdpConnected || capturingIdx !== null || isRunning}
                         onClick={() => void handleCaptureActiveUrl(idx)}
                         title="Đọc URL tab Google Flow đang mở trên Chrome Port 9222"
-                        className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer disabled:opacity-50"
+                        className="inline-flex h-11 items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 text-xs font-bold text-amber-900 hover:bg-amber-100 cursor-pointer disabled:opacity-50"
                       >
                         {capturingIdx === idx ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
                         ) : (
-                          <Pin className="h-3 w-3" />
+                          <Pin className="h-3.5 w-3.5" />
                         )}
-                        📌 Lấy link đang mở
+                        Lấy link đang mở
                       </button>
 
                       <button
@@ -1173,10 +1169,10 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
                         disabled={!cdpConnected || !hasDirectUrl || isRunning}
                         onClick={() => void handleTestOpenUrl(row.flowUrl)}
                         title="Mở thử link này trên Chrome Port 9222"
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-40"
+                        className="inline-flex h-11 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-40"
                       >
-                        <ExternalLink className="h-3 w-3" />
-                        ↗ Mở thử
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        Mở thử
                       </button>
                     </div>
 
@@ -1226,7 +1222,7 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
                                 .filter((t) => t.group !== 'lighting')
                                 .map((t) => (
                                   <option key={t.id} value={t.id}>
-                                    {t.icon} {t.labelVi}
+                                    {stripEmojis(t.labelVi)}
                                   </option>
                                 ))}
                             </select>
@@ -1278,7 +1274,7 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
       </section>
 
       {/* 3. ĐIỀU KHIỂN CHẠY ĐA THƯ MỤC & THEO DÕI TIẾN ĐỘ */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+      <section className="bento-card space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex flex-wrap items-center gap-3">
             <label className="inline-flex items-center gap-2 font-semibold text-slate-700">
@@ -1366,12 +1362,12 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
                 }
                 className="text-left text-xs font-bold text-slate-900 cursor-pointer disabled:opacity-60"
               >
-                🛡️ Chế độ An Toàn (Đợi từng ảnh tạo xong 100% rồi mới qua ảnh kế tiếp)
+                Chế độ An Toàn (Đợi từng ảnh tạo xong 100% rồi mới qua ảnh kế tiếp)
               </button>
             </div>
 
             <span
-              className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+              className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
                 config.safeWaitMode
                   ? 'bg-emerald-600 text-white'
                   : 'bg-slate-200 text-slate-700'
@@ -1382,7 +1378,7 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
           </div>
 
           {config.safeWaitMode ? (
-            <div className="mt-2 flex flex-wrap items-center gap-4 border-t border-emerald-200/70 pt-2 text-[11px] text-emerald-950">
+            <div className="mt-2 flex flex-wrap items-center gap-4 border-t border-emerald-200/70 pt-2 text-xs text-emerald-950">
               <label className="inline-flex items-center gap-1.5 font-semibold">
                 <span>Chờ tối đa:</span>
                 <input
@@ -1424,57 +1420,57 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
               </label>
             </div>
           ) : (
-            <p className="mt-1.5 text-[11px] text-slate-500">
-              ⚡ Chế độ Liên hoàn nhanh: gửi Prompt xong nghỉ {config.delayMs}ms rồi qua ảnh kế tiếp.
+            <p className="mt-1.5 text-xs text-slate-500">
+              Chế độ Liên hoàn nhanh: gửi Prompt xong nghỉ {config.delayMs}ms rồi qua ảnh kế tiếp.
             </p>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-3 pt-1">
           {!isRunning ? (
             <>
               <button
                 type="button"
                 disabled={!cdpConnected || startingMode !== null || enabledCount === 0}
                 onClick={() => void handleStart('full_auto')}
-                className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-indigo-700 cursor-pointer disabled:opacity-50"
+                className="bento-btn-primary"
               >
                 {startingMode === 'full_auto' ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <Loader2 className="h-5 w-5 animate-spin" />
                 ) : (
-                  <Play className="h-4 w-4 fill-current" />
+                  <Play className="h-5 w-5 fill-current" />
                 )}
-                🚀 Chạy Trọn Gói Đa Thư Mục
+                Chạy Trọn Gói Đa Thư Mục
               </button>
 
               <button
                 type="button"
                 disabled={!cdpConnected || startingMode !== null || enabledCount === 0}
                 onClick={() => void handleStart('task1_only')}
-                className="inline-flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 cursor-pointer disabled:opacity-50"
+                className="bento-btn-secondary"
               >
-                <Wand2 className="h-4 w-4" />
-                ✍️ Chỉ chạy Task 1 Đa Thư Mục
+                <Wand2 className="h-4 w-4 text-indigo-600" />
+                Chỉ chạy Task 1
               </button>
 
               <button
                 type="button"
                 disabled={!cdpConnected || startingMode !== null || enabledCount === 0}
                 onClick={() => void handleStart('task2_only')}
-                className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100 cursor-pointer disabled:opacity-50"
+                className="bento-btn-secondary"
               >
-                <Download className="h-4 w-4" />
-                📥 Chỉ chạy Task 2 Tải {config.outputResolution}
+                <Download className="h-4 w-4 text-emerald-600" />
+                Chỉ chạy Task 2 ({config.outputResolution})
               </button>
             </>
           ) : (
             <button
               type="button"
               onClick={() => void handleStop()}
-              className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-rose-700 cursor-pointer"
+              className="inline-flex h-14 items-center gap-2 rounded-2xl bg-rose-600 px-6 text-base font-bold text-white shadow-sm hover:bg-rose-700 cursor-pointer"
             >
               <Square className="h-4 w-4 fill-current" />
-              ⏹ Dừng an toàn
+              Dừng an toàn
             </button>
           )}
         </div>

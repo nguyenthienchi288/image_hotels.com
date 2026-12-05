@@ -1,4 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { BENTO_UI_MASTER_CONFIG } from '../config/bentoUiMasterConfig';
+import {
+  BentoSegmentedTabs,
+  BentoStatTile,
+  stripEmojis,
+} from './bento/BentoPrimitives';
 import { TaskApiToggleBar } from './TaskApiToggleBar';
 import { JobExecutionBar } from './common/JobExecutionBar';
 import { FlowAlternativeExportsList } from './flow/FlowAlternativeExportsList';
@@ -255,7 +261,7 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
   const [savingInlinePrompt, setSavingInlinePrompt] = useState(false);
   const [showNewPresetForm, setShowNewPresetForm] = useState(false);
   const [newPresetLabel, setNewPresetLabel] = useState('');
-  const [newPresetIcon, setNewPresetIcon] = useState('✨');
+  const [newPresetIcon, setNewPresetIcon] = useState('');
   const [promptLibraryModalOpen, setPromptLibraryModalOpen] = useState(false);
 
   const [model, setModel] = useState(() => savedTask1.model || 'Nano Banana Pro');
@@ -473,8 +479,8 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
         }
         playCompletionChime();
         sendDesktopNotification(
-          '⚠️ Ảnh Google Flow bị nghẽn 2K',
-          `⚠️ Ảnh ${payload.imageName} bị nghẽn ở mức 2K! Hãy chọn xuất 1K hoặc 4K`,
+          'Ảnh Google Flow bị nghẽn 2K',
+          `Ảnh ${payload.imageName} bị nghẽn ở mức 2K. Hãy chọn xuất 1K hoặc 4K.`,
         );
         setApplyToAllFallback(false);
         setPendingFallbackPrompt(payload);
@@ -642,7 +648,7 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
       dispatchPromptLibraryUpdated(res.templates);
       onNotify(
         'success',
-        `Đã lưu cập nhật vào mẫu "${res.template.icon} ${res.template.labelVi}" (đồng bộ toàn Bước 3).`,
+        `Đã lưu cập nhật vào mẫu "${stripEmojis(res.template.labelVi)}" (đồng bộ toàn Bước 3).`,
       );
     } catch (err) {
       onNotify(
@@ -667,7 +673,7 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
     try {
       const res = await createPromptTemplate({
         labelVi: newPresetLabel.trim(),
-        icon: newPresetIcon.trim() || '✨',
+        icon: stripEmojis(newPresetIcon) || '',
         categoryKey: activePresetCategory,
         prompt: prompt.trim(),
         isQuickPreset: true,
@@ -680,7 +686,7 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
       setNewPresetLabel('');
       onNotify(
         'success',
-        `Đã thêm loại Prompt mới "${res.template.icon} ${res.template.labelVi}" vào thanh Preset nhanh!`,
+        `Đã thêm loại Prompt mới "${stripEmojis(res.template.labelVi)}" vào thanh Preset nhanh!`,
       );
     } catch (err) {
       onNotify(
@@ -793,8 +799,8 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
         onNotify(
           'info',
           nextMode === 'fast_continue'
-            ? '⚡ Đã chuyển trực tiếp sang Chế độ 1: Tải nối tiếp nhanh (áp dụng ngay)!'
-            : '🛡️ Đã chuyển trực tiếp sang Chế độ 2: Đợi hoàn tất từng hình (áp dụng ngay)!',
+            ? 'Đã chuyển sang Chế độ 1: Tải nối tiếp nhanh (áp dụng ngay).'
+            : 'Đã chuyển sang Chế độ 2: Đợi hoàn tất từng hình (áp dụng ngay).',
         );
       } catch (err) {
         onNotify(
@@ -1022,42 +1028,45 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
       : 0;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <TaskApiToggleBar workflowKey="step3_flow_smart_match" />
       <JobExecutionBar
         jobType={activeTaskTab === 'task2' ? 'google_flow_task2' : 'google_flow_task1'}
         title={
           activeTaskTab === 'task2'
-            ? 'Tien trinh Google Flow Task 2 (2K/4K)'
-            : 'Tien trinh Google Flow Task 1 (Prompt)'
+            ? 'Tiến trình Google Flow (Tải 2K/4K)'
+            : 'Tiến trình Google Flow (Gửi Prompt)'
         }
         active={anyBusy}
         onJobAction={(msg, lvl) => onNotify(lvl || 'info', msg)}
       />
-      <FlowChromeStatusBar
-        cdp={cdp}
-        selectedTabObj={selectedTabObj}
-        selectedTabId={selectedTabId}
-        onSelectTabId={setSelectedTabId}
-        task1={task1}
-        task2={task2}
-        anyBusy={anyBusy}
-        showCdpAdvanced={showCdpAdvanced}
-        onToggleCdpAdvanced={() => setShowCdpAdvanced((p) => !p)}
-        isCheckingCdp={isCheckingCdp}
-        onCheckCdp={handleCheckCdp}
-        isLaunchingChrome={isLaunchingChrome}
-        onLaunchChrome={handleLaunchChrome}
-        cdpUrl={cdpUrl}
-        onChangeCdpUrl={setCdpUrl}
-        notifPerm={notifPerm}
-        onEnableNotifications={handleEnableNotifications}
-      />
 
-      {/* Công tắc gạt tổng (Master Toggle) tách biệt 100% Trạm Đa Thư Mục vs Luồng Đơn Lẻ cũ */}
-      <section className="rounded-xl border border-indigo-200/90 bg-gradient-to-r from-indigo-50/70 via-white to-amber-50/60 px-4 py-3 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-start gap-3">
+      {/* Top Bento Row: Chrome 9222 Status + Multi-Station Toggle */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-stretch">
+        <div className="lg:col-span-7">
+          <FlowChromeStatusBar
+            cdp={cdp}
+            selectedTabObj={selectedTabObj}
+            selectedTabId={selectedTabId}
+            onSelectTabId={setSelectedTabId}
+            task1={task1}
+            task2={task2}
+            anyBusy={anyBusy}
+            showCdpAdvanced={showCdpAdvanced}
+            onToggleCdpAdvanced={() => setShowCdpAdvanced((p) => !p)}
+            isCheckingCdp={isCheckingCdp}
+            onCheckCdp={handleCheckCdp}
+            isLaunchingChrome={isLaunchingChrome}
+            onLaunchChrome={handleLaunchChrome}
+            cdpUrl={cdpUrl}
+            onChangeCdpUrl={setCdpUrl}
+            notifPerm={notifPerm}
+            onEnableNotifications={handleEnableNotifications}
+          />
+        </div>
+
+        <section className="bento-card-compact lg:col-span-5 flex items-center justify-between gap-4">
+          <div className="flex items-start gap-3.5 min-w-0">
             <button
               type="button"
               role="switch"
@@ -1073,7 +1082,7 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
                   return next;
                 });
               }}
-              className={`relative mt-0.5 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+              className={`relative mt-1 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
                 multiStationEnabled ? 'bg-indigo-600' : 'bg-slate-300'
               }`}
             >
@@ -1083,30 +1092,28 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
                 }`}
               />
             </button>
-            <div>
-              <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-900">
-                <span>
-                  🚀 Trạm Tự Động Hóa Đa Thư Mục ULTRA (Theo Link &amp; Không gian Phòng)
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-base font-bold text-slate-900">
+                  {BENTO_UI_MASTER_CONFIG.modules.flow.multiStationTitle}
                 </span>
                 <span
-                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                  className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
                     multiStationEnabled
                       ? 'bg-indigo-600 text-white'
-                      : 'bg-slate-200 text-slate-700'
+                      : 'bg-slate-100 text-slate-700'
                   }`}
                 >
                   {multiStationEnabled ? 'ĐANG BẬT' : 'ĐANG TẮT'}
                 </span>
               </div>
-              <p className="mt-0.5 text-[11px] text-slate-600">
-                {multiStationEnabled
-                  ? 'Đang bật chế độ Đa Thư Mục: dán Link Google Flow riêng từng phòng, tự động chọn Nano Banana Pro/2.1, khung 16:9 & tải 2K thẳng về đúng thư mục con.'
-                  : 'Đang giữ nguyên 100% giao diện & quy trình chạy 1 thư mục đơn lẻ ổn định ban đầu.'}
+              <p className="mt-1 text-sm text-slate-500">
+                {BENTO_UI_MASTER_CONFIG.modules.flow.multiStationDesc}
               </p>
             </div>
           </div>
-        </div>
-      </section>
+        </section>
+      </div>
 
       {multiStationEnabled ? (
         <MultiFolderUltraStation
@@ -1120,324 +1127,143 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
         />
       ) : (
         <>
-          {/* Bộ chuyển đổi giữa Công việc 1 & Công việc 2 */}
-      <div className="rounded-xl border border-slate-200 bg-white p-1.5 shadow-sm">
-        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-          <button
-            type="button"
-            onClick={() => setActiveTaskTab('task1')}
-            className={`flex items-center justify-between rounded-lg px-4 py-2.5 text-xs font-semibold transition ${
-              activeTaskTab === 'task1'
-                ? 'bg-blue-600 text-white shadow-sm'
-                : 'bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-            }`}
-          >
-            <span className="flex items-center gap-2">
-              <Wand2 className="h-4 w-4" />
-              Công việc 1: Nhập Prompt chỉnh sửa từng ảnh (/edit/...)
-            </span>
-            <span
-              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                activeTaskTab === 'task1'
-                  ? 'bg-white/20 text-white'
-                  : 'bg-white text-slate-600 border border-slate-200'
-              }`}
-            >
-              {task1.status.toUpperCase()}
-            </span>
-          </button>
+          <BentoSegmentedTabs
+            value={activeTaskTab}
+            onChange={setActiveTaskTab}
+            columnsClass="grid-cols-1 sm:grid-cols-2"
+            options={[
+              {
+                id: 'task1',
+                label: BENTO_UI_MASTER_CONFIG.modules.flow.task1Tab,
+                badge:
+                  task1.status !== 'idle'
+                    ? task1.status === 'running'
+                      ? 'Đang chạy'
+                      : task1.status === 'paused'
+                        ? 'Tạm dừng'
+                        : task1.status === 'completed'
+                          ? 'Xong'
+                          : 'Lỗi'
+                    : undefined,
+              },
+              {
+                id: 'task2',
+                label: BENTO_UI_MASTER_CONFIG.modules.flow.task2Tab,
+                badge:
+                  task2.status !== 'idle'
+                    ? task2.status === 'running'
+                      ? 'Đang tải'
+                      : task2.status === 'paused'
+                        ? 'Tạm dừng'
+                        : task2.status === 'completed'
+                          ? 'Xong'
+                          : 'Lỗi'
+                    : undefined,
+              },
+            ]}
+          />
 
-          <button
-            type="button"
-            onClick={() => setActiveTaskTab('task2')}
-            className={`flex items-center justify-between rounded-lg px-4 py-2.5 text-xs font-semibold transition ${
-              activeTaskTab === 'task2'
-                ? 'bg-blue-600 text-white shadow-sm'
-                : 'bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-            }`}
-          >
-            <span className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4" />
-              Công việc 2: Nâng phân giải &amp; Tải xuống (2K/4K/1K)
-            </span>
-            <span
-              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                activeTaskTab === 'task2'
-                  ? 'bg-white/20 text-white'
-                  : 'bg-white text-slate-600 border border-slate-200'
-              }`}
-            >
-              {task2.status.toUpperCase()}
-            </span>
-          </button>
-        </div>
-      </div>
-
-      {/* VIEW CÔNG VIỆC 1: AUTO PROMPT TRONG /edit/ */}
+      {/* VIEW CÔNG VIỆC 1: Bento 2-Column Layout */}
       {activeTaskTab === 'task1' && (
-        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
-          <div>
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <label className="text-xs font-semibold text-slate-800">
-                Câu lệnh Prompt chỉnh sửa từng ảnh (Chỉ điền vào ô &quot;Bạn muốn thay đổi điều gì?&quot; bên trong /edit/...)
-              </label>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
-                  {minimalistDeclutter ? '🧹 Tối giản: Bỏ hoa/tranh/decor' : 'Chuẩn giữ nguyên gốc'}
-                </span>
-                <span
-                  className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
-                    safeWaitMode
-                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                      : 'border-blue-200 bg-blue-50 text-blue-700 font-medium'
-                  }`}
-                >
-                  {safeWaitMode ? '🛡️ An toàn (Đợi xong 100%)' : '⚡ Filmstrip liên hoàn'} •{' '}
-                  {model} • {aspectRatio}
-                </span>
-              </div>
-            </div>
-
-            {/* Công tắc Chế độ Tối Giản & Thanh Preset chọn nhanh */}
-            <div className="mb-2.5 space-y-2 rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-3">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          {/* Cột Trái (4 cols): Presets phòng + Chế độ tối giản + Cấu hình */}
+          <section className="bento-card lg:col-span-4 space-y-5 flex flex-col justify-between">
+            <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-emerald-950 select-none">
-                  <input
-                    type="checkbox"
-                    disabled={task1.status === 'running' || task1.status === 'paused'}
-                    checked={minimalistDeclutter}
-                    onChange={(e) => handleToggleMinimalistDeclutter(e.target.checked)}
-                    className="h-4 w-4 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
-                  />
-                  <span>
-                    🧹 Chế độ Tối Giản: Tự động xóa hoa, tranh treo tường &amp; đồ trang trí thừa
-                  </span>
-                </label>
-                <span
-                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                    minimalistDeclutter
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-slate-200 text-slate-700'
-                  }`}
-                >
-                  {minimalistDeclutter ? 'ĐANG BẬT' : 'ĐANG TẮT'}
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] font-semibold text-slate-600">
-                    Preset tối giản nhanh:
-                  </span>
-                  {quickBarTemplates.map((tpl) => {
-                    const active = selectedPresetId === tpl.id;
-                    return (
-                      <button
-                        key={tpl.id}
-                        type="button"
-                        disabled={task1.status === 'running' || task1.status === 'paused'}
-                        onClick={() => handleSelectQuickPreset(tpl)}
-                        title={
-                          !tpl.isBuiltIn
-                            ? 'Mẫu tự tạo'
-                            : tpl.isModified
-                              ? 'Mẫu đã chỉnh sửa tùy chỉnh'
-                              : tpl.labelVi
-                        }
-                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer disabled:opacity-50 ${
-                          active
-                            ? 'border-emerald-600 bg-emerald-600 text-white shadow-xs'
-                            : tpl.isModified || !tpl.isBuiltIn
-                              ? 'border-blue-300 bg-blue-50/70 text-slate-800 hover:border-blue-400 hover:bg-blue-100/70'
-                              : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50'
-                        }`}
-                      >
-                        <span>
-                          {tpl.icon} {tpl.labelVi}
-                        </span>
-                        {(tpl.isModified || !tpl.isBuiltIn) && (
-                          <span
-                            className={`inline-block h-1.5 w-1.5 rounded-full ${
-                              active ? 'bg-amber-200' : 'bg-blue-500'
-                            }`}
-                          />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-
+                <h3 className="text-lg font-bold text-slate-900">
+                  Mẫu Prompt theo phòng
+                </h3>
                 <button
                   type="button"
                   disabled={task1.status === 'running' || task1.status === 'paused'}
                   onClick={() => setPromptLibraryModalOpen(true)}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-indigo-300 bg-white px-2.5 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-50 cursor-pointer disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-sm font-bold text-indigo-700 hover:bg-indigo-100 cursor-pointer disabled:opacity-50"
                 >
-                  <Settings2 className="h-3.5 w-3.5" />
-                  ⚙️ Quản lý &amp; Sửa tất cả các loại Prompt
+                  <Settings2 className="h-4 w-4" />
+                  Thư viện Prompt
                 </button>
               </div>
-            </div>
 
-            <textarea
-              rows={5}
-              disabled={task1.status === 'running' || task1.status === 'paused'}
-              value={prompt}
-              onChange={(e) => {
-                hasUserEditedDraftRef.current = true;
-                setPrompt(e.target.value);
-              }}
-              placeholder="Nhập câu lệnh Prompt muốn điền cho các ảnh gốc chưa chỉnh sửa trong thư mục Google Flow..."
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-sm text-slate-900 placeholder-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:opacity-60"
-            />
-
-            {/* Thanh Sửa & Lưu Nháp Nhanh Trực Tiếp */}
-            {(isPromptDirty ||
-              (selectedTemplate?.isBuiltIn && selectedTemplate.isModified)) && (
-              <div className="mt-2 rounded-xl border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-bold text-blue-900">
-                      {isPromptDirty
-                        ? `✏️ Đã chỉnh sửa khác với mẫu "${selectedTemplate?.icon} ${selectedTemplate?.labelVi}"`
-                        : `✨ Đang dùng bản tùy chỉnh của "${selectedTemplate?.icon} ${selectedTemplate?.labelVi}"`}
-                    </span>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {isPromptDirty && selectedTemplate && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={savingInlinePrompt}
-                          onClick={() => void handleSaveInlinePromptUpdate()}
-                          className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-blue-700 cursor-pointer disabled:opacity-50"
-                        >
-                          {savingInlinePrompt ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          ) : (
-                            <Save className="h-3 w-3" />
-                          )}
-                          💾 Lưu cập nhật vào mẫu &quot;{selectedTemplate.labelVi}&quot;
-                        </button>
-
-                        <button
-                          type="button"
-                          disabled={savingInlinePrompt}
-                          onClick={() => setShowNewPresetForm((p) => !p)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-white px-2.5 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-50 cursor-pointer disabled:opacity-50"
-                        >
-                          <Plus className="h-3 w-3" />
-                          ➕ Lưu thành loại Prompt mới...
-                        </button>
-
-                        <button
-                          type="button"
-                          disabled={savingInlinePrompt}
-                          onClick={handleRevertDraftToSaved}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
-                        >
-                          ↩️ Hoàn nguyên
-                        </button>
-                      </>
-                    )}
-
-                    {selectedTemplate?.isBuiltIn && selectedTemplate.isModified && (
-                      <button
-                        type="button"
-                        disabled={savingInlinePrompt}
-                        onClick={() => void handleResetSelectedBuiltInDefault()}
-                        className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 cursor-pointer disabled:opacity-50"
-                      >
-                        <RotateCcw className="h-3 w-3" />
-                        ↺ Khôi phục gốc mặc định
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {showNewPresetForm && (
-                  <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-blue-200 pt-2">
-                    <input
-                      type="text"
-                      maxLength={8}
-                      value={newPresetIcon}
-                      onChange={(e) => setNewPresetIcon(e.target.value)}
-                      placeholder="✨"
-                      className="w-12 rounded-lg border border-slate-300 bg-white px-2 py-1 text-center text-xs"
-                    />
-                    <input
-                      type="text"
-                      maxLength={80}
-                      value={newPresetLabel}
-                      onChange={(e) => setNewPresetLabel(e.target.value)}
-                      placeholder="Tên loại Prompt mới (VD: Phòng ngủ nắng sớm)..."
-                      className="min-w-[220px] flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs"
-                    />
+              <div className="grid grid-cols-2 gap-2.5">
+                {quickBarTemplates.map((tpl) => {
+                  const active = selectedPresetId === tpl.id;
+                  const cleanLabel = stripEmojis(tpl.labelVi);
+                  return (
                     <button
+                      key={tpl.id}
                       type="button"
-                      disabled={savingInlinePrompt || !newPresetLabel.trim()}
-                      onClick={() => void handleCreateNewInlinePreset()}
-                      className="rounded-lg bg-indigo-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-indigo-700 cursor-pointer disabled:opacity-50"
+                      disabled={task1.status === 'running' || task1.status === 'paused'}
+                      onClick={() => handleSelectQuickPreset(tpl)}
+                      title={cleanLabel}
+                      className={`flex min-h-[46px] items-center justify-between gap-1.5 rounded-2xl border px-3.5 py-2 text-left text-[15px] font-semibold transition cursor-pointer disabled:opacity-50 ${
+                        active
+                          ? 'border-[#0F172A] bg-[#0F172A] text-white shadow-sm'
+                          : tpl.isModified || !tpl.isBuiltIn
+                            ? 'border-blue-300 bg-blue-50/70 text-slate-800 hover:bg-blue-100/70'
+                            : 'border-slate-200 bg-slate-50/70 text-slate-800 hover:border-slate-300 hover:bg-white'
+                      }`}
                     >
-                      Lưu mẫu mới
+                      <span className="truncate">{cleanLabel}</span>
+                      {(tpl.isModified || !tpl.isBuiltIn) && (
+                        <span
+                          className={`inline-block h-2 w-2 shrink-0 rounded-full ${
+                            active ? 'bg-amber-300' : 'bg-blue-500'
+                          }`}
+                        />
+                      )}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowNewPresetForm(false)}
-                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] text-slate-600 cursor-pointer"
-                    >
-                      Hủy
-                    </button>
-                  </div>
-                )}
+                  );
+                })}
               </div>
-            )}
-          </div>
 
-          {/* Tùy chọn nâng cao Task 1 */}
-          <div>
-            <button
-              type="button"
-              onClick={() => setShowTask1Advanced((p) => !p)}
-              className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
-            >
-              <Settings2 className="h-3.5 w-3.5 text-slate-500" />
-              <span>⚙️ Tùy chọn nâng cao</span>
-              <span className="text-slate-400">
-                ({model} • {aspectRatio} • Delay {task1DelayMs}ms)
-              </span>
-              {showTask1Advanced ? (
-                <ChevronUp className="h-3.5 w-3.5 text-slate-400" />
-              ) : (
-                <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-              )}
-            </button>
+              <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-3.5 text-base font-semibold text-emerald-950 select-none">
+                <input
+                  type="checkbox"
+                  disabled={task1.status === 'running' || task1.status === 'paused'}
+                  checked={minimalistDeclutter}
+                  onChange={(e) => handleToggleMinimalistDeclutter(e.target.checked)}
+                  className="h-5 w-5 shrink-0 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
+                />
+                <span>Tự xóa hoa, tranh &amp; đồ trang trí thừa</span>
+              </label>
 
-            {showTask1Advanced && (
-              <div className="mt-3 space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <label className="space-y-1">
-                    <span className="text-slate-500">Model</span>
+              <button
+                type="button"
+                onClick={() => setShowTask1Advanced((p) => !p)}
+                className="flex w-full items-center justify-between rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-base font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <span className="flex items-center gap-2">
+                  <Settings2 className="h-4 w-4 text-slate-500" />
+                  <span>Cấu hình ({model} • {aspectRatio})</span>
+                </span>
+                {showTask1Advanced ? (
+                  <ChevronUp className="h-4 w-4 text-slate-500" />
+                ) : (
+                  <ChevronDown className="h-4 w-4 text-slate-500" />
+                )}
+              </button>
+
+              {showTask1Advanced && (
+                <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm">
+                  <label className="block space-y-1">
+                    <span className="font-semibold text-slate-700">Model</span>
                     <select
                       disabled={
                         task1.status === 'running' || task1.status === 'paused'
                       }
                       value={model}
                       onChange={(e) => setModel(e.target.value)}
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900"
+                      className="h-12 w-full rounded-xl border border-slate-200 bg-white px-3 text-base text-slate-900"
                     >
-                      <option value="Nano Banana Pro">🍌 Nano Banana Pro</option>
-                      <option value="Nano Banana 2 Lite">
-                        🍌 Nano Banana 2 Lite
-                      </option>
-                      <option value="Nano Banana 2.1">🍌 Nano Banana 2.1</option>
+                      <option value="Nano Banana Pro">Nano Banana Pro</option>
+                      <option value="Nano Banana 2 Lite">Nano Banana 2 Lite</option>
+                      <option value="Nano Banana 2.1">Nano Banana 2.1</option>
                       <option value="Imagen 4">Imagen 4</option>
                     </select>
                   </label>
 
-                  <label className="space-y-1">
-                    <span className="text-slate-500">Khung hình (Ratio)</span>
+                  <label className="block space-y-1">
+                    <span className="font-semibold text-slate-700">Khung hình</span>
                     <select
                       disabled={
                         task1.status === 'running' || task1.status === 'paused'
@@ -1448,7 +1274,7 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
                           e.target.value as FlowTask1Config['aspectRatio'],
                         )
                       }
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900"
+                      className="h-12 w-full rounded-xl border border-slate-200 bg-white px-3 text-base text-slate-900"
                     >
                       <option value="16:9">16:9 Màn hình rộng (Mặc định)</option>
                       <option value="Gốc">Gốc (Original)</option>
@@ -1461,8 +1287,8 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
                     </select>
                   </label>
 
-                  <label className="space-y-1">
-                    <span className="text-slate-500">
+                  <label className="block space-y-1">
+                    <span className="font-semibold text-slate-700">
                       Độ trễ chuyển ảnh ({task1DelayMs}ms)
                     </span>
                     <input
@@ -1475,576 +1301,306 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
                       }
                       value={task1DelayMs}
                       onChange={(e) => setTask1DelayMs(Number(e.target.value))}
-                      className="mt-2 w-full accent-blue-600"
+                      className="mt-1 w-full accent-blue-600"
                     />
                   </label>
-                </div>
 
-                <label className="flex cursor-pointer items-center gap-2 text-slate-700 select-none">
-                  <input
-                    type="checkbox"
-                    disabled={
-                      task1.status === 'running' || task1.status === 'paused'
-                    }
-                    checked={skipAiAndExisting}
-                    onChange={(e) => setSkipAiAndExisting(e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300 text-blue-600"
-                  />
-                  Bỏ qua ảnh đã có nút Chia sẻ hoặc đã có lịch sử chỉnh sửa AI
-                </label>
-
-                <label className="flex cursor-pointer items-center gap-2 text-slate-700 select-none">
-                  <input
-                    type="checkbox"
-                    disabled={
-                      task1.status === 'running' || task1.status === 'paused'
-                    }
-                    checked={task1StartFromFirst}
-                    onChange={(e) => setTask1StartFromFirst(e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300 text-blue-600"
-                  />
-                  Chạy từ ảnh đầu tiên của dải phim
-                </label>
-
-                <label className="flex cursor-pointer items-center gap-2 text-slate-700 select-none">
-                  <input
-                    type="checkbox"
-                    disabled={
-                      task1.status === 'running' || task1.status === 'paused'
-                    }
-                    checked={task1SmartBoundaryStop}
-                    onChange={(e) =>
-                      setTask1SmartBoundaryStop(e.target.checked)
-                    }
-                    className="h-4 w-4 rounded border-slate-300 text-blue-600"
-                  />
-                  Tối ưu ranh giới: Tự động lấy ảnh chưa sửa từ cuối lên &amp; dừng ngay khi chạm vùng ảnh đã xử lý (3 ảnh liên tiếp)
-                </label>
-              </div>
-            )}
-          </div>
-
-          {/* Controls + Progress Task 1 */}
-          <div className="space-y-3 border-t border-slate-100 pt-4">
-            {/* Công tắc Chế độ An Toàn (Safe Sequential Mode) ngay trên nút Bắt đầu */}
-            <div
-              className={`rounded-xl border px-3.5 py-2.5 transition ${
-                safeWaitMode
-                  ? 'border-emerald-300 bg-emerald-50/70'
-                  : 'border-slate-200 bg-slate-50'
-              }`}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5">
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={safeWaitMode}
-                    disabled={task1.status === 'running' || task1.status === 'paused'}
-                    onClick={() => setSafeWaitMode((p) => !p)}
-                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-50 ${
-                      safeWaitMode ? 'bg-emerald-600' : 'bg-slate-300'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                        safeWaitMode ? 'translate-x-4' : 'translate-x-0.5'
-                      }`}
+                  <label className="flex cursor-pointer items-center gap-2.5 text-slate-700 select-none">
+                    <input
+                      type="checkbox"
+                      disabled={
+                        task1.status === 'running' || task1.status === 'paused'
+                      }
+                      checked={skipAiAndExisting}
+                      onChange={(e) => setSkipAiAndExisting(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300 text-blue-600"
                     />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={task1.status === 'running' || task1.status === 'paused'}
-                    onClick={() => setSafeWaitMode((p) => !p)}
-                    className="text-left text-xs font-bold text-slate-900 cursor-pointer disabled:opacity-60"
-                  >
-                    🛡️ Chế độ An Toàn: Đợi ảnh hiện tại tạo xong 100% mới chuyển sang hình tiếp theo
-                  </button>
-                </div>
+                    <span>Bỏ qua ảnh đã có nút Chia sẻ</span>
+                  </label>
 
+                  <label className="flex cursor-pointer items-center gap-2.5 text-slate-700 select-none">
+                    <input
+                      type="checkbox"
+                      disabled={
+                        task1.status === 'running' || task1.status === 'paused'
+                      }
+                      checked={task1StartFromFirst}
+                      onChange={(e) => setTask1StartFromFirst(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                    />
+                    <span>Chạy từ ảnh đầu tiên của dải phim</span>
+                  </label>
+
+                  <label className="flex cursor-pointer items-center gap-2.5 text-slate-700 select-none">
+                    <input
+                      type="checkbox"
+                      disabled={
+                        task1.status === 'running' || task1.status === 'paused'
+                      }
+                      checked={task1SmartBoundaryStop}
+                      onChange={(e) =>
+                        setTask1SmartBoundaryStop(e.target.checked)
+                      }
+                      className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                    />
+                    <span>Tự động dừng khi chạm vùng ảnh đã xử lý</span>
+                  </label>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* Cột Phải (8 cols): Trình soạn Prompt cỡ lớn + Điều khiển & Tiến độ */}
+          <section className="bento-card lg:col-span-8 flex flex-col justify-between gap-5">
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xl font-bold text-slate-900">
+                  Nội dung Prompt chỉnh sửa
+                </label>
                 <span
-                  className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                  className={`rounded-xl border px-3 py-1 text-sm font-semibold ${
                     safeWaitMode
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-slate-200 text-slate-700'
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                      : 'border-blue-200 bg-blue-50 text-blue-700'
                   }`}
                 >
-                  {safeWaitMode ? 'ĐANG BẬT' : 'ĐANG TẮT'}
+                  {safeWaitMode ? 'An toàn: Đợi xong 100%' : 'Liên hoàn nhanh'} •{' '}
+                  {model} • {aspectRatio}
                 </span>
               </div>
 
-              {safeWaitMode ? (
-                <div className="mt-2 flex flex-wrap items-center gap-4 border-t border-emerald-200/70 pt-2 text-[11px] text-emerald-950">
-                  <label className="inline-flex items-center gap-1.5 font-semibold">
-                    <span>Chờ tối đa:</span>
-                    <input
-                      type="number"
-                      min={30}
-                      max={600}
-                      step={10}
-                      disabled={task1.status === 'running' || task1.status === 'paused'}
-                      value={maxWaitTimeoutSec}
-                      onChange={(e) =>
-                        setMaxWaitTimeoutSec(
-                          Math.min(600, Math.max(30, Number(e.target.value) || 180)),
-                        )
-                      }
-                      className="w-16 rounded-lg border border-emerald-300 bg-white px-2 py-0.5 text-center font-mono text-xs font-bold text-slate-900"
-                    />
-                    <span>giây/ảnh</span>
-                  </label>
+              <textarea
+                rows={8}
+                disabled={task1.status === 'running' || task1.status === 'paused'}
+                value={prompt}
+                onChange={(e) => {
+                  hasUserEditedDraftRef.current = true;
+                  setPrompt(e.target.value);
+                }}
+                placeholder="Nhập câu lệnh Prompt muốn gửi cho các ảnh chưa chỉnh sửa trong thư mục Google Flow..."
+                className="min-h-[220px] w-full rounded-2xl border border-slate-200 bg-slate-50 p-4 text-base leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:opacity-60"
+              />
 
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 font-semibold select-none">
-                    <span>Thử lại nếu lỗi:</span>
-                    <input
-                      type="checkbox"
-                      disabled={task1.status === 'running' || task1.status === 'paused'}
-                      checked={retryOnGenError}
-                      onChange={(e) => setRetryOnGenError(e.target.checked)}
-                      className="h-3.5 w-3.5 rounded border-emerald-400 text-emerald-600"
-                    />
-                    <span>1 lần</span>
-                  </label>
-                </div>
-              ) : (
-                <p className="mt-1.5 text-[11px] text-slate-500">
-                  ⚡ Chế độ Liên hoàn nhanh: gửi Prompt → nghỉ {task1DelayMs}ms → chuyển ngay sang ảnh kế tiếp.
-                </p>
-              )}
-            </div>
+              {(isPromptDirty ||
+                (selectedTemplate?.isBuiltIn && selectedTemplate.isModified)) && (
+                <div className="rounded-2xl border border-blue-200 bg-blue-50/70 px-4 py-3 text-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-blue-900">
+                      {isPromptDirty
+                        ? `Đã chỉnh sửa khác với mẫu "${stripEmojis(selectedTemplate?.labelVi)}"`
+                        : `Đang dùng bản tùy chỉnh của "${stripEmojis(selectedTemplate?.labelVi)}"`}
+                    </span>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {task1.status !== 'running' && task1.status !== 'paused' && (
-                <button
-                  type="button"
-                  disabled={anyBusy}
-                  onClick={() => handleTask1Action('start')}
-                  className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
-                >
-                  <Play className="h-4 w-4 fill-current" />
-                  Bắt đầu Công việc 1
-                </button>
-              )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {isPromptDirty && selectedTemplate && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={savingInlinePrompt}
+                            onClick={() => void handleSaveInlinePromptUpdate()}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 py-1.5 text-sm font-bold text-white hover:bg-blue-700 cursor-pointer disabled:opacity-50"
+                          >
+                            {savingInlinePrompt ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Save className="h-3.5 w-3.5" />
+                            )}
+                            Lưu cập nhật
+                          </button>
 
-              {task1.status === 'running' && (
-                <button
-                  type="button"
-                  onClick={() => handleTask1Action('pause')}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm font-semibold text-amber-800 hover:bg-amber-100"
-                >
-                  <Pause className="h-4 w-4" />
-                  Tạm dừng
-                </button>
-              )}
+                          <button
+                            type="button"
+                            disabled={savingInlinePrompt}
+                            onClick={() => setShowNewPresetForm((p) => !p)}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-300 bg-white px-3 py-1.5 text-sm font-bold text-indigo-700 hover:bg-indigo-50 cursor-pointer disabled:opacity-50"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            Lưu mẫu mới
+                          </button>
 
-              {task1.status === 'paused' && (
-                <button
-                  type="button"
-                  onClick={() => handleTask1Action('resume')}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
-                >
-                  <Play className="h-4 w-4 fill-current" />
-                  Tiếp tục
-                </button>
-              )}
+                          <button
+                            type="button"
+                            disabled={savingInlinePrompt}
+                            onClick={handleRevertDraftToSaved}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-sm font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                          >
+                            Hoàn nguyên
+                          </button>
+                        </>
+                      )}
 
-              {(task1.status === 'running' || task1.status === 'paused') && (
-                <button
-                  type="button"
-                  onClick={() => handleTask1Action('stop')}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm font-semibold text-rose-700 hover:bg-rose-100"
-                >
-                  <Square className="h-4 w-4 fill-current" />
-                  Dừng hẳn
-                </button>
-              )}
-            </div>
-
-            <div>
-              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-                <span
-                  className={`truncate font-semibold ${
-                    task1.step.includes('🛡️')
-                      ? 'text-emerald-800'
-                      : 'text-slate-700'
-                  }`}
-                >
-                  {task1.step}
-                </span>
-                <span className="shrink-0 font-semibold text-slate-800">
-                  Đã gửi {task1.processed}/{task1.total} (bỏ qua {task1.skipped}
-                  {task1.failed > 0 ? `, lỗi ${task1.failed}` : ''})
-                </span>
-              </div>
-              <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
-                <div
-                  className="h-full rounded-full bg-blue-600 transition-all duration-300"
-                  style={{ width: `${task1Pct}%` }}
-                />
-              </div>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {/* VIEW CÔNG VIỆC 2: UPSCALE 2K/4K/1K & DOWNLOAD */}
-      {activeTaskTab === 'task2' && (
-        <div className="space-y-5">
-          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
-            {/* Bộ chọn 2 Chế Độ Tải Xuống ngay trên thẻ chính */}
-            <div className="space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-bold text-slate-800">
-                  Chế độ tải xuống
-                </span>
-                <span
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
-                    task2.status === 'running' || task2.status === 'paused'
-                      ? 'border-blue-200 bg-blue-50 text-blue-700'
-                      : 'border-slate-200 bg-slate-50 text-slate-500'
-                  }`}
-                >
-                  Có thể đổi trực tiếp khi đang chạy
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <button
-                  type="button"
-                  onClick={() => handleSelectDownloadMode('fast_continue')}
-                  aria-pressed={downloadMode === 'fast_continue'}
-                  className={`flex items-start gap-3 rounded-xl p-3.5 text-left transition ${
-                    downloadMode === 'fast_continue'
-                      ? 'border-2 border-blue-600 bg-blue-50/70 shadow-sm'
-                      : 'border border-slate-200 bg-slate-50/70 hover:border-slate-300 hover:bg-white'
-                  }`}
-                >
-                  <div
-                    className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
-                      downloadMode === 'fast_continue'
-                        ? 'bg-blue-600 text-white'
-                        : 'bg-white text-slate-600 border border-slate-200'
-                    }`}
-                  >
-                    <Zap className="h-4 w-4" />
-                  </div>
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center justify-between gap-1.5">
-                      <span className="text-xs font-bold text-slate-900">
-                        ⚡ Chế độ 1: Tải nối tiếp nhanh
-                      </span>
-                      <span className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
-                        Tối đa {maxConcurrent} luồng ngầm
-                      </span>
+                      {selectedTemplate?.isBuiltIn && selectedTemplate.isModified && (
+                        <button
+                          type="button"
+                          disabled={savingInlinePrompt}
+                          onClick={() => void handleResetSelectedBuiltInDefault()}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-sm font-semibold text-amber-800 hover:bg-amber-100 cursor-pointer disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          Khôi phục gốc
+                        </button>
+                      )}
                     </div>
-                    <p className="text-[11px] leading-relaxed text-slate-600">
-                      Hiện thông báo đang nâng phân giải là chuyển sang tải hình tiếp theo ngay.
-                    </p>
                   </div>
-                </button>
 
-                <button
-                  type="button"
-                  onClick={() => handleSelectDownloadMode('wait_complete')}
-                  aria-pressed={downloadMode === 'wait_complete'}
-                  className={`flex items-start gap-3 rounded-xl p-3.5 text-left transition ${
-                    downloadMode === 'wait_complete'
-                      ? 'border-2 border-blue-600 bg-blue-50/70 shadow-sm'
-                      : 'border border-slate-200 bg-slate-50/70 hover:border-slate-300 hover:bg-white'
-                  }`}
-                >
-                  <div
-                    className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
-                      downloadMode === 'wait_complete'
-                        ? 'bg-blue-600 text-white'
-                        : 'bg-white text-slate-600 border border-slate-200'
-                    }`}
-                  >
-                    <ShieldCheck className="h-4 w-4" />
-                  </div>
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center justify-between gap-1.5">
-                      <span className="text-xs font-bold text-slate-900">
-                        🛡️ Chế độ 2: Đợi hoàn tất từng hình
-                      </span>
-                      <span className="rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
-                        Khuyên dùng • {waitCompleteTimeoutSec}s
-                      </span>
+                  {showNewPresetForm && (
+                    <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-blue-200 pt-3">
+                      <input
+                        type="text"
+                        maxLength={80}
+                        value={newPresetLabel}
+                        onChange={(e) => setNewPresetLabel(e.target.value)}
+                        placeholder="Tên loại Prompt mới (VD: Phòng ngủ nắng sớm)..."
+                        className="min-w-[220px] flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
+                      />
+                      <button
+                        type="button"
+                        disabled={savingInlinePrompt || !newPresetLabel.trim()}
+                        onClick={() => void handleCreateNewInlinePreset()}
+                        className="rounded-xl bg-indigo-600 px-3.5 py-2 text-sm font-bold text-white hover:bg-indigo-700 cursor-pointer disabled:opacity-50"
+                      >
+                        Lưu mẫu mới
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowNewPresetForm(false)}
+                        className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-600 cursor-pointer"
+                      >
+                        Hủy
+                      </button>
                     </div>
-                    <p className="text-[11px] leading-relaxed text-slate-600">
-                      Đợi báo hoàn tất và tải file xong hẳn về máy rồi mới chuyển sang hình tiếp theo.
-                    </p>
-                  </div>
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:items-end">
-              <label className="space-y-1.5 text-xs">
-                <span className="font-semibold text-slate-800">
-                  Độ phân giải tải về
-                </span>
-                <select
-                  disabled={
-                    task2.status === 'running' || task2.status === 'paused'
-                  }
-                  value={resolution}
-                  onChange={(e) =>
-                    setResolution(
-                      e.target.value as FlowTask2Config['resolution'],
-                    )
-                  }
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-medium text-slate-900"
-                >
-                  <option value="2K">
-                    2K (Đã tăng độ phân giải) — Mặc định
-                  </option>
-                  <option value="1K">1K (Kích thước gốc)</option>
-                  <option value="4K">4K (Đã tăng độ phân giải)</option>
-                </select>
-              </label>
-
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowTask2Advanced((p) => !p)}
-                  className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                >
-                  <Settings2 className="h-3.5 w-3.5 text-slate-500" />
-                  <span>⚙️ Tùy chọn nâng cao</span>
-                  <span className="text-slate-400">
-                    (Chờ {waitCompleteTimeoutSec}s • {maxConcurrent} luồng • Refresh {refreshOnUpscaleErrorCount}x)
-                  </span>
-                  {showTask2Advanced ? (
-                    <ChevronUp className="h-3.5 w-3.5 text-slate-400" />
-                  ) : (
-                    <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
                   )}
-                </button>
-              </div>
+                </div>
+              )}
             </div>
 
-            {showTask2Advanced && (
-              <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <label className="space-y-1">
-                    <span className="text-slate-500">
-                      Số luồng nâng 2K ngầm (1–4)
-                    </span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={4}
-                      disabled={
-                        task2.status === 'running' || task2.status === 'paused'
-                      }
-                      value={maxConcurrent}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        if (Number.isNaN(val)) return;
-                        setMaxConcurrent(
-                          Math.min(4, Math.max(1, Math.round(val))),
-                        );
-                      }}
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-900"
-                    />
-                  </label>
-
-                  <label className="space-y-1">
-                    <span className="text-slate-500">
-                      Refresh khi lỗi tăng phân giải
-                    </span>
-                    <select
-                      disabled={
-                        task2.status === 'running' || task2.status === 'paused'
-                      }
-                      value={refreshOnUpscaleErrorCount}
-                      onChange={(e) =>
-                        setRefreshOnUpscaleErrorCount(Number(e.target.value))
-                      }
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900"
+            <div className="space-y-4 border-t border-slate-100 pt-4">
+              <div
+                className={`rounded-2xl border px-4 py-3 transition ${
+                  safeWaitMode
+                    ? 'border-emerald-300 bg-emerald-50/70'
+                    : 'border-slate-200 bg-slate-50'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={safeWaitMode}
+                      disabled={task1.status === 'running' || task1.status === 'paused'}
+                      onClick={() => setSafeWaitMode((p) => !p)}
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-50 ${
+                        safeWaitMode ? 'bg-emerald-600' : 'bg-slate-300'
+                      }`}
                     >
-                      <option value={1}>1 lần</option>
-                      <option value={2}>2 lần</option>
-                      <option value={3}>3 lần (Mặc định)</option>
-                      <option value={4}>4 lần</option>
-                      <option value={5}>5 lần</option>
-                    </select>
-                  </label>
-
-                  <label className="space-y-1">
-                    <span className="text-slate-500">
-                      Chính sách khi 2K bị nghẽn
-                    </span>
-                    <select
-                      disabled={
-                        task2.status === 'running' || task2.status === 'paused'
-                      }
-                      value={fallbackPolicy}
-                      onChange={(e) =>
-                        setFallbackPolicy(
-                          e.target.value as FallbackResolutionPolicy,
-                        )
-                      }
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900"
+                      <span
+                        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                          safeWaitMode ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={task1.status === 'running' || task1.status === 'paused'}
+                      onClick={() => setSafeWaitMode((p) => !p)}
+                      className="text-left text-base font-bold text-slate-900 cursor-pointer disabled:opacity-60"
                     >
-                      <option value="ask">Hỏi tôi chọn 1K hoặc 4K</option>
-                      <option value="auto_4k">Tự động chuyển sang 4K</option>
-                      <option value="auto_4k_then_1k">
-                        Tự thử 4K ➔ nếu lỗi thì xuất 1K
-                      </option>
-                      <option value="auto_1k">Tự động xuất 1K</option>
-                      <option value="skip">Bỏ qua ảnh bị nghẽn</option>
-                    </select>
-                  </label>
+                      Chế độ An Toàn: Đợi ảnh hiện tại tạo xong 100% rồi chuyển tiếp
+                    </button>
+                  </div>
+
+                  <span
+                    className={`rounded-full px-3 py-0.5 text-xs font-bold ${
+                      safeWaitMode
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {safeWaitMode ? 'ĐANG BẬT' : 'ĐANG TẮT'}
+                  </span>
                 </div>
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <label className="space-y-1">
-                    <span className="text-slate-500">
-                      Thư mục lưu riêng trên máy (để trống = Downloads)
-                    </span>
-                    <input
-                      type="text"
-                      disabled={
-                        task2.status === 'running' || task2.status === 'paused'
-                      }
-                      value={saveDirectory}
-                      onChange={(e) => setSaveDirectory(e.target.value)}
-                      placeholder="VD: C:\Users\OS\Downloads\GoogleFlow_2K"
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900"
-                    />
-                  </label>
+                {safeWaitMode ? (
+                  <div className="mt-3 flex flex-wrap items-center gap-4 border-t border-emerald-200/70 pt-2.5 text-sm text-emerald-950">
+                    <label className="inline-flex items-center gap-2 font-semibold">
+                      <span>Chờ tối đa:</span>
+                      <input
+                        type="number"
+                        min={30}
+                        max={600}
+                        step={10}
+                        disabled={task1.status === 'running' || task1.status === 'paused'}
+                        value={maxWaitTimeoutSec}
+                        onChange={(e) =>
+                          setMaxWaitTimeoutSec(
+                            Math.min(600, Math.max(30, Number(e.target.value) || 180)),
+                          )
+                        }
+                        className="w-20 rounded-xl border border-emerald-300 bg-white px-2.5 py-1 text-center font-mono text-sm font-bold text-slate-900"
+                      />
+                      <span>giây/ảnh</span>
+                    </label>
 
-                  <label className="space-y-1">
-                    <span className="text-slate-500">
-                      Thời gian chờ hoàn tất mỗi hình (giây)
-                    </span>
-                    <input
-                      type="number"
-                      min={20}
-                      max={300}
-                      disabled={
-                        task2.status === 'running' || task2.status === 'paused'
-                      }
-                      value={waitCompleteTimeoutSec}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        if (Number.isNaN(val)) return;
-                        setWaitCompleteTimeoutSec(
-                          Math.min(300, Math.max(20, Math.round(val))),
-                        );
-                      }}
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-900"
-                    />
-                  </label>
-
-                  <label className="space-y-1">
-                    <span className="text-slate-500">
-                      Độ trễ chuyển ảnh ({task2DelayMs}ms)
-                    </span>
-                    <input
-                      type="range"
-                      min={300}
-                      max={5000}
-                      step={100}
-                      disabled={
-                        task2.status === 'running' || task2.status === 'paused'
-                      }
-                      value={task2DelayMs}
-                      onChange={(e) => setTask2DelayMs(Number(e.target.value))}
-                      className="mt-2 w-full accent-blue-600"
-                    />
-                  </label>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-6 pt-1 text-slate-700">
-                  <label className="flex cursor-pointer items-center gap-2 select-none">
-                    <input
-                      type="checkbox"
-                      disabled={
-                        task2.status === 'running' || task2.status === 'paused'
-                      }
-                      checked={onlyAiGenerated}
-                      onChange={(e) => setOnlyAiGenerated(e.target.checked)}
-                      className="h-4 w-4 rounded border-slate-300 text-blue-600"
-                    />
-                    Chỉ tải ảnh AI tạo (bỏ qua ảnh gốc ban đầu)
-                  </label>
-
-                  <label className="flex cursor-pointer items-center gap-2 select-none">
-                    <input
-                      type="checkbox"
-                      disabled={
-                        task2.status === 'running' || task2.status === 'paused'
-                      }
-                      checked={task2StartFromFirst}
-                      onChange={(e) => setTask2StartFromFirst(e.target.checked)}
-                      className="h-4 w-4 rounded border-slate-300 text-blue-600"
-                    />
-                    Chạy từ ảnh đầu tiên của dải phim
-                  </label>
-
-                  <label className="flex cursor-pointer items-center gap-2 select-none">
-                    <input
-                      type="checkbox"
-                      disabled={
-                        task2.status === 'running' || task2.status === 'paused'
-                      }
-                      checked={task2SmartBoundaryStop}
-                      onChange={(e) =>
-                        setTask2SmartBoundaryStop(e.target.checked)
-                      }
-                      className="h-4 w-4 rounded border-slate-300 text-blue-600"
-                    />
-                    Tối ưu ranh giới: Dừng ngay khi đi hết vùng ảnh AI &amp; chạm vùng ảnh gốc chưa sửa (3 ảnh liên tiếp)
-                  </label>
-                </div>
+                    <label className="inline-flex cursor-pointer items-center gap-2 font-semibold select-none">
+                      <span>Thử lại nếu lỗi:</span>
+                      <input
+                        type="checkbox"
+                        disabled={task1.status === 'running' || task1.status === 'paused'}
+                        checked={retryOnGenError}
+                        onChange={(e) => setRetryOnGenError(e.target.checked)}
+                        className="h-4 w-4 rounded border-emerald-400 text-emerald-600"
+                      />
+                      <span>1 lần</span>
+                    </label>
+                  </div>
+                ) : (
+                  <p className="mt-2 text-sm text-slate-600">
+                    Chế độ Liên hoàn nhanh: gửi Prompt xong chờ {task1DelayMs}ms rồi sang ảnh kế tiếp.
+                  </p>
+                )}
               </div>
-            )}
 
-            {/* Controls + Progress Task 2 */}
-            <div className="space-y-3 border-t border-slate-100 pt-4">
-              <div className="flex flex-wrap items-center gap-2">
-                {task2.status !== 'running' && task2.status !== 'paused' && (
+              <div className="flex flex-wrap items-center gap-3">
+                {task1.status !== 'running' && task1.status !== 'paused' && (
                   <button
                     type="button"
                     disabled={anyBusy}
-                    onClick={() => handleTask2Action('start')}
-                    className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
+                    onClick={() => handleTask1Action('start')}
+                    className="bento-btn-primary"
                   >
-                    <Download className="h-4 w-4" />
-                    Bắt đầu Công việc 2
+                    <Play className="h-5 w-5 fill-current" />
+                    Bắt đầu gửi Prompt
                   </button>
                 )}
 
-                {task2.status === 'running' && (
+                {task1.status === 'running' && (
                   <button
                     type="button"
-                    onClick={() => handleTask2Action('pause')}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm font-semibold text-amber-800 hover:bg-amber-100"
+                    onClick={() => handleTask1Action('pause')}
+                    className="inline-flex h-14 items-center gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-5 text-base font-bold text-amber-800 hover:bg-amber-100 cursor-pointer"
                   >
-                    <Pause className="h-4 w-4" />
+                    <Pause className="h-5 w-5" />
                     Tạm dừng
                   </button>
                 )}
 
-                {task2.status === 'paused' && (
+                {task1.status === 'paused' && (
                   <button
                     type="button"
-                    onClick={() => handleTask2Action('resume')}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
+                    onClick={() => handleTask1Action('resume')}
+                    className="bento-btn-primary"
                   >
-                    <Play className="h-4 w-4 fill-current" />
+                    <Play className="h-5 w-5 fill-current" />
                     Tiếp tục
                   </button>
                 )}
 
-                {(task2.status === 'running' || task2.status === 'paused') && (
+                {(task1.status === 'running' || task1.status === 'paused') && (
                   <button
                     type="button"
-                    onClick={() => handleTask2Action('stop')}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm font-semibold text-rose-700 hover:bg-rose-100"
+                    onClick={() => handleTask1Action('stop')}
+                    className="inline-flex h-14 items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-5 text-base font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
                   >
                     <Square className="h-4 w-4 fill-current" />
                     Dừng hẳn
@@ -2053,32 +1609,402 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
               </div>
 
               <div>
-                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-                  <span className="truncate font-medium text-slate-700 pr-2">
-                    {task2.step}
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-600">
+                  <span className="truncate font-semibold text-slate-800">
+                    {stripEmojis(task1.step)}
                   </span>
-                  <div className="flex shrink-0 flex-wrap items-center gap-1.5 font-semibold">
-                    <span className="rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-blue-700">
-                      {downloadMode === 'fast_continue'
-                        ? '⚡ Tải nhanh'
-                        : '🛡️ Đợi từng hình'}
+                  <span className="shrink-0 font-bold text-slate-800">
+                    Đã gửi {task1.processed}/{task1.total} (bỏ qua {task1.skipped}
+                    {task1.failed > 0 ? `, lỗi ${task1.failed}` : ''})
+                  </span>
+                </div>
+                <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+                  <div
+                    className="h-full rounded-full bg-blue-600 transition-all duration-300"
+                    style={{ width: `${task1Pct}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* VIEW CÔNG VIỆC 2: Bento 2-Column Layout */}
+      {activeTaskTab === 'task2' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            {/* Cột Trái (6 cols): Chế độ tải & Độ phân giải & CTA */}
+            <section className="bento-card lg:col-span-6 space-y-5 flex flex-col justify-between">
+              <div className="space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xl font-bold text-slate-900">
+                    Chế độ tải xuống &amp; Độ phân giải
+                  </h3>
+                  <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-600">
+                    Đổi trực tiếp khi đang chạy
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectDownloadMode('fast_continue')}
+                    aria-pressed={downloadMode === 'fast_continue'}
+                    className={`flex items-start gap-3 rounded-2xl p-4 text-left transition cursor-pointer ${
+                      downloadMode === 'fast_continue'
+                        ? 'border-2 border-blue-600 bg-blue-50/70 shadow-sm'
+                        : 'border border-slate-200 bg-slate-50/70 hover:border-slate-300 hover:bg-white'
+                    }`}
+                  >
+                    <div
+                      className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                        downloadMode === 'fast_continue'
+                          ? 'bg-blue-600 text-white'
+                          : 'bg-white text-slate-600 border border-slate-200'
+                      }`}
+                    >
+                      <Zap className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="text-base font-bold text-slate-900">
+                        Tải nối tiếp nhanh
+                      </div>
+                      <p className="text-sm text-slate-600">
+                        Tối đa {maxConcurrent} luồng nâng phân giải song song.
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleSelectDownloadMode('wait_complete')}
+                    aria-pressed={downloadMode === 'wait_complete'}
+                    className={`flex items-start gap-3 rounded-2xl p-4 text-left transition cursor-pointer ${
+                      downloadMode === 'wait_complete'
+                        ? 'border-2 border-blue-600 bg-blue-50/70 shadow-sm'
+                        : 'border border-slate-200 bg-slate-50/70 hover:border-slate-300 hover:bg-white'
+                    }`}
+                  >
+                    <div
+                      className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                        downloadMode === 'wait_complete'
+                          ? 'bg-blue-600 text-white'
+                          : 'bg-white text-slate-600 border border-slate-200'
+                      }`}
+                    >
+                      <ShieldCheck className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="text-base font-bold text-slate-900">
+                        Đợi hoàn tất từng hình
+                      </div>
+                      <p className="text-sm text-slate-600">
+                        Khuyên dùng • Chờ tối đa {waitCompleteTimeoutSec}s.
+                      </p>
+                    </div>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:items-end">
+                  <label className="space-y-1.5">
+                    <span className="block text-base font-bold text-slate-800">
+                      Độ phân giải tải về
                     </span>
-                    <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-emerald-700">
-                      Đã tải {resolution}: {task2.savedCount ?? task2.processed}
+                    <select
+                      disabled={
+                        task2.status === 'running' || task2.status === 'paused'
+                      }
+                      value={resolution}
+                      onChange={(e) =>
+                        setResolution(
+                          e.target.value as FlowTask2Config['resolution'],
+                        )
+                      }
+                      className="bento-select"
+                    >
+                      <option value="2K">
+                        2K (Khuyên dùng)
+                      </option>
+                      <option value="1K">1K (Kích thước gốc)</option>
+                      <option value="4K">4K (Siêu nét)</option>
+                    </select>
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowTask2Advanced((p) => !p)}
+                    className="bento-btn-secondary w-full justify-between"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Settings2 className="h-4 w-4 text-slate-500" />
+                      <span>Tùy chọn nâng cao</span>
                     </span>
-                    <span className="rounded-md border border-purple-200 bg-purple-50 px-2 py-0.5 text-purple-700">
-                      4K thay thế: {task2.saved4KCount ?? 0}
-                    </span>
-                    <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-amber-800">
-                      Chỉ 1K: {task2.saved1KCount ?? 0}
-                    </span>
-                    <span className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-slate-600">
-                      Bỏ qua/Lỗi: {task2.skipped + task2.failed}
-                      {(task2.inFlightCount ?? 0) > 0
-                        ? ` • ngầm ${task2.inFlightCount}`
-                        : ''}
-                    </span>
+                    {showTask2Advanced ? (
+                      <ChevronUp className="h-4 w-4 text-slate-500" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4 text-slate-500" />
+                    )}
+                  </button>
+                </div>
+
+                {showTask2Advanced && (
+                  <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <label className="space-y-1">
+                        <span className="font-semibold text-slate-600">
+                          Số luồng (1–4)
+                        </span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={4}
+                          disabled={
+                            task2.status === 'running' || task2.status === 'paused'
+                          }
+                          value={maxConcurrent}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            if (Number.isNaN(val)) return;
+                            setMaxConcurrent(
+                              Math.min(4, Math.max(1, Math.round(val))),
+                            );
+                          }}
+                          className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-base font-bold text-slate-900"
+                        />
+                      </label>
+
+                      <label className="space-y-1">
+                        <span className="font-semibold text-slate-600">
+                          Refresh khi lỗi
+                        </span>
+                        <select
+                          disabled={
+                            task2.status === 'running' || task2.status === 'paused'
+                          }
+                          value={refreshOnUpscaleErrorCount}
+                          onChange={(e) =>
+                            setRefreshOnUpscaleErrorCount(Number(e.target.value))
+                          }
+                          className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-base text-slate-900"
+                        >
+                          <option value={1}>1 lần</option>
+                          <option value={2}>2 lần</option>
+                          <option value={3}>3 lần (Mặc định)</option>
+                          <option value={4}>4 lần</option>
+                          <option value={5}>5 lần</option>
+                        </select>
+                      </label>
+
+                      <label className="space-y-1">
+                        <span className="font-semibold text-slate-600">
+                          Khi 2K bị nghẽn
+                        </span>
+                        <select
+                          disabled={
+                            task2.status === 'running' || task2.status === 'paused'
+                          }
+                          value={fallbackPolicy}
+                          onChange={(e) =>
+                            setFallbackPolicy(
+                              e.target.value as FallbackResolutionPolicy,
+                            )
+                          }
+                          className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-base text-slate-900"
+                        >
+                          <option value="ask">Hỏi trực tiếp</option>
+                          <option value="auto_4k">Tự chuyển sang 4K</option>
+                          <option value="auto_4k_then_1k">Thử 4K rồi 1K</option>
+                          <option value="auto_1k">Tự xuất 1K</option>
+                          <option value="skip">Bỏ qua ảnh nghẽn</option>
+                        </select>
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <label className="space-y-1 sm:col-span-2">
+                        <span className="font-semibold text-slate-600">
+                          Thư mục lưu riêng (để trống = Downloads)
+                        </span>
+                        <input
+                          type="text"
+                          disabled={
+                            task2.status === 'running' || task2.status === 'paused'
+                          }
+                          value={saveDirectory}
+                          onChange={(e) => setSaveDirectory(e.target.value)}
+                          placeholder="VD: C:\Users\OS\Downloads\GoogleFlow_2K"
+                          className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900"
+                        />
+                      </label>
+
+                      <label className="space-y-1">
+                        <span className="font-semibold text-slate-600">
+                          Timeout (giây)
+                        </span>
+                        <input
+                          type="number"
+                          min={20}
+                          max={300}
+                          disabled={
+                            task2.status === 'running' || task2.status === 'paused'
+                          }
+                          value={waitCompleteTimeoutSec}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            if (Number.isNaN(val)) return;
+                            setWaitCompleteTimeoutSec(
+                              Math.min(300, Math.max(20, Math.round(val))),
+                            );
+                          }}
+                          className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-base font-bold text-slate-900"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-5 pt-1 text-slate-700">
+                      <label className="flex cursor-pointer items-center gap-2 select-none">
+                        <input
+                          type="checkbox"
+                          disabled={
+                            task2.status === 'running' || task2.status === 'paused'
+                          }
+                          checked={onlyAiGenerated}
+                          onChange={(e) => setOnlyAiGenerated(e.target.checked)}
+                          className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                        />
+                        Chỉ tải ảnh AI tạo
+                      </label>
+
+                      <label className="flex cursor-pointer items-center gap-2 select-none">
+                        <input
+                          type="checkbox"
+                          disabled={
+                            task2.status === 'running' || task2.status === 'paused'
+                          }
+                          checked={task2StartFromFirst}
+                          onChange={(e) => setTask2StartFromFirst(e.target.checked)}
+                          className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                        />
+                        Từ ảnh đầu tiên
+                      </label>
+
+                      <label className="flex cursor-pointer items-center gap-2 select-none">
+                        <input
+                          type="checkbox"
+                          disabled={
+                            task2.status === 'running' || task2.status === 'paused'
+                          }
+                          checked={task2SmartBoundaryStop}
+                          onChange={(e) =>
+                            setTask2SmartBoundaryStop(e.target.checked)
+                          }
+                          className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                        />
+                        Tối ưu ranh giới 3 ảnh gốc
+                      </label>
+                    </div>
                   </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 pt-4">
+                {task2.status !== 'running' && task2.status !== 'paused' && (
+                  <button
+                    type="button"
+                    disabled={anyBusy}
+                    onClick={() => handleTask2Action('start')}
+                    className="bento-btn-primary w-full sm:w-auto"
+                  >
+                    <Download className="h-5 w-5" />
+                    Bắt đầu tải ảnh {resolution}
+                  </button>
+                )}
+
+                {task2.status === 'running' && (
+                  <button
+                    type="button"
+                    onClick={() => handleTask2Action('pause')}
+                    className="inline-flex h-14 items-center gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-5 text-base font-bold text-amber-800 hover:bg-amber-100 cursor-pointer"
+                  >
+                    <Pause className="h-5 w-5" />
+                    Tạm dừng
+                  </button>
+                )}
+
+                {task2.status === 'paused' && (
+                  <button
+                    type="button"
+                    onClick={() => handleTask2Action('resume')}
+                    className="bento-btn-primary"
+                  >
+                    <Play className="h-5 w-5 fill-current" />
+                    Tiếp tục
+                  </button>
+                )}
+
+                {(task2.status === 'running' || task2.status === 'paused') && (
+                  <button
+                    type="button"
+                    onClick={() => handleTask2Action('stop')}
+                    className="inline-flex h-14 items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-5 text-base font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                  >
+                    <Square className="h-4 w-4 fill-current" />
+                    Dừng hẳn
+                  </button>
+                )}
+              </div>
+            </section>
+
+            {/* Cột Phải (6 cols): 4 ô Thống kê cỡ lớn + Thanh tiến độ */}
+            <section className="bento-card lg:col-span-6 flex flex-col justify-between gap-5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xl font-bold text-slate-900">
+                  Kết quả tải xuống
+                </h3>
+                <span className="rounded-full border border-blue-200 bg-blue-50 px-3 py-1 text-sm font-semibold text-blue-700">
+                  {downloadMode === 'fast_continue'
+                    ? 'Tải nối tiếp nhanh'
+                    : 'Đợi hoàn tất từng hình'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <BentoStatTile
+                  label={`Đã tải ${resolution}`}
+                  value={task2.savedCount ?? task2.processed}
+                  tone="emerald"
+                />
+                <BentoStatTile
+                  label="Bản 4K thay thế"
+                  value={task2.saved4KCount ?? 0}
+                  tone="blue"
+                />
+                <BentoStatTile
+                  label="Bản 1K"
+                  value={task2.saved1KCount ?? 0}
+                  tone="amber"
+                />
+                <BentoStatTile
+                  label="Bỏ qua / Lỗi"
+                  value={task2.skipped + task2.failed}
+                  sublabel={
+                    (task2.inFlightCount ?? 0) > 0
+                      ? `Đang xử lý ngầm: ${task2.inFlightCount}`
+                      : undefined
+                  }
+                  tone="slate"
+                />
+              </div>
+
+              <div>
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-600">
+                  <span className="truncate font-semibold text-slate-800 pr-2">
+                    {stripEmojis(task2.step)}
+                  </span>
+                  <span className="font-bold text-slate-900 tabular-nums">
+                    {task2Pct}%
+                  </span>
                 </div>
                 <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
                   <div
@@ -2087,8 +2013,8 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
                   />
                 </div>
               </div>
-            </div>
-          </section>
+            </section>
+          </div>
 
           <FlowAlternativeExportsList
             fallbackRecords={fallbackRecords}

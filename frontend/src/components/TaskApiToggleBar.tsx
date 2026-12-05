@@ -4,6 +4,7 @@ import {
   AI_HUB_UI_CONFIG,
   AI_WORKFLOW_META_MAP,
 } from '../config/aiHubUiConfig';
+import { BENTO_UI_MASTER_CONFIG } from '../config/bentoUiMasterConfig';
 import { useAiHub } from '../context/AiHubContext';
 import { AiWorkflowKey } from '../types';
 
@@ -15,6 +16,11 @@ export const TaskApiToggleBar: React.FC<TaskApiToggleBarProps> = ({
   workflowKey,
 }) => {
   const { status, mutating, toggleWorkflow, openDrawer } = useAiHub();
+
+  if (!BENTO_UI_MASTER_CONFIG.visibilityFlags.showInlineApiBar) {
+    return null;
+  }
+
   const meta = AI_WORKFLOW_META_MAP[workflowKey];
   const copy = AI_HUB_UI_CONFIG.taskToggleBar;
 

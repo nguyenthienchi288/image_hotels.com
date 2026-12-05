@@ -1386,7 +1386,7 @@ export function clusterDuplicateFingerprints(
     }
   }
 
-  // Bước 3: Bầu chọn ảnh ✅ GIỮ LẠI tốt nhất & sắp xếp thẻ trong cụm
+  // Bước 3: Bầu chọn ảnh GIỮ LẠI tốt nhất & sắp xếp thẻ trong cụm
   const dupClusters: DuplicateCluster[] = [];
   const recommendedRemoveIds = new Set<string>();
   const recommendedRemovePaths = new Set<string>();

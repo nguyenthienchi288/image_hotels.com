@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { BENTO_UI_MASTER_CONFIG } from '../../config/bentoUiMasterConfig';
 import { PLATFORM_EVOLUTION_UI_CONFIG } from '../../config/platformEvolutionUiConfig';
 import {
   getAsyncJobLatest,
@@ -52,8 +53,18 @@ export const JobExecutionBar: React.FC<JobExecutionBarProps> = ({
     return null;
   }
 
-  const copy = PLATFORM_EVOLUTION_UI_CONFIG.jobExecutionBar;
   const isRunning = active || job?.status === 'running';
+  const hideIdle = BENTO_UI_MASTER_CONFIG.visibilityFlags.hideIdleJobExecutionBar;
+  const shouldShowWhenHiddenIdle =
+    isRunning ||
+    job?.status === 'finished_early' ||
+    job?.status === 'error';
+
+  if (hideIdle && !shouldShowWhenHiddenIdle) {
+    return null;
+  }
+
+  const copy = PLATFORM_EVOLUTION_UI_CONFIG.jobExecutionBar;
   const pct = job ? Math.max(0, Math.min(100, job.progress || 0)) : 0;
 
   let statusText: string = copy.idleLabel;
@@ -83,7 +94,7 @@ export const JobExecutionBar: React.FC<JobExecutionBarProps> = ({
       onJobAction?.(res.message, 'info');
     } catch (err) {
       onJobAction?.(
-        err instanceof Error ? err.message : 'Loi Finish Early',
+        err instanceof Error ? err.message : 'Lỗi chốt sớm tiến trình',
         'error',
       );
     } finally {
@@ -99,7 +110,7 @@ export const JobExecutionBar: React.FC<JobExecutionBarProps> = ({
       onJobAction?.(res.message, 'info');
     } catch (err) {
       onJobAction?.(
-        err instanceof Error ? err.message : 'Loi Cancel Async Job',
+        err instanceof Error ? err.message : 'Lỗi hủy tiến trình',
         'error',
       );
     } finally {
@@ -108,27 +119,27 @@ export const JobExecutionBar: React.FC<JobExecutionBarProps> = ({
   };
 
   return (
-    <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <span className="text-xs font-semibold text-slate-800">
+    <div className="rounded-2xl border border-slate-200/80 bg-white px-5 py-4 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-3">
+          <span className="text-base font-bold text-slate-900">
             {title || jobType}
           </span>
           <span
-            className={`inline-flex max-w-full items-center truncate rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${badgeClass}`}
+            className={`inline-flex max-w-full items-center truncate rounded-full border px-3 py-1 text-sm font-semibold ${badgeClass}`}
           >
             {statusText}
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
           {isRunning && (
             <>
               <button
                 type="button"
                 disabled={busyAction !== null}
                 onClick={handleFinishEarly}
-                className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 transition hover:bg-amber-100 disabled:opacity-50 cursor-pointer"
+                className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-sm font-semibold text-amber-800 transition hover:bg-amber-100 disabled:opacity-50 cursor-pointer"
               >
                 {copy.finishEarlyButton}
               </button>
@@ -136,7 +147,7 @@ export const JobExecutionBar: React.FC<JobExecutionBarProps> = ({
                 type="button"
                 disabled={busyAction !== null}
                 onClick={handleCancel}
-                className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
+                className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-sm font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
               >
                 {copy.cancelButton}
               </button>
@@ -145,7 +156,7 @@ export const JobExecutionBar: React.FC<JobExecutionBarProps> = ({
           <button
             type="button"
             onClick={() => void loadLatest()}
-            className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-600 transition hover:bg-slate-100 cursor-pointer"
+            className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 cursor-pointer"
           >
             {copy.refreshButton}
           </button>
@@ -153,7 +164,7 @@ export const JobExecutionBar: React.FC<JobExecutionBarProps> = ({
       </div>
 
       {(isRunning || (job && pct > 0 && pct < 100)) && (
-        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+        <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-slate-100">
           <div
             className="h-full rounded-full bg-blue-600 transition-all duration-300"
             style={{ width: `${pct}%` }}

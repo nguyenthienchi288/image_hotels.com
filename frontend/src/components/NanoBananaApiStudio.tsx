@@ -54,6 +54,7 @@ import {
   readCachedPromptTemplates,
   syncPromptAspectRatio,
 } from '../utils/minimalistPrompts';
+import { stripEmojis } from './bento/BentoPrimitives';
 import { PromptLibraryModal } from './PromptLibraryModal';
 
 interface NanoBananaApiStudioProps {
@@ -86,13 +87,13 @@ const ASPECT_RATIO_OPTIONS: Array<{
   label: string;
   shortLabel: string;
 }> = [
-  { id: '16:9', label: '🖥️ Ngang 16:9 (Mặc định)', shortLabel: 'Khung ngang 16:9 (Mặc định)' },
-  { id: '4:3', label: '🖼️ Ngang 4:3', shortLabel: 'Khung ngang 4:3' },
-  { id: '3:2', label: '📷 Ngang 3:2', shortLabel: 'Khung ngang 3:2' },
-  { id: '1:1', label: '⬜ Vuông 1:1', shortLabel: 'Khung vuông 1:1' },
-  { id: '9:16', label: '📱 Dọc 9:16', shortLabel: 'Khung dọc 9:16' },
-  { id: '3:4', label: '📲 Dọc 3:4', shortLabel: 'Khung dọc 3:4' },
-  { id: 'original', label: '📏 Giữ tỷ lệ gốc', shortLabel: 'Giữ tỷ lệ gốc' },
+  { id: '16:9', label: 'Ngang 16:9 (Mặc định)', shortLabel: 'Khung ngang 16:9 (Mặc định)' },
+  { id: '4:3', label: 'Ngang 4:3', shortLabel: 'Khung ngang 4:3' },
+  { id: '3:2', label: 'Ngang 3:2', shortLabel: 'Khung ngang 3:2' },
+  { id: '1:1', label: 'Vuông 1:1', shortLabel: 'Khung vuông 1:1' },
+  { id: '9:16', label: 'Dọc 9:16', shortLabel: 'Khung dọc 9:16' },
+  { id: '3:4', label: 'Dọc 3:4', shortLabel: 'Khung dọc 3:4' },
+  { id: 'original', label: 'Giữ tỷ lệ gốc', shortLabel: 'Giữ tỷ lệ gốc' },
 ];
 
 const RESOLUTION_OPTIONS: Array<{
@@ -100,17 +101,17 @@ const RESOLUTION_OPTIONS: Array<{
   label: string;
   hint169: string;
 }> = [
-  { id: '1K', label: '1K (Nhanh)', hint169: '1920×1080' },
-  { id: '2K', label: '2K (2560×1440 - Mặc định)', hint169: '2560×1440' },
-  { id: '4K', label: '4K (Siêu nét)', hint169: '3840×2160' },
+  { id: '1K', label: '1K (Nhanh)', hint169: '1920x1080' },
+  { id: '2K', label: '2K (2560x1440 - Mặc định)', hint169: '2560x1440' },
+  { id: '4K', label: '4K (Siêu nét)', hint169: '3840x2160' },
 ];
 
 const LIGHTING_OPTIONS: Array<{ id: StudioLightingPreset; label: string }> = [
   { id: 'default', label: 'Mặc định theo từng phòng' },
-  { id: 'morning_sun', label: '☀️ Nắng sáng sớm' },
-  { id: 'warm_sunset', label: '🌅 Hoàng hôn ấm' },
-  { id: 'blue_hour', label: '🌆 Buổi tối Giờ xanh' },
-  { id: 'spa_warm_3200k', label: '🛁 Đèn vàng nhẹ 3200K' },
+  { id: 'morning_sun', label: 'Nắng sáng sớm' },
+  { id: 'warm_sunset', label: 'Hoàng hôn ấm' },
+  { id: 'blue_hour', label: 'Buổi tối Giờ xanh' },
+  { id: 'spa_warm_3200k', label: 'Đèn vàng nhẹ 3200K' },
 ];
 
 interface FolderUiRow extends ScannedStudioFolder {
@@ -527,47 +528,47 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
   return (
     <div className="space-y-5">
       {/* 1. KHUNG CHỈNH CẤU HÌNH TẠO ẢNH & PROMPT */}
-      <section className="rounded-xl border border-amber-200 bg-white p-4 shadow-sm">
+      <section className="bento-card-compact">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="inline-flex items-center gap-1.5 rounded-lg bg-amber-100 px-2.5 py-1 font-bold text-amber-900">
-              🍌 Cấu hình mặc định:
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="inline-flex items-center gap-1.5 rounded-xl bg-amber-100 px-3 py-1 font-bold text-amber-900">
+              Cấu hình mặc định:
             </span>
-            <span className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 font-semibold text-indigo-800">
-              📐 {activeRatioMeta.shortLabel}
+            <span className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1 font-semibold text-indigo-800">
+              {activeRatioMeta.shortLabel}
             </span>
             <span
-              className={`rounded-lg border px-2.5 py-1 font-semibold ${
+              className={`rounded-xl border px-3 py-1 font-semibold ${
                 config.minimalistDeclutter
                   ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
                   : 'border-slate-200 bg-slate-50 text-slate-600'
               }`}
             >
               {config.minimalistDeclutter
-                ? '🧹 Tối Giản: Xóa hoa/tranh/decor'
+                ? 'Tối Giản: Xóa hoa/tranh/decor'
                 : 'Giữ nguyên đồ vật gốc'}
             </span>
-            <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-800">
-              ✨ Chất lượng {config.outputResolution}
+            <span className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1 font-semibold text-emerald-800">
+              Chất lượng {config.outputResolution}
               {config.aspectRatio === '16:9' && config.outputResolution === '2K'
-                ? ' (2560×1440)'
+                ? ' (2560x1440)'
                 : ''}
             </span>
-            <span className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-medium text-slate-700">
-              🚀 {config.concurrency} luồng • JPG {config.jpegQuality}% • Temp{' '}
+            <span className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1 font-medium text-slate-700">
+              {config.concurrency} luồng • JPG {config.jpegQuality}% • Temp{' '}
               {config.temperature}
             </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             {geminiConfig?.hasDefaultKey ? (
-              <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">
+              <span className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800">
                 <KeyRound className="h-3.5 w-3.5" />
                 Khóa .env: {geminiConfig.maskedKey}
               </span>
             ) : geminiConfigError ? (
-              <span className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-medium text-rose-700">
-                ⚠️ {geminiConfigError}
+              <span className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-medium text-rose-700">
+                {geminiConfigError}
               </span>
             ) : null}
 
@@ -575,33 +576,33 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
               type="button"
               disabled={isRunning}
               onClick={() => setPromptModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-3.5 py-2 text-sm font-bold text-indigo-800 hover:bg-indigo-100 cursor-pointer disabled:opacity-50"
             >
-              <Settings2 className="h-3.5 w-3.5 text-indigo-600" />
-              ⚙️ Quản lý &amp; Sửa tất cả Prompt
+              <Settings2 className="h-4 w-4 text-indigo-600" />
+              Quản lý Prompt
             </button>
 
             <button
               type="button"
               onClick={() => setConfigExpanded((p) => !p)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
             >
-              <Settings2 className="h-3.5 w-3.5 text-indigo-600" />
-              ⚙️ Chỉnh cấu hình
+              <Settings2 className="h-4 w-4 text-indigo-600" />
+              Chỉnh cấu hình
               {configExpanded ? (
-                <ChevronUp className="h-3.5 w-3.5" />
+                <ChevronUp className="h-4 w-4" />
               ) : (
-                <ChevronDown className="h-3.5 w-3.5" />
+                <ChevronDown className="h-4 w-4" />
               )}
             </button>
           </div>
         </div>
 
         {configExpanded && (
-          <div className="mt-4 space-y-4 border-t border-slate-100 pt-4 text-xs">
+          <div className="mt-4 space-y-4 border-t border-slate-100 pt-4 text-sm">
             {/* Công tắc Chế độ Tối Giản */}
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/50 px-3.5 py-2.5">
-              <label className="inline-flex cursor-pointer items-center gap-2 font-semibold text-emerald-950 select-none">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/50 px-4 py-3">
+              <label className="inline-flex cursor-pointer items-center gap-2.5 font-semibold text-emerald-950 select-none">
                 <input
                   type="checkbox"
                   disabled={isRunning}
@@ -612,14 +613,14 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
                       minimalistDeclutter: e.target.checked,
                     }))
                   }
-                  className="h-4 w-4 rounded border-emerald-400 text-emerald-600"
+                  className="h-5 w-5 rounded border-emerald-400 text-emerald-600"
                 />
                 <span>
-                  🧹 Chế độ Tối Giản: Tự động xóa hoa, tranh treo tường &amp; đồ trang trí thừa
+                  Chế độ Tối Giản: Tự động xóa hoa, tranh treo tường &amp; đồ trang trí thừa
                 </span>
               </label>
               <span
-                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
                   config.minimalistDeclutter
                     ? 'bg-emerald-600 text-white'
                     : 'bg-slate-200 text-slate-700'
@@ -635,7 +636,7 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
                 <span className="font-bold text-slate-800">
                   Tỷ lệ khung hình đầu ra (Aspect Ratio)
                 </span>
-                <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-indigo-700 select-none">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-sm font-medium text-indigo-700 select-none">
                   <input
                     type="checkbox"
                     checked={config.syncAspectRatioToPrompt}
@@ -647,7 +648,7 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
                     }
                     className="h-4 w-4 rounded border-slate-300 text-indigo-600"
                   />
-                  🔗 Tự động đồng bộ tỷ lệ khung hình vào toàn bộ nội dung Prompt
+                  Tự động đồng bộ tỷ lệ khung hình vào toàn bộ nội dung Prompt
                 </label>
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -863,36 +864,34 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
       </section>
 
       {/* 2. QUÉT THƯ MỤC & TÙY CHỈNH CHI TIẾT TỪNG MỤC */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+      <section className="bento-card space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
           <div>
-            <h2 className="text-base font-bold text-slate-900">
-              🍌 Nano Banana 2K API Batch Studio
+            <h2 className="text-xl font-bold text-slate-900 sm:text-2xl">
+              Nano Banana 2K API Batch Studio
             </h2>
-            <p className="text-xs text-slate-500">
-              Quét cây thư mục phòng đã phân loại từ Bước 2, tự động ánh xạ 13 bộ
-              Prompt nhiếp ảnh iPhone 18 Pro Max &amp; điều phối Token giữa Nano
-              Banana Pro và Nano Banana 2.1.
+            <p className="mt-1 text-base text-slate-500">
+              Quét cây thư mục phòng đã phân loại từ Bước 2 và điều phối Token giữa Nano Banana Pro và Nano Banana 2.1.
             </p>
           </div>
           <button
             type="button"
             disabled={quotaChecking || isRunning}
             onClick={handleCheckQuota}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-100 cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2 text-sm font-bold text-indigo-700 hover:bg-indigo-100 cursor-pointer disabled:opacity-50"
           >
             {quotaChecking ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
-              <PlugZap className="h-3.5 w-3.5" />
+              <PlugZap className="h-4 w-4" />
             )}
-            🔌 Kiểm tra Quota Tạo Ảnh
+            Kiểm tra Quota
           </button>
         </div>
 
         {quotaResult && (
           <div
-            className={`rounded-xl border p-3.5 text-xs space-y-2 ${
+            className={`rounded-2xl border p-4 text-sm space-y-2 ${
               quotaResult.freeTierBlocked
                 ? 'border-rose-300 bg-rose-50 text-rose-800'
                 : quotaResult.banana21.ok || quotaResult.bananaPro.ok
@@ -903,13 +902,13 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-3 font-semibold">
                 <span>
-                  ⚡ Banana 2.1:{' '}
+                  Banana 2.1:{' '}
                   {quotaResult.banana21.ok
                     ? `OK (${quotaResult.banana21.model} • ${quotaResult.banana21.latencyMs}ms)`
                     : `Lỗi (${quotaResult.banana21.freeTierBlocked ? '0/0 RPM Free Tier' : 'Không khả dụng'})`}
                 </span>
                 <span>
-                  💎 Banana Pro:{' '}
+                  Banana Pro:{' '}
                   {quotaResult.bananaPro.ok
                     ? `OK (${quotaResult.bananaPro.model} • ${quotaResult.bananaPro.latencyMs}ms)`
                     : `Lỗi (${quotaResult.bananaPro.freeTierBlocked ? '0/0 RPM Free Tier' : 'Không khả dụng'})`}
@@ -919,9 +918,9 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
                 <button
                   type="button"
                   onClick={onSwitchToChromeTab}
-                  className="rounded-lg bg-slate-900 px-3 py-1 text-[11px] font-bold text-white hover:bg-slate-800 cursor-pointer"
+                  className="rounded-xl bg-slate-900 px-3.5 py-1.5 text-sm font-bold text-white hover:bg-slate-800 cursor-pointer"
                 >
-                  Chuyển sang Tab 2 (Chrome Flow Port 9222) →
+                  Chuyển sang Chrome Flow 9222
                 </button>
               )}
             </div>
@@ -935,7 +934,7 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
         )}
 
         {/* Thanh nhập đường dẫn + Chọn nhanh */}
-        <div className="flex flex-col gap-2.5 sm:flex-row">
+        <div className="flex flex-col gap-3 sm:flex-row">
           <input
             type="text"
             value={rootDirPath}
@@ -944,21 +943,21 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
               hasManualPathRef.current = true;
               setRootDirPath(e.target.value);
             }}
-            placeholder="Nhập đường dẫn thư mục đã phân loại (VD: C:\...\Ten_Khach_San_Classified)"
-            className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
+            placeholder="Nhập đường dẫn thư mục đã phân loại (VD: C:\...\Ten_Khach_San)"
+            className="bento-input flex-1 font-mono"
           />
           <button
             type="button"
             disabled={scanningFolders || isRunning || !rootDirPath.trim()}
             onClick={() => handleScanFolders()}
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+            className="bento-btn-dark shrink-0"
           >
             {scanningFolders ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
+              <Loader2 className="h-5 w-5 animate-spin" />
             ) : (
-              <FolderSearch className="h-4 w-4" />
+              <FolderSearch className="h-5 w-5" />
             )}
-            🔍 Quét cấu trúc thư mục
+            Quét cấu trúc thư mục
           </button>
         </div>
 
@@ -1161,11 +1160,11 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
                         className="rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-800"
                       >
                         <option value="auto">
-                          🤖 Tự động (
+                          Tự động (
                           {row.recommendedSlot === 'banana_pro' ? 'Pro' : '2.1'})
                         </option>
-                        <option value="banana_2_1">⚡ Nano Banana 2.1</option>
-                        <option value="banana_pro">💎 Nano Banana Pro</option>
+                        <option value="banana_2_1">Nano Banana 2.1</option>
+                        <option value="banana_pro">Nano Banana Pro</option>
                       </select>
                     </div>
                   </div>
@@ -1221,7 +1220,7 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
                               .filter((t) => t.group !== 'lighting')
                               .map((t) => (
                                 <option key={t.id} value={t.id}>
-                                  {t.icon} {t.labelVi}
+                                  {stripEmojis(t.labelVi)}
                                 </option>
                               ))}
                           </select>
@@ -1281,8 +1280,8 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
       </section>
 
       {/* 3. QUẢN LÝ NGÂN SÁCH TOKEN, CHẾ ĐỘ LƯU & TIẾN ĐỘ THỜI GIAN THỰC */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3 text-xs">
+      <section className="bento-card space-y-5">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3 text-sm">
           {/* Chế độ điều phối model */}
           <div className="space-y-1.5">
             <span className="font-bold text-slate-800 block">
@@ -1292,14 +1291,14 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
               value={routingMode}
               disabled={isRunning}
               onChange={(e) => setRoutingMode(e.target.value as BananaRoutingMode)}
-              className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800"
+              className="bento-select"
             >
               <option value="smart_hybrid">
-                ⚖️ Tự động tối ưu Token (Pro cho phòng chính + 2.1 phòng phụ)
+                Tự động tối ưu Token (Pro chính + 2.1 phụ)
               </option>
-              <option value="eco_2_1">⚡ 100% Nano Banana 2.1 (Tiết kiệm tối đa)</option>
+              <option value="eco_2_1">100% Nano Banana 2.1 (Tiết kiệm)</option>
               <option value="quality_pro">
-                💎 Ưu tiên Nano Banana Pro (Tự trượt sang 2.1 khi nghẽn)
+                Ưu tiên Nano Banana Pro (Tự trượt sang 2.1)
               </option>
             </select>
           </div>
@@ -1359,24 +1358,23 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
               type="button"
               disabled={startingBatch || !rootDirPath.trim()}
               onClick={handleStartBatch}
-              className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-indigo-700 cursor-pointer disabled:opacity-50"
+              className="bento-btn-primary"
             >
               {startingBatch ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-5 w-5 animate-spin" />
               ) : (
-                <Play className="h-4 w-4 fill-current" />
+                <Play className="h-5 w-5 fill-current" />
               )}
-              🚀 Bắt đầu tạo ảnh hàng loạt ({config.aspectRatio} •{' '}
-              {config.outputResolution})
+              Bắt đầu tạo ảnh ({config.aspectRatio} • {config.outputResolution})
             </button>
           ) : (
             <button
               type="button"
               onClick={handleStopBatch}
-              className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-rose-700 cursor-pointer"
+              className="inline-flex h-14 items-center gap-2 rounded-2xl bg-rose-600 px-6 text-base font-bold text-white shadow-sm hover:bg-rose-700 cursor-pointer"
             >
               <Square className="h-4 w-4 fill-current" />
-              ⏹ Dừng an toàn
+              Dừng an toàn
             </button>
           )}
 
@@ -1410,7 +1408,7 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
                 </span>
                 {jobState.skipped > 0 && (
                   <span className="rounded bg-slate-200 px-2 py-0.5 text-slate-700">
-                    ⏭️ {jobState.skipped} bỏ qua
+                    {jobState.skipped} bỏ qua
                   </span>
                 )}
                 {jobState.failed > 0 && (

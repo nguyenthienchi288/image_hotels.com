@@ -24,6 +24,7 @@ import {
   GeminiPoolTestResponse,
   ToastMessage,
 } from '../types';
+import { stripEmojis } from './bento/BentoPrimitives';
 
 interface GeminiKeyPoolModalProps {
   open: boolean;
@@ -217,19 +218,21 @@ export const GeminiKeyPoolModal: React.FC<GeminiKeyPoolModalProps> = ({
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
           {errorMsg && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
-              ⚠️ {errorMsg}
+            <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-[14px] font-medium text-rose-700">
+              Cảnh báo: {stripEmojis(errorMsg)}
             </div>
           )}
 
           {/* Top Telemetry Banner */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4">
             <div className="space-y-1">
-              <div className="flex items-center gap-2 text-xs font-bold text-indigo-950">
+              <div className="flex items-center gap-2 text-[14px] font-bold text-indigo-950">
                 <Activity className="h-4 w-4 text-indigo-600" />
                 <span>
-                  {telemetry?.summaryBanner ||
-                    'Đang nạp dữ liệu Ma trận Cân bằng tải...'}
+                  {stripEmojis(
+                    telemetry?.summaryBanner ||
+                      'Đang nạp dữ liệu Ma trận Cân bằng tải...',
+                  )}
                 </span>
               </div>
               {telemetry && (
@@ -453,10 +456,10 @@ export const GeminiKeyPoolModal: React.FC<GeminiKeyPoolModalProps> = ({
           {/* Add New Key Form */}
           <form
             onSubmit={handleAddKey}
-            className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2.5"
+            className="rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-3"
           >
-            <div className="text-xs font-bold text-slate-800">
-              ➕ Thêm API Key mới vào Pool (Lưu vào backend/data/api-keys.json)
+            <div className="text-[14px] font-bold text-slate-800">
+              Thêm API Key mới vào kho quản lý
             </div>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
               <input

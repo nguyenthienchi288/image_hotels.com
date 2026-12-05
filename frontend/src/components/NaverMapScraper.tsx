@@ -1450,7 +1450,7 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
       addedFilePaths: res.addedPhotos.map((ph) => ph.filePath),
     });
     showUndoToast(
-      `📌 Đã ${applyMode === 'replace' ? 'thay thế bằng' : 'thêm'} ${res.addedPhotos.length} ảnh Pinterest cho "${place.nameEn}"`,
+      `Đã ${applyMode === 'replace' ? 'thay thế bằng' : 'thêm'} ${res.addedPhotos.length} ảnh Pinterest cho "${place.nameEn}"`,
     );
     onNotify?.(
       'success',
@@ -1476,7 +1476,7 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
       placeName: res.place.nameEn,
     });
     showUndoToast(
-      `🔎 Đã thêm mục Pinterest "${res.place.nameEn}" (${res.place.photos.length} ảnh)`,
+      `Đã thêm mục Pinterest "${res.place.nameEn}" (${res.place.photos.length} ảnh)`,
     );
     onNotify?.(
       'success',
@@ -1520,7 +1520,7 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
       <TaskApiToggleBar workflowKey="tool_naver_pinterest_wide" />
       <JobExecutionBar
         jobType="naver_map"
-        title="Tien trinh Quet Xung Quanh (Async Job)"
+        title="Tiến trình Quét Xung Quanh"
         active={isRunning}
         onJobAction={(msg, lvl) => onNotify?.(lvl || 'info', msg)}
       />
@@ -1541,438 +1541,442 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
         }
       />
 
-      {/* 2. Khu vực Điều khiển & Nhập liệu thông minh */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-        <div className="mb-5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-          <button
-            type="button"
-            disabled={isRunning}
-            onClick={() => setMode('building_around')}
-            className={`flex items-start gap-3 rounded-xl border p-3.5 text-left transition ${
-              mode === 'building_around'
-                ? 'border-blue-600 bg-blue-50/70 shadow-sm'
-                : 'border-slate-200 bg-slate-50/50 hover:bg-slate-50'
-            }`}
-          >
-            <span
-              className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
+      {/* 2. Khu vực Điều khiển & Nhập liệu thông minh (12-col Bento) */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <section className="bento-card lg:col-span-7 space-y-5">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <button
+              type="button"
+              disabled={isRunning}
+              onClick={() => setMode('building_around')}
+              className={`flex items-start gap-3 rounded-2xl border p-4 text-left transition ${
                 mode === 'building_around'
-                  ? 'bg-blue-600 text-white'
-                  : 'border border-slate-200 bg-white text-slate-500'
+                  ? 'border-blue-600 bg-blue-50/70 shadow-xs'
+                  : 'border-slate-200 bg-slate-50/60 hover:bg-slate-100/60'
               }`}
             >
-              <Search className="h-4 w-4" />
-            </span>
-            <span className="min-w-0">
-              <span className="block text-sm font-semibold text-slate-900">
-                {providerCopy.mode1Title}
+              <span
+                className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                  mode === 'building_around'
+                    ? 'bg-blue-600 text-white'
+                    : 'border border-slate-200 bg-white text-slate-500'
+                }`}
+              >
+                <Search className="h-4 w-4" />
               </span>
-              <span className="block text-xs text-slate-500">
-                {providerCopy.mode1Desc}
+              <span className="min-w-0">
+                <span className="block text-base font-bold text-slate-900">
+                  {providerCopy.mode1Title}
+                </span>
+                <span className="mt-0.5 block text-[14px] text-slate-500">
+                  {providerCopy.mode1Desc}
+                </span>
               </span>
-            </span>
-          </button>
+            </button>
 
-          <button
-            type="button"
-            disabled={isRunning}
-            onClick={() => setMode('current_view')}
-            className={`flex items-start gap-3 rounded-xl border p-3.5 text-left transition ${
-              mode === 'current_view'
-                ? 'border-blue-600 bg-blue-50/70 shadow-sm'
-                : 'border-slate-200 bg-slate-50/50 hover:bg-slate-50'
-            }`}
-          >
-            <span
-              className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
+            <button
+              type="button"
+              disabled={isRunning}
+              onClick={() => setMode('current_view')}
+              className={`flex items-start gap-3 rounded-2xl border p-4 text-left transition ${
                 mode === 'current_view'
-                  ? 'bg-blue-600 text-white'
-                  : 'border border-slate-200 bg-white text-slate-500'
+                  ? 'border-blue-600 bg-blue-50/70 shadow-xs'
+                  : 'border-slate-200 bg-slate-50/60 hover:bg-slate-100/60'
               }`}
             >
-              <Compass className="h-4 w-4" />
-            </span>
-            <span className="min-w-0">
-              <span className="block text-sm font-semibold text-slate-900">
-                {providerCopy.mode2Title}
+              <span
+                className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                  mode === 'current_view'
+                    ? 'bg-blue-600 text-white'
+                    : 'border border-slate-200 bg-white text-slate-500'
+                }`}
+              >
+                <Compass className="h-4 w-4" />
               </span>
-              <span className="block text-xs text-slate-500">
-                {providerCopy.mode2Desc}
+              <span className="min-w-0">
+                <span className="block text-base font-bold text-slate-900">
+                  {providerCopy.mode2Title}
+                </span>
+                <span className="mt-0.5 block text-[14px] text-slate-500">
+                  {providerCopy.mode2Desc}
+                </span>
               </span>
-            </span>
-          </button>
-        </div>
+            </button>
+          </div>
 
-        {mode === 'building_around' ? (
-          <div className="space-y-4">
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                {providerCopy.buildingLabel}
-              </label>
-              <input
-                type="text"
-                value={buildingQuery}
-                disabled={isRunning}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setBuildingQuery(val);
-                  const detected = detectMapProviderFromText(val);
-                  if (detected && !isRunning) {
-                    selectMapProvider(detected);
-                  }
-                  if (val.trim()) {
-                    setReferenceBuilding(val);
-                    try {
-                      localStorage.setItem(REF_BUILDING_STORAGE_KEY, val);
-                    } catch {
-                      // ignore
-                    }
-                  }
-                }}
-                placeholder={providerCopy.buildingPlaceholder}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-              />
-              {parsedBuildingPreview.isUrl && (
-                <div className="mt-2 inline-flex max-w-full flex-wrap items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs text-emerald-800">
-                  <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                  <span>
-                    Đã nhận diện link{' '}
-                    {parsedBuildingPreview.provider === 'google'
-                      ? 'Google Maps'
-                      : 'Naver Map'}{' '}
-                    — Từ khóa:{' '}
-                    <strong>
-                      {parsedBuildingPreview.keyword || '(Trang địa điểm)'}
-                    </strong>
-                    {parsedBuildingPreview.zoomLevel
-                      ? ` • Zoom=${parsedBuildingPreview.zoomLevel}`
-                      : ''}
-                  </span>
-                </div>
-              )}
-            </div>
-
-            <div>
-              <span className="mb-2 block text-xs font-semibold text-slate-700">
-                Chọn nhóm địa điểm cần tìm quanh tòa nhà
-              </span>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                {CATEGORY_OPTIONS.map((cat) => {
-                  const checked = selectedCategories.includes(cat.id);
-                  const catHint =
-                    mapProvider === 'google'
-                      ? cat.googleQueryHint
-                      : cat.naverQueryHint;
-                  return (
-                    <label
-                      key={cat.id}
-                      className={`flex min-w-0 cursor-pointer items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs font-medium transition ${
-                        checked
-                          ? 'border-blue-500 bg-blue-50/70 text-blue-900'
-                          : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100/70'
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        disabled={isRunning}
-                        onChange={() => toggleCategory(cat.id)}
-                        className="h-4 w-4 shrink-0 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                      />
-                      <span
-                        className={`shrink-0 ${
-                          checked ? 'text-blue-600' : 'text-slate-500'
-                        }`}
-                      >
-                        {cat.icon}
-                      </span>
-                      <span className="truncate">
-                        {cat.label}{' '}
-                        <span className="text-slate-400">({catHint})</span>
-                      </span>
-                    </label>
-                  );
-                })}
-              </div>
-            </div>
-
-            {NEARBY_MAP_VISIBILITY_FLAGS.showCustomKeywordInput && (
+          {mode === 'building_around' ? (
+            <div className="space-y-5">
               <div>
-                <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                  {providerCopy.customKeywordLabel}
+                <label className="mb-2 block text-[15px] font-bold text-slate-800">
+                  {providerCopy.buildingLabel}
                 </label>
                 <input
                   type="text"
-                  value={customKeyword}
-                  disabled={isRunning}
-                  onChange={(e) => setCustomKeyword(e.target.value)}
-                  placeholder={providerCopy.customKeywordPlaceholder}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-                />
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="space-y-3">
-            <div className="rounded-xl border border-blue-200 bg-blue-50/60 px-4 py-3 text-xs text-blue-900">
-              Tự zoom bản đồ &amp; chọn danh mục trên cửa sổ Chrome 9222, hoặc dán trực tiếp link {providerCopy.shortLabel} bên dưới rồi bấm{' '}
-              <strong>{providerCopy.startButtonLabel}</strong>.
-            </div>
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                {providerCopy.mode2UrlLabel}
-              </label>
-              <input
-                type="text"
-                value={directUrl}
-                disabled={isRunning}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setDirectUrl(val);
-                  const detected = detectMapProviderFromText(val);
-                  if (detected && !isRunning) {
-                    selectMapProvider(detected);
-                  }
-                }}
-                placeholder={providerCopy.mode2UrlPlaceholder}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-              />
-              {parsedDirectPreview.isUrl && parsedDirectPreview.keyword && (
-                <div className="mt-2 inline-flex max-w-full items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs text-emerald-800">
-                  <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                  <span className="truncate">
-                    Từ khóa danh mục tách được:{' '}
-                    <strong>{parsedDirectPreview.keyword}</strong>
-                  </span>
-                </div>
-              )}
-            </div>
-
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                {providerCopy.mode2OriginLabel}
-              </label>
-              <div className="flex flex-wrap gap-2">
-                <input
-                  type="text"
-                  value={referenceBuilding}
+                  value={buildingQuery}
                   disabled={isRunning}
                   onChange={(e) => {
                     const val = e.target.value;
-                    setReferenceBuilding(val);
+                    setBuildingQuery(val);
                     const detected = detectMapProviderFromText(val);
                     if (detected && !isRunning) {
                       selectMapProvider(detected);
                     }
-                    try {
-                      localStorage.setItem(REF_BUILDING_STORAGE_KEY, val);
-                    } catch {
-                      // ignore
+                    if (val.trim()) {
+                      setReferenceBuilding(val);
+                      try {
+                        localStorage.setItem(REF_BUILDING_STORAGE_KEY, val);
+                      } catch {
+                        // ignore
+                      }
                     }
                   }}
-                  placeholder={providerCopy.mode2OriginPlaceholder}
-                  className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                  placeholder={providerCopy.buildingPlaceholder}
+                  className="bento-input h-14 text-[17px]"
                 />
-                {job.places.length > 0 && !isRunning && (
-                  <button
-                    type="button"
-                    disabled={recalculatingDist}
-                    onClick={() => handleRecalculateDistance(referenceBuilding)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-blue-700 transition hover:bg-blue-100 disabled:opacity-50"
-                  >
-                    {recalculatingDist ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Ruler className="h-3.5 w-3.5" />
-                    )}
-                    Tính khoảng cách km
-                  </button>
+                {parsedBuildingPreview.isUrl && (
+                  <div className="mt-2.5 inline-flex max-w-full flex-wrap items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-[14px] text-emerald-800">
+                    <Check className="h-4 w-4 shrink-0 text-emerald-600" />
+                    <span>
+                      Đã nhận diện link{' '}
+                      {parsedBuildingPreview.provider === 'google'
+                        ? 'Google Maps'
+                        : 'Naver Map'}{' '}
+                      — Từ khóa:{' '}
+                      <strong>
+                        {parsedBuildingPreview.keyword || '(Trang địa điểm)'}
+                      </strong>
+                      {parsedBuildingPreview.zoomLevel
+                        ? ` • Zoom=${parsedBuildingPreview.zoomLevel}`
+                        : ''}
+                    </span>
+                  </div>
                 )}
               </div>
+
+              <div>
+                <span className="mb-2.5 block text-[15px] font-bold text-slate-800">
+                  Chọn nhóm địa điểm cần tìm quanh tòa nhà
+                </span>
+                <div className="flex flex-wrap gap-2.5">
+                  {CATEGORY_OPTIONS.map((cat) => {
+                    const checked = selectedCategories.includes(cat.id);
+                    return (
+                      <label
+                        key={cat.id}
+                        className={`inline-flex h-11 min-w-0 cursor-pointer items-center gap-2.5 rounded-2xl border px-4 text-[15px] font-semibold transition ${
+                          checked
+                            ? 'border-blue-600 bg-blue-50 text-blue-900 shadow-xs'
+                            : 'border-slate-200 bg-slate-50/70 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={isRunning}
+                          onChange={() => toggleCategory(cat.id)}
+                          className="h-4 w-4 shrink-0 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                        />
+                        <span
+                          className={`shrink-0 ${
+                            checked ? 'text-blue-600' : 'text-slate-500'
+                          }`}
+                        >
+                          {cat.icon}
+                        </span>
+                        <span className="truncate">{cat.label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {NEARBY_MAP_VISIBILITY_FLAGS.showCustomKeywordInput && (
+                <div>
+                  <label className="mb-2 block text-[15px] font-bold text-slate-800">
+                    {providerCopy.customKeywordLabel}
+                  </label>
+                  <input
+                    type="text"
+                    value={customKeyword}
+                    disabled={isRunning}
+                    onChange={(e) => setCustomKeyword(e.target.value)}
+                    placeholder={providerCopy.customKeywordPlaceholder}
+                    className="bento-input"
+                  />
+                </div>
+              )}
             </div>
-          </div>
-        )}
-
-        {/* Thông số + Nút hành động */}
-        <div
-          className={`mt-5 grid grid-cols-1 gap-4 border-t border-slate-100 pt-4 sm:grid-cols-2 ${
-            NEARBY_MAP_VISIBILITY_FLAGS.showRadiusInput
-              ? 'lg:grid-cols-4'
-              : 'lg:grid-cols-3'
-          }`}
-        >
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">
-              Số quán tối đa / danh mục
-            </label>
-            <input
-              type="number"
-              min={1}
-              max={50}
-              disabled={isRunning}
-              value={maxPlacesPerCategory}
-              onChange={(e) =>
-                setMaxPlacesPerCategory(
-                  Math.min(50, Math.max(1, Number(e.target.value) || 10)),
-                )
-              }
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">
-              Số ảnh gốc .jpg tối đa / quán
-            </label>
-            <input
-              type="number"
-              min={1}
-              max={30}
-              disabled={isRunning}
-              value={maxPhotosPerPlace}
-              onChange={(e) =>
-                setMaxPhotosPerPlace(
-                  Math.min(30, Math.max(1, Number(e.target.value) || 8)),
-                )
-              }
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
-            />
-          </div>
-
-          {NEARBY_MAP_VISIBILITY_FLAGS.showRadiusInput && (
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">
-                Bán kính quét tối đa (km)
-              </label>
-              <input
-                type="number"
-                min={0.5}
-                max={15}
-                step={0.5}
-                disabled={isRunning}
-                value={scanRadiusKm}
-                onChange={(e) =>
-                  setScanRadiusKm(
-                    Math.min(15, Math.max(0.5, Number(e.target.value) || 3.0)),
-                  )
-                }
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
-              />
-            </div>
-          )}
-
-          <div className="flex items-end">
-            <label className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700">
-              <input
-                type="checkbox"
-                checked={preferOfficialPhotos}
-                disabled={isRunning}
-                onChange={(e) => setPreferOfficialPhotos(e.target.checked)}
-                className="h-4 w-4 shrink-0 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-              />
-              <span>{providerCopy.officialPhotosLabel}</span>
-            </label>
-          </div>
-        </div>
-
-        {/* Chế độ Nguồn ảnh Pinterest Góc Rộng & Lọc ảnh tổng thể */}
-        <div className="mt-4 grid grid-cols-1 gap-3 rounded-xl border border-rose-200/80 bg-gradient-to-r from-rose-50/60 via-white to-amber-50/50 p-3.5 lg:grid-cols-2">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-start gap-2.5">
-              <button
-                type="button"
-                role="switch"
-                aria-checked={preferPinterestWidePhotos}
-                disabled={isRunning}
-                onClick={() => setPreferPinterestWidePhotos((p) => !p)}
-                className={`relative mt-0.5 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none disabled:opacity-50 ${
-                  preferPinterestWidePhotos ? 'bg-rose-600' : 'bg-slate-300'
-                }`}
-              >
-                <span
-                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
-                    preferPinterestWidePhotos ? 'translate-x-6' : 'translate-x-1'
-                  }`}
+          ) : (
+            <div className="space-y-4">
+              <div className="rounded-2xl border border-blue-200 bg-blue-50/70 px-4 py-3.5 text-[15px] text-blue-900">
+                Tự zoom bản đồ &amp; chọn danh mục trên cửa sổ Chrome 9222, hoặc dán trực tiếp link {providerCopy.shortLabel} bên dưới rồi bấm{' '}
+                <strong>{providerCopy.startButtonLabel}</strong>.
+              </div>
+              <div>
+                <label className="mb-2 block text-[15px] font-bold text-slate-800">
+                  {providerCopy.mode2UrlLabel}
+                </label>
+                <input
+                  type="text"
+                  value={directUrl}
+                  disabled={isRunning}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setDirectUrl(val);
+                    const detected = detectMapProviderFromText(val);
+                    if (detected && !isRunning) {
+                      selectMapProvider(detected);
+                    }
+                  }}
+                  placeholder={providerCopy.mode2UrlPlaceholder}
+                  className="bento-input"
                 />
-              </button>
-              <div className="text-xs">
-                <div className="font-bold text-slate-900">
-                  Ưu tiên lấy ảnh Pinterest góc rộng
-                </div>
-                <div className="text-[11px] text-slate-500">
-                  Tìm ảnh góc rộng trên Pinterest trước, nếu thiếu sẽ tự bù từ{' '}
-                  {providerCopy.shortLabel} (ngoại thất/nội thất/toàn cảnh).
+                {parsedDirectPreview.isUrl && parsedDirectPreview.keyword && (
+                  <div className="mt-2.5 inline-flex max-w-full items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-[14px] text-emerald-800">
+                    <Check className="h-4 w-4 shrink-0 text-emerald-600" />
+                    <span className="truncate">
+                      Từ khóa danh mục tách được:{' '}
+                      <strong>{parsedDirectPreview.keyword}</strong>
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="mb-2 block text-[15px] font-bold text-slate-800">
+                  {providerCopy.mode2OriginLabel}
+                </label>
+                <div className="flex flex-wrap gap-2.5">
+                  <input
+                    type="text"
+                    value={referenceBuilding}
+                    disabled={isRunning}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setReferenceBuilding(val);
+                      const detected = detectMapProviderFromText(val);
+                      if (detected && !isRunning) {
+                        selectMapProvider(detected);
+                      }
+                      try {
+                        localStorage.setItem(REF_BUILDING_STORAGE_KEY, val);
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    placeholder={providerCopy.mode2OriginPlaceholder}
+                    className="bento-input min-w-0 flex-1"
+                  />
+                  {job.places.length > 0 && !isRunning && (
+                    <button
+                      type="button"
+                      disabled={recalculatingDist}
+                      onClick={() => handleRecalculateDistance(referenceBuilding)}
+                      className="inline-flex h-14 items-center gap-2 rounded-2xl border border-blue-200 bg-blue-50 px-4 text-[15px] font-semibold text-blue-700 transition hover:bg-blue-100 disabled:opacity-50"
+                    >
+                      {recalculatingDist ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Ruler className="h-4 w-4" />
+                      )}
+                      Tính khoảng cách km
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
+          )}
+        </section>
+
+        {/* Thông số & Nút hành động (5 cols) */}
+        <section className="bento-card flex flex-col justify-between gap-5 lg:col-span-5">
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 lg:grid-cols-1 xl:grid-cols-3">
+              <div>
+                <label className="mb-1.5 block text-[14px] font-bold text-slate-700">
+                  Quán tối đa / nhóm
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  disabled={isRunning}
+                  value={maxPlacesPerCategory}
+                  onChange={(e) =>
+                    setMaxPlacesPerCategory(
+                      Math.min(50, Math.max(1, Number(e.target.value) || 10)),
+                    )
+                  }
+                  className="bento-input text-center text-xl font-extrabold tabular-nums"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-[14px] font-bold text-slate-700">
+                  Ảnh tối đa / quán
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={30}
+                  disabled={isRunning}
+                  value={maxPhotosPerPlace}
+                  onChange={(e) =>
+                    setMaxPhotosPerPlace(
+                      Math.min(30, Math.max(1, Number(e.target.value) || 8)),
+                    )
+                  }
+                  className="bento-input text-center text-xl font-extrabold tabular-nums"
+                />
+              </div>
+
+              {NEARBY_MAP_VISIBILITY_FLAGS.showRadiusInput && (
+                <div>
+                  <label className="mb-1.5 block text-[14px] font-bold text-slate-700">
+                    Bán kính (km)
+                  </label>
+                  <input
+                    type="number"
+                    min={0.5}
+                    max={15}
+                    step={0.5}
+                    disabled={isRunning}
+                    value={scanRadiusKm}
+                    onChange={(e) =>
+                      setScanRadiusKm(
+                        Math.min(15, Math.max(0.5, Number(e.target.value) || 3.0)),
+                      )
+                    }
+                    className="bento-input text-center text-xl font-extrabold tabular-nums"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2.5">
+              <label className="flex w-full cursor-pointer items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-[15px] font-medium text-slate-800">
+                <input
+                  type="checkbox"
+                  checked={preferOfficialPhotos}
+                  disabled={isRunning}
+                  onChange={(e) => setPreferOfficialPhotos(e.target.checked)}
+                  className="h-4 w-4 shrink-0 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                />
+                <span>{providerCopy.officialPhotosLabel}</span>
+              </label>
+
+              <div className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50/70 px-4 py-3">
+                <div className="min-w-0">
+                  <div className="text-[15px] font-bold text-slate-900">
+                    Ưu tiên lấy ảnh Pinterest góc rộng
+                  </div>
+                  <div className="text-[13px] text-slate-500">
+                    Tìm ảnh góc rộng trên Pinterest trước, thiếu sẽ tự bù từ{' '}
+                    {providerCopy.shortLabel}.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={preferPinterestWidePhotos}
+                  disabled={isRunning}
+                  onClick={() => setPreferPinterestWidePhotos((p) => !p)}
+                  className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors focus:outline-none disabled:opacity-50 ${
+                    preferPinterestWidePhotos ? 'bg-blue-600' : 'bg-slate-300'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                      preferPinterestWidePhotos ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/60 px-4 py-3 text-[15px] font-semibold text-emerald-950 select-none">
+                <input
+                  type="checkbox"
+                  checked={wideShotOnly}
+                  disabled={isRunning}
+                  onChange={(e) => setWideShotOnly(e.target.checked)}
+                  className="h-4 w-4 shrink-0 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
+                />
+                <span>
+                  Chỉ lấy hình tổng thể / bao quát (Loại ảnh đồ ăn &amp; cận cảnh)
+                </span>
+              </label>
+            </div>
           </div>
 
-          <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/60 px-3.5 py-2.5 text-xs font-semibold text-emerald-950 select-none">
-            <input
-              type="checkbox"
-              checked={wideShotOnly}
-              disabled={isRunning}
-              onChange={(e) => setWideShotOnly(e.target.checked)}
-              className="h-4 w-4 shrink-0 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
-            />
-            <span>
-              Chỉ lấy hình tổng thể / bao quát (Loại ảnh đồ ăn, ly cốc &amp; chi tiết cận cảnh)
-            </span>
-          </label>
-        </div>
+          <div className="space-y-3">
+            <button
+              type="button"
+              onClick={handleStart}
+              disabled={isRunning || starting}
+              className="bento-btn-primary w-full"
+            >
+              {starting || isRunning ? (
+                <Loader2 className="h-5 w-5 animate-spin" />
+              ) : (
+                <Play className="h-5 w-5" />
+              )}
+              {isRunning ? 'Đang quét & tải ảnh...' : providerCopy.startButtonLabel}
+            </button>
 
-        <div className="mt-5 flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            onClick={handleStart}
-            disabled={isRunning || starting}
-            className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {starting || isRunning ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Play className="h-4 w-4" />
+            <button
+              type="button"
+              onClick={() =>
+                setPinterestModal({
+                  open: true,
+                  mode: 'free_search',
+                  place: null,
+                })
+              }
+              className="bento-btn-secondary w-full"
+            >
+              <Pin className="h-4 w-4 text-rose-600" />
+              Tìm ảnh trên Pinterest
+            </button>
+
+            <div className="flex flex-wrap gap-2">
+              {isRunning && (
+                <button
+                  type="button"
+                  onClick={handleStop}
+                  disabled={stopping}
+                  className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 text-[15px] font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50"
+                >
+                  <Square className="h-4 w-4 fill-current" />
+                  {stopping ? 'Đang dừng...' : 'Dừng lại'}
+                </button>
+              )}
+
+              {!isRunning && (job.places.length > 0 || job.logs.length > 0) && (
+                <button
+                  type="button"
+                  onClick={handleClearSession}
+                  className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 text-[14px] font-semibold text-slate-600 transition hover:bg-slate-50"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                  Xóa phiên cũ
+                </button>
+              )}
+            </div>
+
+            {job.status === 'error' && job.error && (
+              <div className="flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-[14px] text-rose-800">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                <div>
+                  <div className="font-bold">
+                    Lỗi thực thi {activeJobProviderCopy.shortLabel}
+                  </div>
+                  <div className="mt-0.5">{job.error}</div>
+                </div>
+              </div>
             )}
-            {isRunning ? 'Đang quét & tải ảnh...' : providerCopy.startButtonLabel}
-          </button>
-
-          {isRunning && (
-            <button
-              type="button"
-              onClick={handleStop}
-              disabled={stopping}
-              className="inline-flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50"
-            >
-              <Square className="h-4 w-4 fill-current" />
-              {stopping ? 'Đang dừng...' : 'Dừng lại'}
-            </button>
-          )}
-
-          {!isRunning && (job.places.length > 0 || job.logs.length > 0) && (
-            <button
-              type="button"
-              onClick={handleClearSession}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-600 transition hover:bg-slate-50"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              Xóa phiên cũ
-            </button>
-          )}
-        </div>
-
-        {/* Thông báo lỗi rõ ràng nếu tiến trình gặp sự cố */}
-        {job.status === 'error' && job.error && (
-          <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-            <div>
-              <div className="font-semibold">
-                Lỗi thực thi {activeJobProviderCopy.shortLabel}
-              </div>
-              <div className="mt-0.5">{job.error}</div>
-            </div>
           </div>
-        )}
-      </section>
+        </section>
+      </div>
 
       <NearbyLiveLogsPanel
         job={job}
@@ -1985,7 +1989,7 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
 
       {/* 4. Không gian Kiểm tra & Duyệt Kết quả Chi tiết */}
       {job.places.length > 0 && (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <section className="bento-card">
           {/* Thanh thông tin Tòa nhà mốc đo khoảng cách (km) */}
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/80 px-4 py-3">
             <div className="flex items-center gap-2.5 text-xs text-slate-700">
@@ -2074,7 +2078,7 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="text-base font-bold text-slate-900">
+                <h3 className="text-xl font-bold tracking-tight text-slate-900">
                   Kiểm duyệt kết quả quanh{' '}
                   <span className="text-blue-600">
                     {job.buildingNameEn ||
@@ -2112,7 +2116,7 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
                   }`}
                 >
                   <Undo2 className="h-3.5 w-3.5" />
-                  ↩️ Hoàn tác{undoStack.length > 0 ? ` (${undoStack.length})` : ''}
+                  Hoàn tác{undoStack.length > 0 ? ` (${undoStack.length})` : ''}
                 </button>
                 <button
                   type="button"
@@ -2156,7 +2160,7 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
                   htmlFor="naver-finalize-folder-name"
                   className="font-semibold text-emerald-900"
                 >
-                  📁 Thư mục tổng hợp:
+                  Thư mục tổng hợp:
                 </label>
                 <input
                   id="naver-finalize-folder-name"
@@ -2189,7 +2193,7 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
                 )}
                 {finalizing
                   ? 'Đang tạo thư mục tổng hợp...'
-                  : `✅ Chốt & Tạo thư mục ảnh tổng hợp (${finalizablePlaces.length} địa điểm • ${finalizablePhotoCount} ảnh)`}
+                  : `Chốt & Tạo thư mục ảnh tổng hợp (${finalizablePlaces.length} địa điểm • ${finalizablePhotoCount} ảnh)`}
               </button>
             </div>
           </div>
@@ -2232,7 +2236,7 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
                   ) : (
                     <>
                       <Copy className="h-3.5 w-3.5" />
-                      📋 Copy đường dẫn
+                      Copy đường dẫn
                     </>
                   )}
                 </button>
@@ -2243,7 +2247,7 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
                     className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700"
                   >
                     <FolderOpen className="h-3.5 w-3.5" />
-                    📂 Mở thư mục
+                    Mở thư mục
                   </button>
                 )}
                 <button
@@ -2741,7 +2745,7 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
                     className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-1.5 font-semibold text-amber-800 transition hover:bg-amber-100"
                   >
                     <Undo2 className="h-3.5 w-3.5" />
-                    ↩️ Hoàn tác thao tác gần nhất
+                    Hoàn tác thao tác gần nhất
                   </button>
                 )}
               </div>

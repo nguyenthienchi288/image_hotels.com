@@ -209,16 +209,16 @@ export const ActivityHistoryDrawer: React.FC<ActivityHistoryDrawerProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Drawer Header */}
-        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3 bg-slate-50/80">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
-              <History className="w-4 h-4" />
+        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-3 bg-slate-50/80">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
+              <History className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-base font-bold text-slate-900 truncate">
-                Nhật ký sử dụng (Activity History)
+              <h2 className="text-lg font-bold text-slate-900 truncate">
+                Nhật ký sử dụng
               </h2>
-              <p className="text-xs text-slate-500">
+              <p className="text-[14px] text-slate-500">
                 Lưu tối đa 200 phiên gần nhất • Tải nhẹ khi mở
               </p>
             </div>
@@ -285,7 +285,7 @@ export const ActivityHistoryDrawer: React.FC<ActivityHistoryDrawerProps> = ({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Tìm nhanh theo tên khách sạn, công cụ, thư mục..."
-              className="w-full pl-8 pr-8 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400"
+              className="w-full pl-9 pr-8 py-2.5 text-[14px] border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400"
             />
             {searchQuery && (
               <button

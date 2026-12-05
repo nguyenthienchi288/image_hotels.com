@@ -42,34 +42,38 @@ export const FlowChromeStatusBar: React.FC<FlowChromeStatusBarProps> = ({
   onEnableNotifications,
 }) => {
   return (
-    <section className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+    <section className="rounded-2xl border border-slate-200/80 bg-slate-50/80 p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-wrap items-center gap-2.5">
           {cdp.connected && (cdp.hwnd || cdp.mainWindowHandle) && selectedTabObj ? (
-            <span className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700">
-              <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-              Chrome (PID={cdp.pid}, HWND={cdp.hwnd || cdp.mainWindowHandle}) -{' '}
-              {selectedTabObj.title}
+            <span className="inline-flex max-w-full items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-[14px] font-semibold text-emerald-700">
+              <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500 animate-pulse" />
+              <span className="truncate">
+                Chrome (PID={cdp.pid}, HWND={cdp.hwnd || cdp.mainWindowHandle}) -{' '}
+                {selectedTabObj.title}
+              </span>
             </span>
           ) : cdp.connected && (cdp.hwnd || cdp.mainWindowHandle) ? (
-            <span className="inline-flex items-center gap-2 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800">
-              <span className="h-2 w-2 rounded-full bg-amber-500" />
-              Chrome (PID={cdp.pid}, HWND={cdp.hwnd || cdp.mainWindowHandle}) mở nhưng chưa có tab Google Flow
+            <span className="inline-flex max-w-full items-center gap-2 rounded-full border border-amber-200 bg-amber-50 px-3.5 py-1.5 text-[14px] font-semibold text-amber-800">
+              <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
+              <span className="truncate">
+                Chrome (PID={cdp.pid}, HWND={cdp.hwnd || cdp.mainWindowHandle}) mở nhưng chưa có tab Google Flow
+              </span>
             </span>
           ) : cdp.isGhostProcess || cdp.reason === 'hidden_or_headless_process' ? (
-            <span className="inline-flex items-center gap-2 rounded-full border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-700">
-              <span className="h-2 w-2 rounded-full bg-rose-500" />
-              {cdp.message}
+            <span className="inline-flex max-w-full items-center gap-2 rounded-full border border-rose-200 bg-rose-50 px-3.5 py-1.5 text-[14px] font-semibold text-rose-700">
+              <span className="h-2 w-2 shrink-0 rounded-full bg-rose-500" />
+              <span className="break-words">{cdp.message}</span>
             </span>
           ) : (
-            <span className="inline-flex items-center gap-2 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800">
-              <span className="h-2 w-2 rounded-full bg-amber-500" />
+            <span className="inline-flex items-center gap-2 rounded-full border border-amber-200 bg-amber-50 px-3.5 py-1.5 text-[14px] font-semibold text-amber-800">
+              <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
               Chưa kết nối Chrome (9222)
             </span>
           )}
 
           {selectedTabObj && (
-            <span className="hidden max-w-sm truncate rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 lg:inline-block">
+            <span className="hidden max-w-sm truncate rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[13px] font-medium text-slate-600 lg:inline-block">
               {selectedTabObj.isCollection
                 ? `Thư mục: ${task1.lockedCollectionName || task2.lockedCollectionName || selectedTabObj.collectionName || selectedTabObj.title}`
                 : 'Hãy mở vào 1 thư mục hoặc /edit/ trên Chrome'}
@@ -81,7 +85,7 @@ export const FlowChromeStatusBar: React.FC<FlowChromeStatusBarProps> = ({
               disabled={anyBusy}
               value={selectedTabId}
               onChange={(e) => onSelectTabId(e.target.value)}
-              className="max-w-xs rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-900"
+              className="h-11 max-w-xs rounded-xl border border-slate-200 bg-white px-3 text-[14px] font-medium text-slate-900 focus:border-blue-500 focus:outline-none"
             >
               {cdp.flowTabs.map((t) => (
                 <option key={t.id} value={t.id}>
@@ -92,24 +96,24 @@ export const FlowChromeStatusBar: React.FC<FlowChromeStatusBarProps> = ({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
             onClick={onToggleCdpAdvanced}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600 hover:bg-slate-50"
+            className="inline-flex h-11 items-center justify-center rounded-xl border border-slate-200 bg-white px-3.5 text-[15px] font-semibold text-slate-700 transition hover:bg-slate-50"
             title="Cài đặt cổng CDP & Thông báo"
           >
-            <Settings2 className="h-3.5 w-3.5" />
+            <Settings2 className="h-4 w-4" />
           </button>
 
           <button
             type="button"
             disabled={isCheckingCdp}
             onClick={onCheckCdp}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            className="inline-flex h-11 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-[15px] font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
           >
             <RefreshCw
-              className={`h-3.5 w-3.5 ${isCheckingCdp ? 'animate-spin' : ''}`}
+              className={`h-4 w-4 ${isCheckingCdp ? 'animate-spin' : ''}`}
             />
             Kiểm tra
           </button>
@@ -118,12 +122,12 @@ export const FlowChromeStatusBar: React.FC<FlowChromeStatusBarProps> = ({
             type="button"
             disabled={isLaunchingChrome}
             onClick={onLaunchChrome}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
+            className="inline-flex h-11 items-center gap-2 rounded-xl bg-blue-600 px-4 text-[15px] font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
           >
             {isLaunchingChrome ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
-              <Chrome className="h-3.5 w-3.5" />
+              <Chrome className="h-4 w-4" />
             )}
             Mở Chrome làm việc
           </button>
@@ -131,20 +135,20 @@ export const FlowChromeStatusBar: React.FC<FlowChromeStatusBarProps> = ({
       </div>
 
       {showCdpAdvanced && (
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3 text-xs">
-          <label className="flex items-center gap-2">
-            <span className="text-slate-500">Cổng Chrome CDP:</span>
+        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200/80 pt-3.5 text-[14px]">
+          <label className="flex flex-wrap items-center gap-2.5">
+            <span className="font-medium text-slate-600">Cổng Chrome CDP:</span>
             <input
               type="text"
               value={cdpUrl}
               disabled={anyBusy}
               onChange={(e) => onChangeCdpUrl(e.target.value)}
-              className="w-48 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-900"
+              className="h-10 w-52 rounded-xl border border-slate-200 bg-white px-3 text-[14px] text-slate-900 focus:border-blue-500 focus:outline-none"
             />
           </label>
 
           {selectedTabObj && (
-            <span className="max-w-md truncate font-mono text-[11px] text-slate-500">
+            <span className="max-w-md truncate font-mono text-[13px] text-slate-500">
               {selectedTabObj.url}
             </span>
           )}
@@ -153,10 +157,10 @@ export const FlowChromeStatusBar: React.FC<FlowChromeStatusBarProps> = ({
             <button
               type="button"
               onClick={onEnableNotifications}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1 font-medium text-blue-700 hover:bg-blue-100"
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3.5 text-[14px] font-semibold text-blue-700 transition hover:bg-blue-100"
             >
-              <Bell className="h-3.5 w-3.5" />
-              Bật Desktop Notification
+              <Bell className="h-4 w-4" />
+              Bật thông báo màn hình
             </button>
           )}
         </div>

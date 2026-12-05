@@ -173,16 +173,16 @@ export function NaverMapDistanceModal({
 
         const buildingIcon = L.divIcon({
           className: 'naver-map-custom-pin',
-          html: `<div style="display:flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:9999px;background:#dc2626;color:#fff;font-size:16px;border:3px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,.35);">🏢</div>`,
-          iconSize: [34, 34],
-          iconAnchor: [17, 17],
+          html: `<div style="display:flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:9999px;background:#dc2626;color:#fff;font-size:12px;font-weight:800;border:3px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,.35);">HQ</div>`,
+          iconSize: [36, 36],
+          iconAnchor: [18, 18],
         });
 
         const originMarker = L.marker(originLatLng, { icon: buildingIcon }).addTo(
           map,
         );
         originMarker.bindTooltip(
-          `🏢 Mốc: ${escapeHtml(buildingOrigin.nameEn)}`,
+          `Mốc: ${escapeHtml(buildingOrigin.nameEn)}`,
           { permanent: true, direction: 'top', offset: [0, -14] },
         );
         const originSubHtml =
@@ -223,7 +223,7 @@ export function NaverMapDistanceModal({
 
           const placeIcon = L.divIcon({
             className: 'naver-map-place-pin',
-            html: `<div style="display:flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:9999px;background:${color};color:#fff;font-size:11px;font-weight:700;border:2.5px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.3);">${focusedPlace ? '📍' : idx + 1}</div>`,
+            html: `<div style="display:flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:9999px;background:${color};color:#fff;font-size:11px;font-weight:700;border:2.5px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.3);">${focusedPlace ? 'A' : idx + 1}</div>`,
             iconSize: [28, 28],
             iconAnchor: [14, 14],
           });
@@ -232,7 +232,7 @@ export function NaverMapDistanceModal({
           const distLabel = formatDistLabel(place);
           const walkHtml =
             place.walkingDistanceKm !== undefined
-              ? `🚶 Đi bộ ~${place.walkingDistanceKm} km (~${place.walkingMinutes || 1} phút)`
+              ? `Đi bộ ~${place.walkingDistanceKm} km (~${place.walkingMinutes || 1} phút)`
               : '';
           const dirUrl =
             activeProvider === 'google'
@@ -276,11 +276,11 @@ export function NaverMapDistanceModal({
             ];
             const midIcon = L.divIcon({
               className: 'naver-map-dist-label',
-              html: `<div style="white-space:nowrap;padding:4px 10px;border-radius:9999px;background:#1e3a8a;color:#fff;font-size:11px;font-weight:700;border:2px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.3);transform:translate(-50%,-50%);">📐 ${escapeHtml(distLabel)}</div>`,
+              html: `<div style="white-space:nowrap;padding:4px 10px;border-radius:9999px;background:#1e3a8a;color:#fff;font-size:11px;font-weight:700;border:2px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.3);transform:translate(-50%,-50%);">${escapeHtml(distLabel)}</div>`,
               iconSize: [0, 0],
             });
             L.marker(midPt, { icon: midIcon }).addTo(map);
-            marker.bindTooltip(`📍 ${escapeHtml(place.nameEn)}`, {
+            marker.bindTooltip(`${escapeHtml(place.nameEn)}`, {
               permanent: true,
               direction: 'top',
               offset: [0, -12],
@@ -332,22 +332,22 @@ export function NaverMapDistanceModal({
       onClick={onClose}
     >
       <div
-        className="flex h-[84vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+        className="flex h-[84vh] w-full max-w-5xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-6 py-4">
+          <div className="flex items-center gap-3.5">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-blue-50 text-blue-600">
               <MapIcon className="h-5 w-5" />
             </div>
             <div>
-              <h3 className="text-sm font-bold text-slate-900">
+              <h3 className="text-lg font-bold text-slate-900">
                 {focusedPlace
                   ? `Bản đồ vị trí & Khoảng cách: ${focusedPlace.nameEn}`
                   : `Bản đồ tổng quan các địa điểm quanh ${buildingOrigin.nameEn}`}
               </h3>
-              <p className="text-xs text-slate-500">
+              <p className="text-[14px] text-slate-500">
                 Mốc: <strong>{buildingOrigin.nameEn}</strong>
                 {activeProvider !== 'google' &&
                   buildingOrigin.nameKo &&
@@ -364,7 +364,7 @@ export function NaverMapDistanceModal({
                     {focusedPlace.walkingDistanceKm !== undefined && (
                       <>
                         {' '}
-                        • 🚶 Đi bộ ~{focusedPlace.walkingDistanceKm} km (~
+                        • Đi bộ ~{focusedPlace.walkingDistanceKm} km (~
                         {focusedPlace.walkingMinutes} phút)
                       </>
                     )}
@@ -425,11 +425,11 @@ export function NaverMapDistanceModal({
         </div>
 
         {/* Chú thích */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-5 py-2.5 text-[11px] text-slate-600">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-6 py-3 text-[13px] text-slate-600">
           <div className="flex flex-wrap items-center gap-4">
-            <span className="inline-flex items-center gap-1.5">
+            <span className="inline-flex items-center gap-1.5 font-medium">
               <span className="h-3 w-3 rounded-full bg-red-600" />
-              🏢 Tòa nhà mốc
+              Tòa nhà mốc
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="h-3 w-3 rounded-full bg-emerald-600" />

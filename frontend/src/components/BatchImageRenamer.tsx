@@ -721,7 +721,7 @@ export const BatchImageRenamer: React.FC<BatchImageRenamerProps> = ({
     try {
       const res = await fetchHotelFilesForRenamer(hotelFolder);
       setRootFolderName(res.hotelFolder);
-      setSourceLabel(`Từ backend/downloads: ${res.hotelFolder}`);
+      setSourceLabel(`Từ thư mục đã tải: ${res.hotelFolder}`);
       setSourceHotelFolder(res.hotelFolder);
       setSourceLocalPath(res.outputPath);
       setDiskPathInput(res.outputPath);
@@ -739,7 +739,7 @@ export const BatchImageRenamer: React.FC<BatchImageRenamerProps> = ({
         'error',
         err instanceof Error
           ? err.message
-          : 'Không thể nạp thư mục từ backend/downloads.',
+          : 'Không thể nạp thư mục đã tải.',
       );
     } finally {
       setIsLoadingDiskFolder(false);
@@ -1009,21 +1009,21 @@ export const BatchImageRenamer: React.FC<BatchImageRenamerProps> = ({
       <TaskApiToggleBar workflowKey="step2_folder_translate" />
       <JobExecutionBar
         jobType="batch_renamer"
-        title="Tien trinh Doi ten anh (Async Job)"
+        title="Tiến trình Đổi tên ảnh"
         onJobAction={(msg, lvl) => onNotify?.(lvl || 'info', msg)}
       />
       {/* Input Zone */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <section className="bento-card">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
-              <Sparkles className="h-5 w-5 text-blue-600" />
-              Dịch thư mục Tiếng Anh &amp; Đổi tên ảnh chuẩn (_ai.jpg)
+            <h2 className="flex items-center gap-2.5 text-xl font-bold text-slate-900 sm:text-2xl">
+              <Sparkles className="h-6 w-6 text-blue-600" />
+              Dịch thư mục Tiếng Anh &amp; Đổi tên ảnh (_ai.jpg)
             </h2>
-            <p className="mt-0.5 text-xs text-slate-500">
-              Tự động dịch tên thư mục Hàn / Việt / Nhật / Trung sang Tiếng Anh trước khi đổi tên thư mục &amp; file ảnh.
+            <p className="mt-1 text-base text-slate-500">
+              Tự động dịch tên thư mục sang Tiếng Anh trước khi đổi tên tệp ảnh.
               {sourceLabel && (
-                <span className="ml-2 rounded border border-blue-200 bg-blue-50 px-2 py-0.5 font-medium text-blue-700">
+                <span className="ml-2 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-sm font-semibold text-blue-700">
                   Nguồn: {sourceLabel}
                 </span>
               )}
@@ -1106,7 +1106,7 @@ export const BatchImageRenamer: React.FC<BatchImageRenamerProps> = ({
             </button>
           </div>
 
-          <div className="flex flex-col gap-2 sm:flex-row">
+          <div className="flex flex-col gap-3 sm:flex-row">
             <input
               type="text"
               value={diskPathInput}
@@ -1114,19 +1114,19 @@ export const BatchImageRenamer: React.FC<BatchImageRenamerProps> = ({
               onKeyDown={(e) => {
                 if (e.key === 'Enter') handleLoadFromDiskPath();
               }}
-              placeholder="Nhập đường dẫn thư mục trên máy (VD: D:\Hotels\브라운스위트 부산역)"
-              className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder-slate-400 focus:border-blue-500 focus:outline-none"
+              placeholder="Nhập đường dẫn thư mục trên máy (VD: D:\Hotels\Ten_Khach_San)"
+              className="bento-input flex-1"
             />
             <button
               type="button"
               disabled={!diskPathInput.trim() || isLoadingDiskFolder}
               onClick={handleLoadFromDiskPath}
-              className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
+              className="bento-btn-primary shrink-0"
             >
               {isLoadingDiskFolder ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <Loader2 className="h-5 w-5 animate-spin" />
               ) : (
-                <FolderOpen className="h-3.5 w-3.5" />
+                <FolderOpen className="h-5 w-5" />
               )}
               Nạp từ ổ cứng
             </button>
@@ -1134,9 +1134,9 @@ export const BatchImageRenamer: React.FC<BatchImageRenamerProps> = ({
 
           {downloadedFolders.length > 0 && (
             <div className="mt-3 flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
-                <FolderClock className="h-3.5 w-3.5 text-amber-500" />
-                Chọn nhanh trong backend/downloads:
+              <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-600">
+                <FolderClock className="h-4 w-4 text-blue-600" />
+                Chọn nhanh:
               </span>
               {downloadedFolders.map((item) => (
                 <button
@@ -1161,7 +1161,7 @@ export const BatchImageRenamer: React.FC<BatchImageRenamerProps> = ({
       </section>
 
       {/* Main Controls: Auto-Translate + Auto-Dedup + Collapsible Advanced Naming Formula */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+      <section className="bento-card space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
             <h3 className="text-sm font-bold text-slate-900">
@@ -1303,35 +1303,35 @@ export const BatchImageRenamer: React.FC<BatchImageRenamerProps> = ({
                   <button
                     type="button"
                     onClick={() => setDedupThreshold(92)}
-                    className={`rounded-md border px-2 py-0.5 font-medium transition ${
+                    className={`rounded-lg border px-2.5 py-1 font-semibold transition cursor-pointer ${
                       dedupThreshold === 92
                         ? 'border-blue-600 bg-blue-50 text-blue-700'
                         : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
                     }`}
                   >
-                    🎯 Trùng khít (92%)
+                    Trùng khít (92%)
                   </button>
                   <button
                     type="button"
                     onClick={() => setDedupThreshold(82)}
-                    className={`rounded-md border px-2 py-0.5 font-medium transition ${
+                    className={`rounded-lg border px-2.5 py-1 font-semibold transition cursor-pointer ${
                       dedupThreshold === 82
                         ? 'border-blue-600 bg-blue-50 text-blue-700'
                         : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
                     }`}
                   >
-                    📐 Trùng góc &amp; Cắt cúp (82%)
+                    Trùng góc &amp; Cắt cúp (82%)
                   </button>
                   <button
                     type="button"
                     onClick={() => setDedupThreshold(73)}
-                    className={`rounded-md border px-2 py-0.5 font-medium transition ${
+                    className={`rounded-lg border px-2.5 py-1 font-semibold transition cursor-pointer ${
                       dedupThreshold === 73
                         ? 'border-amber-500 bg-amber-50 text-amber-800'
                         : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
                     }`}
                   >
-                    🔥 Lọc mạnh &quot;Na ná&quot; (73%)
+                    Lọc mạnh gần giống (73%)
                   </button>
                 </div>
               </div>
@@ -1353,10 +1353,10 @@ export const BatchImageRenamer: React.FC<BatchImageRenamerProps> = ({
           <button
             type="button"
             onClick={() => setShowAdvanced((prev) => !prev)}
-            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
+            className="bento-btn-secondary"
           >
-            <Settings2 className="h-3.5 w-3.5 text-slate-500" />
-            <span>⚙️ Tùy chọn nâng cao (Công thức đặt tên &amp; ZIP)</span>
+            <Settings2 className="h-4 w-4 text-slate-500" />
+            <span>Tùy chọn nâng cao (Công thức đặt tên &amp; ZIP)</span>
             <span className="text-slate-400">
               ({folderPrefixFormat} • bắt đầu {formula.startNumber} •{' '}
               {formula.suffix})

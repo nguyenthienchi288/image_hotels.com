@@ -388,15 +388,15 @@ export const ImageToJpgConverter: React.FC<ImageToJpgConverterProps> = ({
   return (
     <div className="space-y-6">
       {/* Dropzone & Folder Input */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <section className="bento-card">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
-              <FileImage className="h-5 w-5 text-blue-600" />
-              Chuyển đổi mọi định dạng ảnh sang .JPG chuẩn
+            <h2 className="flex items-center gap-2.5 text-xl font-bold text-slate-900 sm:text-2xl">
+              <FileImage className="h-6 w-6 text-blue-600" />
+              Chuyển đổi định dạng ảnh sang .JPG chuẩn
             </h2>
-            <p className="mt-0.5 text-xs text-slate-500">
-              Hỗ trợ .avif, .webp, .png, .jpeg, .jfif, .bmp, .gif, .svg, .ico, .tif/.tiff, .heic/.heif — tự xử lý nền trắng &amp; fallback Sharp Backend khi cần.
+            <p className="mt-1 text-base text-slate-500">
+              Hỗ trợ ảnh .avif, .webp, .png, .heic, .tif, .bmp sang định dạng .JPG đồng bộ.
             </p>
           </div>
 
@@ -448,11 +448,11 @@ export const ImageToJpgConverter: React.FC<ImageToJpgConverterProps> = ({
           ) : (
             <FolderUp className="mb-2 h-9 w-9 text-blue-600" />
           )}
-          <p className="text-sm font-semibold text-slate-900">
-            Kéo thả thư mục cha vào đây hoặc bấm để chọn thư mục
+          <p className="text-lg font-bold text-slate-900">
+            Kéo thả thư mục ảnh hoặc bấm để chọn thư mục
           </p>
-          <p className="mt-1 text-xs text-slate-500">
-            Quét đệ quy mọi cấp thư mục con và bỏ qua file ẩn
+          <p className="mt-1 text-base text-slate-500">
+            Quét toàn bộ thư mục con và bỏ qua tệp ẩn
           </p>
         </div>
 
@@ -488,20 +488,20 @@ export const ImageToJpgConverter: React.FC<ImageToJpgConverterProps> = ({
       </section>
 
       {/* Nút thực thi & Tùy chọn nâng cao */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <section className="bento-card">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <button
             type="button"
             onClick={() => setShowAdvanced((prev) => !prev)}
-            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
+            className="bento-btn-secondary"
           >
-            <Settings2 className="h-3.5 w-3.5 text-slate-500" />
-            <span>⚙️ Tùy chọn nâng cao</span>
-            <span className="text-slate-400">(JPEG {quality}%)</span>
+            <Settings2 className="h-4 w-4 text-slate-500" />
+            <span>Tùy chọn nâng cao</span>
+            <span className="text-sm font-normal text-slate-500">(JPEG {quality}%)</span>
             {showAdvanced ? (
-              <ChevronUp className="h-3.5 w-3.5 text-slate-400" />
+              <ChevronUp className="h-4 w-4 text-slate-500" />
             ) : (
-              <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+              <ChevronDown className="h-4 w-4 text-slate-500" />
             )}
           </button>
 
@@ -509,16 +509,16 @@ export const ImageToJpgConverter: React.FC<ImageToJpgConverterProps> = ({
             type="button"
             disabled={sourceFiles.length === 0 || isProcessing}
             onClick={handleProcessAll}
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+            className="bento-btn-primary"
           >
             {isProcessing ? (
               <>
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-5 w-5 animate-spin" />
                 Đang xử lý ({processedCount}/{totalToProcess})
               </>
             ) : (
               <>
-                <Play className="h-4 w-4 fill-current" />
+                <Play className="h-5 w-5 fill-current" />
                 Bắt đầu chuyển sang .JPG
               </>
             )}

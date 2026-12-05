@@ -61,79 +61,74 @@ export interface SingleFlowQuickPreset {
 export const SINGLE_FLOW_QUICK_PRESETS: SingleFlowQuickPreset[] = [
   {
     id: 'general_indoor',
-    labelVi: '🏠 Phòng tổng quát (Tối giản)',
+    labelVi: 'Phòng tổng quát (Tối giản)',
     category: 'other',
     prompt: SINGLE_FLOW_DEFAULT_MINIMALIST_PROMPT,
   },
   {
     id: 'bedroom',
-    labelVi: '🛏️ Phòng ngủ',
+    labelVi: 'Phòng ngủ',
     category: 'bedroom',
     prompt: BEDROOM_RAZOR_FLAT_PROMPT,
   },
   {
     id: 'living_room',
-    labelVi: '🛋️ Phòng khách',
+    labelVi: 'Phòng khách',
     category: 'living_room',
     prompt: `${INDOOR_MINIMALIST_BASE} Balanced wide-angle minimalist hotel living room & suite lounge photograph free of edge distortion. Smooth sofa upholstery cushions neatly while keeping the exact sofa, TV, and essential seating untouched. ${CONDITIONAL_FLAT_BEDDING_RULE} Clear the coffee table, side tables, and shelves so surfaces are completely empty, and leave walls bare without paintings, posters, flowers, or plants. Maintain clean window daylight balanced against warm indoor ambient lights, and Frame the 16:9 widescreen shot naturally.`,
   },
   {
     id: 'bathroom',
-    labelVi: '🛁 Phòng tắm (3200K)',
+    labelVi: 'Phòng tắm (3200K)',
     category: 'bathroom',
     prompt: `${INDOOR_MINIMALIST_BASE} Clean minimalist boutique spa bathroom interior illuminated by soft 3200K warm ceiling and vanity mirror lighting from existing fixtures only. Keep white ceramic porcelain toilets/sinks, plain mirror, glass shower partition, bathtub, marble/stone surfaces, and neatly folded plain towels crisp and spotless, while clearing away shampoo bottles, toothbrush cups, soap dispensers, flowers, candles, and signage from vanity counters. Keep vertical tile grout lines razor-straight without orange cast, physically accurate mirror reflections with zero camera or person reflection, and Frame the 16:9 widescreen shot.`,
   },
   {
     id: 'kitchen',
-    labelVi: '🍳 Nhà bếp',
+    labelVi: 'Nhà bếp',
     category: 'kitchen',
     prompt: `${INDOOR_MINIMALIST_BASE} Clean minimalist suite kitchen & kitchenette photograph highlighting spotless empty stone/laminate countertops, built-in cabinets, induction cooktop, sink faucet, microwave, and refrigerator. Remove all loose cookware, dishes, cups, utensils, condiment bottles, flowers, and countertop clutter so surfaces look crisp and uncluttered. Deliver natural metallic and stone specular reflections without artificial glare, balanced lighting, and Frame the 16:9 widescreen shot squarely.`,
   },
   {
     id: 'dining_area',
-    labelVi: '🍽️ Nhà ăn',
+    labelVi: 'Nhà ăn',
     category: 'dining_area',
     prompt: `${INDOOR_MINIMALIST_BASE} Inviting symmetrical minimalist in-room dining area photograph showcasing the essential dining table, chairs, and surrounding floor/wall architecture with completely clear, empty tabletops and bare unadorned walls (zero floral centerpieces, zero tableware clutter, zero wall pictures). Balance soft indoor warmth and clean window light cleanly, and Frame the 16:9 widescreen shot with crisp focus.`,
   },
   {
     id: 'public_areas',
-    labelVi: '🏛️ Sảnh / Chung',
+    labelVi: 'Sảnh / Chung',
     category: 'public_areas',
     prompt: `${INDOOR_MINIMALIST_BASE} Polished minimalist hotel lobby, reception desk, elevator foyer, or corridor interior photograph showcasing clean polished stone/wood flooring reflections, balanced architectural downlights, tidy core seating, completely clear reception counters and bare walls free of flower arrangements, signage stands, posters, or decorative clutter, straight vertical door frames, and Frame the 16:9 widescreen shot cleanly.`,
   },
   {
     id: 'exterior',
-    labelVi: '🏢 Ngoại thất',
+    labelVi: 'Ngoại thất',
     category: 'exterior',
     prompt: `${EXTERIOR_CAMERA_PREFIX} Architectural hotel exterior facade captured cleanly from street/entrance angle with deep sharp focus across the entire building structure. Keep all authentic building signage, structure, trees, pavement, and entrance geometry in their exact original places. Render clear crisp natural daylight sky, realistic stone/glass/metal facade textures, and Frame the 16:9 widescreen shot with perfectly plumb vertical edges.`,
   },
   {
     id: 'surrounding_views',
-    labelVi: '🌊 View ngoài trời',
+    labelVi: 'View ngoài trời',
     category: 'surrounding_views',
     prompt: `${EXTERIOR_CAMERA_PREFIX} Crisp panoramic outdoor ocean, beach, harbor, bridge, or city skyline view captured with deep edge-to-edge sharpness all the way to the natural horizon. Maintain clear realistic atmosphere and faithful sea/sky colors. STRICTLY keep the pure outdoor scenery — do NOT invent, draw, or overlay any window frame, balcony railing, glass reflection, or curtains over the exterior scene. Frame the 16:9 widescreen shot with a level horizon.`,
   },
 ];
 
 export const FALLBACK_PROMPT_TEMPLATES: PromptTemplateItem[] =
-  SINGLE_FLOW_QUICK_PRESETS.map((p) => {
-    const firstSpace = p.labelVi.indexOf(' ');
-    const icon = firstSpace > 0 ? p.labelVi.slice(0, firstSpace) : '✨';
-    const label = firstSpace > 0 ? p.labelVi.slice(firstSpace + 1) : p.labelVi;
-    return {
-      id: p.id,
-      labelVi: label,
-      icon,
-      categoryKey: p.category,
-      group: 'room_preset',
-      defaultPrompt: p.prompt,
-      prompt: p.prompt,
-      isBuiltIn: true,
-      isQuickPreset: true,
-      isModified: false,
-      updatedAt: 0,
-    };
-  });
+  SINGLE_FLOW_QUICK_PRESETS.map((p) => ({
+    id: p.id,
+    labelVi: p.labelVi,
+    icon: '',
+    categoryKey: p.category,
+    group: 'room_preset',
+    defaultPrompt: p.prompt,
+    prompt: p.prompt,
+    isBuiltIn: true,
+    isQuickPreset: true,
+    isModified: false,
+    updatedAt: 0,
+  }));
 
 export interface PromptQuickSnippet {
   id: string;

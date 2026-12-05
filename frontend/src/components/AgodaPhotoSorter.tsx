@@ -22,7 +22,9 @@ import {
   Square,
   Star,
   Terminal,
+  Trash2,
 } from 'lucide-react';
+import { BentoSegmentedTabs, stripEmojis } from './bento/BentoPrimitives';
 import {
   checkAgodaSorterCdp,
   clearAgodaSorterCache,
@@ -561,7 +563,7 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
           onNotify(
             'success',
             `Đã đối chiếu khớp ${exactAudit}/${totalAudit} vị trí trên Agoda (Ảnh chính #1: ${
-              nextState.mainPhotoExactMatch ? 'CÓ ✅' : 'KHÔNG ❌'
+              nextState.mainPhotoExactMatch ? 'CÓ' : 'CHƯA'
             })!`,
           );
         }
@@ -911,7 +913,7 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
         ? computeClientRoomRankedOrder(updated, roomTierOrder)
         : computeClientRankedOrder(updated, tierOrder);
     });
-    onNotify('success', 'Đã ghim ảnh làm ⭐ Ảnh chính (#1)!');
+    onNotify('success', 'Đã ghim ảnh làm Ảnh chính (#1)!');
   };
 
   const handleDropPhotoOnTarget = (targetId: string) => {
@@ -1017,248 +1019,252 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
   }, [sorterState]);
 
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 max-w-full space-y-6">
       <TaskApiToggleBar workflowKey="tool_agoda_sorter_audit" />
       <JobExecutionBar
         jobType={activeToolTab === 'bedding_audit' ? 'bedding_auditor' : 'agoda_sorter'}
         title={
           activeToolTab === 'bedding_audit'
-            ? 'Tien trinh Kiem tra Ga giuong Agoda'
-            : 'Tien trinh Sap xep anh Agoda'
+            ? 'Tiến trình Kiểm tra Ga giường Agoda'
+            : 'Tiến trình Sắp xếp ảnh Agoda'
         }
         active={isBusy}
         onJobAction={(msg, lvl) => onNotify?.(lvl || 'info', msg)}
       />
+
       {/* BỘ CHUYỂN 2 SUB-TAB ĐỘC LẬP */}
-      <div className="flex flex-wrap gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm">
-        <button
-          type="button"
-          onClick={() => setActiveToolTab('sort_7_tiers')}
-          className={`flex-1 min-w-[240px] rounded-xl px-4 py-2.5 text-left text-xs font-bold transition cursor-pointer ${
-            activeToolTab === 'sort_7_tiers'
-              ? 'bg-rose-600 text-white shadow-xs'
-              : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
-          }`}
-        >
-          ↕️ Sắp xếp thứ tự 7 tầng
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveToolTab('bedding_audit')}
-          className={`flex-1 min-w-[240px] rounded-xl px-4 py-2.5 text-left text-xs font-bold transition cursor-pointer ${
-            activeToolTab === 'bedding_audit'
-              ? 'bg-indigo-600 text-white shadow-xs'
-              : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
-          }`}
-        >
-          🛏️ Kiểm tra Ga Giường Nhăn (Ảnh trong Phòng)
-        </button>
-      </div>
+      <BentoSegmentedTabs
+        value={activeToolTab}
+        onChange={(id) => setActiveToolTab(id as 'sort_7_tiers' | 'bedding_audit')}
+        options={[
+          {
+            id: 'sort_7_tiers',
+            label: 'Sắp xếp thứ tự 7 tầng',
+          },
+          {
+            id: 'bedding_audit',
+            label: 'Kiểm tra ga giường nhăn',
+          },
+        ]}
+      />
 
       {/* TAB 1: Sắp xếp thứ tự 7 tầng */}
-      <div className={activeToolTab === 'sort_7_tiers' ? 'block space-y-5' : 'hidden'}>
-      {/* 1. KẾT NỐI CHROME PORT 9222 & QUÉT TRANG AGODA EXTRANET */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
-              <ArrowUpDown className="h-5 w-5 text-rose-600" />
-              <span>🏨 Sắp xếp ảnh Agoda Extranet tự động (7 Tầng Từ Ngoài Vào Trong)</span>
-            </h2>
-            <p className="mt-0.5 text-xs text-slate-500">
-              Dùng chung Chrome Port 9222 (không đóng tab Google Flow). Tuyệt đối không bấm xóa ảnh để giữ nguyên 100% liên kết thẻ phòng.
-            </p>
-          </div>
+      <div className={activeToolTab === 'sort_7_tiers' ? 'block space-y-6' : 'hidden'}>
+      {/* 1. KẾT NỐI CHROME PORT 9222 & QUÉT TRANG AGODA EXTRANET (12-COL BENTO) */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <section className="bento-card flex flex-col justify-between gap-5 lg:col-span-8">
+          <div className="space-y-4">
+            <div>
+              <h2 className="flex items-center gap-2.5 text-xl font-bold tracking-tight text-slate-900">
+                <ArrowUpDown className="h-5 w-5 shrink-0 text-blue-600" />
+                <span>Sắp xếp ảnh Agoda Extranet tự động (7 Tầng Từ Ngoài Vào Trong)</span>
+              </h2>
+              <p className="mt-1 text-[15px] text-slate-500">
+                Dùng chung Chrome Port 9222 (không đóng tab Google Flow). Tuyệt đối không xóa ảnh để giữ nguyên liên kết thẻ phòng.
+              </p>
+            </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <span
-              className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${
-                cdp.connected && (cdp.hwnd || cdp.mainWindowHandle)
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                  : cdp.isGhostProcess ||
-                      cdp.reason === 'hidden_or_headless_process'
-                    ? 'border-rose-200 bg-rose-50 text-rose-700'
-                    : 'border-amber-200 bg-amber-50 text-amber-800'
-              }`}
-            >
-              <Chrome className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">
-                {cdp.connected && (cdp.hwnd || cdp.mainWindowHandle)
-                  ? `CDP 9222 OK (PID=${cdp.pid}, HWND=${cdp.hwnd || cdp.mainWindowHandle} • ${cdp.agodaTabs.length} tab Agoda)`
-                  : cdp.isGhostProcess ||
-                      cdp.reason === 'hidden_or_headless_process'
-                    ? cdp.message
-                    : 'Chưa nối Chrome 9222'}
-              </span>
-            </span>
-
-            <button
-              type="button"
-              disabled={launchingChrome || isBusy}
-              onClick={handleLaunchChrome}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer disabled:opacity-50"
-            >
-              {launchingChrome ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Chrome className="h-3.5 w-3.5" />
-              )}
-              Mở Chrome làm việc
-            </button>
-
-            <button
-              type="button"
-              disabled={checkingCdp || isBusy}
-              onClick={handleCheckCdp}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${checkingCdp ? 'animate-spin' : ''}`}
+            <div>
+              <label className="mb-2 block text-[15px] font-bold text-slate-800">
+                Link trang ảnh Agoda Extranet
+              </label>
+              <input
+                type="url"
+                value={agodaUrl}
+                disabled={isBusy}
+                onChange={(e) => handleUrlInputChange(e.target.value)}
+                placeholder="Dán link trang ảnh Agoda Extranet (VD: https://portal.agoda.com/vi-vn/app/setting/photos/99795917)"
+                className="bento-input w-full h-14 font-mono text-base"
               />
-              Kiểm tra lại
-            </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={handleScanAndRank}
+                className="bento-btn-primary cursor-pointer"
+              >
+                {sorterState.status === 'scanning' ||
+                sorterState.status === 'ranking' ? (
+                  <Loader2 className="h-5 w-5 animate-spin" />
+                ) : (
+                  <Search className="h-5 w-5" />
+                )}
+                1. Quét &amp; Phân tích thứ tự bằng AI
+              </button>
+
+              <button
+                type="button"
+                disabled={!cdp.connected || isBusy}
+                onClick={handleCaptureActiveAgodaTab}
+                title="Lấy URL từ tab portal.agoda.com đang mở trên Chrome Port 9222"
+                className="bento-btn-secondary h-14 px-4 text-[15px] cursor-pointer"
+              >
+                <Pin className="h-4 w-4 text-blue-600" />
+                Lấy link tab Agoda đang mở
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowKeyPoolModal(true)}
+                className="bento-btn-secondary h-14 px-4 text-[15px] cursor-pointer"
+                title="Quản lý Pool 6 API Keys & theo dõi Ma trận Cân bằng tải"
+              >
+                <KeyRound className="h-4 w-4 text-indigo-600" />
+                {poolBanner ? stripEmojis(poolBanner) : 'Quản lý 6 API Keys'}
+              </button>
+            </div>
           </div>
-        </div>
 
-        {/* Ô nhập Link trang ảnh Agoda + Nút lấy link tab đang mở + Nút Quét AI */}
-        <div className="flex flex-col gap-2.5 lg:flex-row">
-          <div className="flex flex-1 gap-2">
-            <input
-              type="url"
-              value={agodaUrl}
-              disabled={isBusy}
-              onChange={(e) => handleUrlInputChange(e.target.value)}
-              placeholder="Dán link trang ảnh Agoda Extranet (VD: https://portal.agoda.com/vi-vn/app/setting/photos/99795917)"
-              className="flex-1 rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 font-mono text-xs text-slate-900 focus:border-rose-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-rose-500/20"
-            />
-            <button
-              type="button"
-              disabled={!cdp.connected || isBusy}
-              onClick={handleCaptureActiveAgodaTab}
-              title="Lấy URL từ tab portal.agoda.com đang mở trên Chrome Port 9222"
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100 cursor-pointer disabled:opacity-50"
-            >
-              <Pin className="h-3.5 w-3.5" />
-              📌 Lấy link tab Agoda đang mở
-            </button>
-          </div>
+          {sorterState.status === 'login_required' && (
+            <div className="flex items-start gap-2.5 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-[15px] text-amber-950">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+              <div>
+                <p className="font-bold">Cần đăng nhập Agoda Extranet trên Chrome Port 9222</p>
+                <p className="mt-0.5 text-[14px] text-amber-900">
+                  Vui lòng đăng nhập tài khoản Agoda 1 lần ngay trong cửa sổ Chrome làm việc, mở trang <b>Quản lý Ảnh &rarr; Mọi ảnh</b> rồi bấm lại nút <b>1. Quét &amp; Phân tích thứ tự bằng AI</b>.
+                </p>
+              </div>
+            </div>
+          )}
+        </section>
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setShowKeyPoolModal(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
-              title="Quản lý Pool 6 API Keys & theo dõi Ma trận Cân bằng tải"
-            >
-              <KeyRound className="h-3.5 w-3.5 text-indigo-600" />
-              {poolBanner ? `🔑 ${poolBanner}` : '🔑 Quản lý 6 API Keys'}
-            </button>
-
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={handleScanAndRank}
-              className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-rose-700 cursor-pointer disabled:opacity-50"
-            >
-              {sorterState.status === 'scanning' ||
-              sorterState.status === 'ranking' ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Search className="h-4 w-4" />
-              )}
-              🔍 1. Quét &amp; Phân tích thứ tự bằng AI
-            </button>
-          </div>
-        </div>
-
-        {(urlPropertyId || sorterState.propertyId) && (
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1 font-bold text-indigo-900">
-                🏨 Mã khách sạn đang kết nối: #
-                {sorterState.propertyId || urlPropertyId}
-                {sorterState.hotelTitle ? ` — ${sorterState.hotelTitle}` : ''}
-              </span>
+        <section className="bento-card flex flex-col justify-between gap-4 lg:col-span-4">
+          <div className="space-y-3">
+            <div className="text-[13px] font-bold uppercase tracking-wider text-slate-400">
+              Mã khách sạn kết nối
+            </div>
+            <div className="rounded-2xl border border-slate-200/80 bg-slate-50/80 p-4">
+              <div className="text-3xl font-extrabold tracking-tight text-slate-900 tabular-nums">
+                {sorterState.propertyId || urlPropertyId
+                  ? `#${sorterState.propertyId || urlPropertyId}`
+                  : '#---'}
+              </div>
+              <div className="mt-1 truncate text-[15px] font-semibold text-slate-600">
+                {sorterState.hotelTitle || 'Chưa nạp thông tin khách sạn'}
+              </div>
               {urlPropertyId &&
                 sorterState.propertyId &&
                 urlPropertyId !== sorterState.propertyId && (
-                  <span className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 font-semibold text-amber-900">
-                    <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
-                    Link vừa đổi sang #{urlPropertyId} — bấm Quét lại để nạp ảnh mới
-                  </span>
+                  <div className="mt-2 inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-[13px] font-semibold text-amber-900">
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                    Link vừa đổi sang #{urlPropertyId} — bấm Quét lại
+                  </div>
                 )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 cursor-pointer select-none">
-                <input
-                  type="checkbox"
+            <div className="space-y-2">
+              <span
+                className={`inline-flex w-full items-center gap-2 rounded-2xl border px-3.5 py-2.5 text-[14px] font-semibold ${
+                  cdp.connected && (cdp.hwnd || cdp.mainWindowHandle)
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                    : cdp.isGhostProcess ||
+                        cdp.reason === 'hidden_or_headless_process'
+                      ? 'border-rose-200 bg-rose-50 text-rose-700'
+                      : 'border-amber-200 bg-amber-50 text-amber-800'
+                }`}
+              >
+                <Chrome className="h-4 w-4 shrink-0" />
+                <span className="truncate">
+                  {cdp.connected && (cdp.hwnd || cdp.mainWindowHandle)
+                    ? `CDP 9222 OK (${cdp.agodaTabs.length} tab Agoda)`
+                    : cdp.isGhostProcess ||
+                        cdp.reason === 'hidden_or_headless_process'
+                      ? stripEmojis(cdp.message || '')
+                      : 'Chưa nối Chrome 9222'}
+                </span>
+              </span>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={launchingChrome || isBusy}
+                  onClick={handleLaunchChrome}
+                  className="bento-btn-dark h-11 px-3 text-[14px] cursor-pointer disabled:opacity-50"
+                >
+                  {launchingChrome ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Chrome className="h-4 w-4" />
+                  )}
+                  Mở Chrome
+                </button>
+
+                <button
+                  type="button"
+                  disabled={checkingCdp || isBusy}
+                  onClick={handleCheckCdp}
+                  className="bento-btn-secondary h-11 px-3 text-[14px] cursor-pointer"
+                >
+                  <RefreshCw
+                    className={`h-4 w-4 ${checkingCdp ? 'animate-spin' : ''}`}
+                  />
+                  Kiểm tra
+                </button>
+              </div>
+            </div>
+
+            {cdp.agodaTabs.length > 1 && (
+              <div>
+                <label className="mb-1 block text-[13px] font-bold text-slate-600">
+                  Tab Agoda đang mở
+                </label>
+                <select
+                  value={selectedTabId}
                   disabled={isBusy}
-                  checked={forceReanalyze}
-                  onChange={(e) => setForceReanalyze(e.target.checked)}
-                  className="h-3.5 w-3.5 rounded border-slate-300 text-rose-600 focus:ring-rose-500"
-                />
-                Xóa cache &amp; phân tích lại từ đầu
-              </label>
+                  onChange={(e) => setSelectedTabId(e.target.value)}
+                  className="bento-select h-11 text-[14px]"
+                >
+                  {cdp.agodaTabs.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.title} ({t.propertyId || 'Extranet'})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2 border-t border-slate-100 pt-3">
+            <label className="inline-flex w-full cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[14px] font-medium text-slate-700 select-none">
+              <input
+                type="checkbox"
+                disabled={isBusy}
+                checked={forceReanalyze}
+                onChange={(e) => setForceReanalyze(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              />
+              Xóa cache &amp; phân tích lại từ đầu
+            </label>
+            {(urlPropertyId || sorterState.propertyId) && (
               <button
                 type="button"
                 disabled={clearingCache || isBusy}
                 onClick={handleClearCache}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-[14px] font-semibold text-slate-700 transition hover:bg-slate-50 cursor-pointer disabled:opacity-50"
                 title="Xóa cache AI đã lưu trên đĩa của khách sạn này"
               >
                 {clearingCache ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
+                  <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
-                  <span>🗑️</span>
+                  <Trash2 className="h-4 w-4 text-slate-500" />
                 )}
                 Xóa cache KS này
               </button>
-            </div>
+            )}
           </div>
-        )}
-
-        {cdp.agodaTabs.length > 1 && (
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="font-semibold text-slate-600">
-              Tab Agoda đang mở:
-            </span>
-            <select
-              value={selectedTabId}
-              disabled={isBusy}
-              onChange={(e) => setSelectedTabId(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs"
-            >
-              {cdp.agodaTabs.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.title} ({t.propertyId || 'Extranet'})
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
-
-        {sorterState.status === 'login_required' && (
-          <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-            <div>
-              <p className="font-bold">Cần đăng nhập Agoda Extranet trên Chrome Port 9222</p>
-              <p className="mt-0.5 text-amber-900">
-                Vui lòng đăng nhập tài khoản Agoda 1 lần ngay trong cửa sổ Chrome làm việc, mở trang <b>Quản lý Ảnh → Mọi ảnh</b> rồi bấm lại nút <b>🔍 1. Quét &amp; Phân tích thứ tự bằng AI</b>.
-              </p>
-            </div>
-          </div>
-        )}
-      </section>
+        </section>
+      </div>
 
       {/* THANH CHUYỂN KHU VỰC (KHÔNG TRỘN LẪN ẢNH CƠ SỞ LƯU TRÚ VÀ HẠNG PHÒNG) */}
       {sections.length > 0 && (
-        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-2.5">
+        <section className="bento-card-compact space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs font-bold text-slate-900">
-              📂 Chọn Khu vực ảnh riêng biệt trên Agoda (TUYỆT ĐỐI không kéo xuyên giữa 2 khung khác nhau)
+            <h3 className="text-base font-bold text-slate-900">
+              Chọn Khu vực ảnh riêng biệt trên Agoda (không kéo xuyên khung)
             </h3>
-            <span className="text-[11px] font-medium text-slate-500">
+            <span className="text-[14px] font-medium text-slate-500">
               Tìm thấy {sections.length} khu vực riêng • Tổng{' '}
               {sections.reduce(
                 (acc, s) => acc + Math.max(s.photos.length, s.expectedCount || 0),
@@ -1268,7 +1274,7 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
             </span>
           </div>
 
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-2.5">
             {sections.map((sec) => {
               const isActive = sec.sectionId === activeSection?.sectionId;
               const isProp = sec.kind === 'property';
@@ -1280,21 +1286,21 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
                   type="button"
                   disabled={isBusy}
                   onClick={() => handleSwitchSection(sec.sectionId)}
-                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition cursor-pointer disabled:opacity-60 ${
+                  className={`inline-flex h-11 items-center gap-2 rounded-2xl border px-4 text-[14px] font-bold transition cursor-pointer disabled:opacity-60 ${
                     isActive
-                      ? 'border-rose-600 bg-rose-600 text-white shadow-xs'
+                      ? 'border-blue-600 bg-blue-600 text-white shadow-xs'
                       : isProp
                         ? 'border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100'
                         : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
                   }`}
                 >
                   {isProp ? (
-                    <Building2 className="h-3.5 w-3.5 shrink-0" />
+                    <Building2 className="h-4 w-4 shrink-0" />
                   ) : (
-                    <BedDouble className="h-3.5 w-3.5 shrink-0" />
+                    <BedDouble className="h-4 w-4 shrink-0" />
                   )}
                   <span>
-                    {isProp ? '🏢 Khu vực: ' : ''}
+                    {isProp ? 'Khu vực: ' : ''}
                     {sec.sectionTitle}
                     {/\(\s*\d+\s*\)$/.test(sec.sectionTitle)
                       ? ''
@@ -1302,7 +1308,7 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
                   </span>
                   {!sec.aiRanked && (
                     <span
-                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                      className={`rounded-lg px-2 py-0.5 text-[12px] font-semibold ${
                         isActive
                           ? 'bg-white/20 text-white'
                           : 'bg-white text-slate-500 border border-slate-200'
@@ -1317,18 +1323,18 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
           </div>
 
           {activeSection && isRoomSection && !activeSection.aiRanked && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-200 bg-indigo-50/70 px-4 py-3 text-[15px]">
               <span className="font-semibold text-indigo-950">
-                Hạng phòng <b>{activeSection.sectionTitle}</b> chưa chạy AI xếp hạng (Phòng ngủ rộng làm Ảnh chính phòng → Phòng khách/Bếp → View → Phòng tắm cuối).
+                Hạng phòng <b>{activeSection.sectionTitle}</b> chưa chạy AI xếp hạng (Phòng ngủ rộng làm Ảnh chính phòng &rarr; Phòng khách/Bếp &rarr; View &rarr; Phòng tắm cuối).
               </span>
               <button
                 type="button"
                 disabled={isBusy}
                 onClick={handleRankActiveRoomSection}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-indigo-700 cursor-pointer disabled:opacity-50"
+                className="inline-flex h-11 items-center gap-2 rounded-xl bg-indigo-600 px-4 text-[14px] font-bold text-white hover:bg-indigo-700 cursor-pointer disabled:opacity-50"
               >
-                <Sparkles className="h-3.5 w-3.5" />
-                🤖 Phân tích AI cho hạng phòng này
+                <Sparkles className="h-4 w-4" />
+                Phân tích AI cho hạng phòng này
               </button>
             </div>
           )}
@@ -1336,13 +1342,13 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
       )}
 
       {/* 2. THANH TÙY CHỈNH THỨ TỰ ƯU TIÊN (7 TẦNG CƠ SỞ LƯU TRÚ HOẶC 4 TẦNG HẠNG PHÒNG) */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+      <section className="bento-card-compact space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="text-xs font-bold text-slate-900">
+            <h3 className="text-lg font-bold text-slate-900">
               {isRoomSection
-                ? '🛏️ Thứ tự ưu tiên Hạng phòng (4 Tầng: Phòng ngủ rộng làm #1 → Phòng khách/Bếp → View → Phòng tắm cuối)'
-                : '🎯 Thứ tự ưu tiên 7 Tầng Ảnh cơ sở lưu trú (kéo thả hoặc bấm mũi tên để đảo vị trí)'}
+                ? 'Thứ tự ưu tiên Hạng phòng (4 Tầng: Phòng ngủ rộng làm #1 -> Phòng khách/Bếp -> View -> Phòng tắm cuối)'
+                : 'Thứ tự ưu tiên 7 Tầng Ảnh cơ sở lưu trú (kéo thả hoặc bấm mũi tên để đảo vị trí)'}
             </h3>
           </div>
           <button
@@ -1353,15 +1359,15 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
                 ? applyRoomTierOrderUpdate([...DEFAULT_ROOM_TIER_ORDER])
                 : applyTierOrderUpdate([...DEFAULT_TIER_ORDER])
             }
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+            className="bento-btn-secondary h-10 px-3.5 text-[14px] cursor-pointer"
           >
-            <RotateCcw className="h-3 w-3" />
-            {isRoomSection ? '↺ Mặc định 4 tầng phòng' : '↺ Mặc định 7 tầng'}
+            <RotateCcw className="h-3.5 w-3.5" />
+            {isRoomSection ? 'Mặc định 4 tầng phòng' : 'Mặc định 7 tầng'}
           </button>
         </div>
 
         {!isRoomSection ? (
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-7">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             {tierOrder.map((tKey, idx) => {
               const meta = TIER_META[tKey];
               const count = tierCounts[tKey] || 0;
@@ -1382,40 +1388,42 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
                     setDraggedTierIdx(null);
                     applyTierOrderUpdate(copy);
                   }}
-                  className={`flex flex-col justify-between rounded-xl border p-2.5 text-xs transition select-none ${meta.chipBg} ${
-                    draggedTierIdx === idx ? 'opacity-50 ring-2 ring-rose-400' : ''
+                  className={`flex flex-col justify-between rounded-2xl border p-4 transition select-none ${meta.chipBg} ${
+                    draggedTierIdx === idx ? 'opacity-50 ring-2 ring-blue-400' : ''
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-1">
-                    <span className="inline-flex items-center gap-1 font-bold text-slate-900">
-                      <GripVertical className="h-3.5 w-3.5 shrink-0 text-slate-400 cursor-grab" />
-                      <span>Ưu tiên #{idx + 1}</span>
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5">
+                      <GripVertical className="h-4 w-4 shrink-0 text-slate-400 cursor-grab" />
+                      <span className="text-2xl font-extrabold text-blue-600 tabular-nums">
+                        {String(idx + 1).padStart(2, '0')}
+                      </span>
                     </span>
-                    <span className="rounded-full bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-700 border border-slate-200">
-                      {count}
+                    <span className="rounded-full border border-slate-200 bg-white px-2.5 py-0.5 font-mono text-[13px] font-bold text-slate-700 tabular-nums">
+                      {count} ảnh
                     </span>
                   </div>
-                  <div className="mt-1 font-semibold text-slate-800 leading-snug">
+                  <div className="mt-2 text-[15px] font-bold text-slate-900 leading-snug">
                     {meta.shortLabelVi}
                   </div>
-                  <div className="mt-2 flex items-center justify-between gap-1 border-t border-black/5 pt-1.5">
+                  <div className="mt-3 flex items-center justify-between gap-1 border-t border-black/5 pt-2.5">
                     <button
                       type="button"
                       disabled={isBusy || idx === 0}
                       onClick={() => moveTier(idx, -1)}
-                      className="rounded border border-slate-300 bg-white p-1 text-slate-600 hover:bg-slate-100 cursor-pointer disabled:opacity-30"
+                      className="rounded-xl border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100 cursor-pointer disabled:opacity-30"
                       title="Ưu tiên sớm hơn"
                     >
-                      <ArrowLeft className="h-3 w-3" />
+                      <ArrowLeft className="h-4 w-4" />
                     </button>
                     <button
                       type="button"
                       disabled={isBusy || idx === tierOrder.length - 1}
                       onClick={() => moveTier(idx, 1)}
-                      className="rounded border border-slate-300 bg-white p-1 text-slate-600 hover:bg-slate-100 cursor-pointer disabled:opacity-30"
+                      className="rounded-xl border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100 cursor-pointer disabled:opacity-30"
                       title="Ưu tiên muộn hơn"
                     >
-                      <ArrowRight className="h-3 w-3" />
+                      <ArrowRight className="h-4 w-4" />
                     </button>
                   </div>
                 </div>
@@ -1423,7 +1431,7 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
             })}
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             {roomTierOrder.map((rtKey, idx) => {
               const meta = ROOM_TIER_META[rtKey];
               const count = roomTierCounts[rtKey] || 0;
@@ -1447,42 +1455,44 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
                     setDraggedRoomTierIdx(null);
                     applyRoomTierOrderUpdate(copy);
                   }}
-                  className={`flex flex-col justify-between rounded-xl border p-2.5 text-xs transition select-none ${meta.chipBg} ${
+                  className={`flex flex-col justify-between rounded-2xl border p-4 transition select-none ${meta.chipBg} ${
                     draggedRoomTierIdx === idx
-                      ? 'opacity-50 ring-2 ring-rose-400'
+                      ? 'opacity-50 ring-2 ring-blue-400'
                       : ''
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-1">
-                    <span className="inline-flex items-center gap-1 font-bold text-slate-900">
-                      <GripVertical className="h-3.5 w-3.5 shrink-0 text-slate-400 cursor-grab" />
-                      <span>Ưu tiên #{idx + 1}</span>
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5">
+                      <GripVertical className="h-4 w-4 shrink-0 text-slate-400 cursor-grab" />
+                      <span className="text-2xl font-extrabold text-blue-600 tabular-nums">
+                        {String(idx + 1).padStart(2, '0')}
+                      </span>
                     </span>
-                    <span className="rounded-full bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-700 border border-slate-200">
-                      {count}
+                    <span className="rounded-full border border-slate-200 bg-white px-2.5 py-0.5 font-mono text-[13px] font-bold text-slate-700 tabular-nums">
+                      {count} ảnh
                     </span>
                   </div>
-                  <div className="mt-1 font-semibold text-slate-800 leading-snug">
+                  <div className="mt-2 text-[15px] font-bold text-slate-900 leading-snug">
                     {meta.shortLabelVi}
                   </div>
-                  <div className="mt-2 flex items-center justify-between gap-1 border-t border-black/5 pt-1.5">
+                  <div className="mt-3 flex items-center justify-between gap-1 border-t border-black/5 pt-2.5">
                     <button
                       type="button"
                       disabled={isBusy || idx === 0}
                       onClick={() => moveRoomTier(idx, -1)}
-                      className="rounded border border-slate-300 bg-white p-1 text-slate-600 hover:bg-slate-100 cursor-pointer disabled:opacity-30"
+                      className="rounded-xl border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100 cursor-pointer disabled:opacity-30"
                       title="Ưu tiên sớm hơn"
                     >
-                      <ArrowLeft className="h-3 w-3" />
+                      <ArrowLeft className="h-4 w-4" />
                     </button>
                     <button
                       type="button"
                       disabled={isBusy || idx === roomTierOrder.length - 1}
                       onClick={() => moveRoomTier(idx, 1)}
-                      className="rounded border border-slate-300 bg-white p-1 text-slate-600 hover:bg-slate-100 cursor-pointer disabled:opacity-30"
+                      className="rounded-xl border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100 cursor-pointer disabled:opacity-30"
                       title="Ưu tiên muộn hơn"
                     >
-                      <ArrowRight className="h-3 w-3" />
+                      <ArrowRight className="h-4 w-4" />
                     </button>
                   </div>
                 </div>
@@ -1493,18 +1503,18 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
       </section>
 
       {/* 3. THANH THỰC THI & TIẾN ĐỘ REAL-TIME */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+      <section className="bento-card-compact space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-3">
             {!isBusy ? (
               <button
                 type="button"
                 disabled={previewPhotos.length === 0}
                 onClick={handleApplyToAgoda}
-                className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-emerald-700 cursor-pointer disabled:opacity-50"
+                className="inline-flex h-13 items-center gap-2 rounded-2xl bg-emerald-600 px-6 text-base font-bold text-white shadow-sm hover:bg-emerald-700 cursor-pointer disabled:opacity-50"
               >
-                <Rocket className="h-4 w-4" />
-                🚀 2. Tự động Sắp xếp{' '}
+                <Rocket className="h-5 w-5" />
+                2. Tự động Sắp xếp{' '}
                 {activeSection
                   ? `"${activeSection.sectionTitle}"`
                   : 'lên Agoda Extranet'}{' '}
@@ -1514,22 +1524,22 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
               <button
                 type="button"
                 onClick={handleStop}
-                className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-rose-700 cursor-pointer"
+                className="inline-flex h-13 items-center gap-2 rounded-2xl bg-rose-600 px-6 text-base font-bold text-white shadow-sm hover:bg-rose-700 cursor-pointer"
               >
                 <Square className="h-4 w-4 fill-current" />
-                ⏹ Dừng an toàn
+                Dừng an toàn
               </button>
             )}
 
             {previewPhotos.length > 0 && (
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-semibold text-slate-700">
+              <div className="flex flex-wrap items-center gap-2 text-[14px]">
+                <span className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 font-semibold text-slate-700">
                   Khung này: {previewPhotos.length} ảnh • Cần đổi: {movedCount}{' '}
                   ảnh
                 </span>
                 {sorterState.auditTotalCount > 0 && (
                   <span
-                    className={`rounded-lg border px-2.5 py-1 font-semibold ${
+                    className={`rounded-xl border px-3 py-1.5 font-semibold ${
                       sorterState.exactMatchesCount ===
                         sorterState.auditTotalCount &&
                       sorterState.mainPhotoExactMatch
@@ -1537,40 +1547,40 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
                         : 'border-amber-200 bg-amber-50 text-amber-900'
                     }`}
                   >
-                    🎯 Đối chiếu Agoda: Khớp {sorterState.exactMatchesCount}/
+                    Đối chiếu Agoda: Khớp {sorterState.exactMatchesCount}/
                     {sorterState.auditTotalCount} (Ảnh #1:{' '}
-                    {sorterState.mainPhotoExactMatch ? 'CÓ ✅' : 'KHÔNG ❌'})
+                    {sorterState.mainPhotoExactMatch ? 'CÓ' : 'CHƯA'})
                   </span>
                 )}
                 {sorterState.cacheHitsCount + sorterState.cacheMissesCount > 0 && (
-                  <span className="rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1 font-semibold text-teal-900">
-                    💾 Cache: {sorterState.cacheHitsCount} dùng lại •{' '}
+                  <span className="rounded-xl border border-teal-200 bg-teal-50 px-3 py-1.5 font-semibold text-teal-900">
+                    Cache: {sorterState.cacheHitsCount} dùng lại •{' '}
                     {sorterState.cacheMissesCount} mới
                   </span>
                 )}
                 {sorterState.skippedTailCount > 0 && (
-                  <span className="rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 font-semibold text-sky-900">
-                    ⚡ Bỏ qua {sorterState.skippedTailCount} ảnh cuối
+                  <span className="rounded-xl border border-sky-200 bg-sky-50 px-3 py-1.5 font-semibold text-sky-900">
+                    Bỏ qua {sorterState.skippedTailCount} ảnh cuối
                   </span>
                 )}
                 {typeof sorterState.elapsedMs === 'number' &&
                   sorterState.elapsedMs > 0 && (
-                    <span className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-mono font-bold text-slate-700">
-                      ⏱️ {(sorterState.elapsedMs / 1000).toFixed(1)}s
+                    <span className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 font-mono font-bold text-slate-700">
+                      {(sorterState.elapsedMs / 1000).toFixed(1)}s
                     </span>
                   )}
                 {sorterState.modelsUsed.length > 0 && (
-                  <span className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 font-semibold text-indigo-800">
+                  <span className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-semibold text-indigo-800">
                     AI: {sorterState.modelsUsed.join(', ')}
                   </span>
                 )}
                 {sorterState.applyMethod !== 'none' && (
-                  <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-bold text-emerald-800">
+                  <span className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 font-bold text-emerald-800">
                     {sorterState.applyMethod === 'api_replay'
-                      ? '⚡ Tầng A: API Replay'
+                      ? 'Tầng A: API Replay'
                       : sorterState.applyMethod === 'main_photo_only'
-                        ? '⭐ Cập nhật Ảnh chính (#1)'
-                        : '🖱️ Tầng B: Kéo thả cảm biến'}
+                        ? 'Cập nhật Ảnh chính (#1)'
+                        : 'Tầng B: Kéo thả cảm biến'}
                   </span>
                 )}
               </div>
@@ -1579,18 +1589,18 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
         </div>
 
         {(sorterState.aiSortLocked || sorterState.applyWarning) && (
-          <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+          <div className="flex items-start gap-2.5 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-[14px] text-amber-950">
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
             <div className="space-y-1">
               <p className="font-bold">
-                {sorterState.applyWarning || sorterState.step}
+                {stripEmojis(sorterState.applyWarning || sorterState.step || '')}
               </p>
-              <p className="text-[11px] text-amber-900">
+              <p className="text-[13px] text-amber-900">
                 Xác minh thực tế trên DOM: Ảnh chính (#1) ={' '}
                 <b>
                   {sorterState.mainPhotoUpdated
-                    ? '✅ Đã cập nhật'
-                    : '⚠️ Chưa xác nhận đổi'}
+                    ? 'Đã cập nhật'
+                    : 'Chưa xác nhận đổi'}
                 </b>{' '}
                 • Số vị trí dịch chuyển được trên DOM ={' '}
                 <b>
@@ -1599,7 +1609,7 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
                 {sorterState.warningModalDismissed && (
                   <>
                     {' '}
-                    • Modal cảnh báo: <b>✅ Đã tự đóng</b>
+                    • Modal cảnh báo: <b>Đã tự đóng</b>
                   </>
                 )}
                 {sorterState.dragProtocolUsed && (
@@ -1615,17 +1625,17 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
         )}
 
         {/* Status + Progress */}
-        <div className="space-y-1.5">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-semibold text-slate-800">
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[15px]">
+            <span className="font-bold text-slate-800">
               {sorterState.status === 'completed' &&
                 !sorterState.aiSortLocked &&
                 !sorterState.applyWarning && (
-                  <CheckCircle2 className="mr-1 inline h-4 w-4 text-emerald-600" />
+                  <CheckCircle2 className="mr-1.5 inline h-4 w-4 text-emerald-600" />
                 )}
-              {sorterState.step}
+              {stripEmojis(sorterState.step || '')}
             </span>
-            <span className="font-mono font-bold text-slate-600">
+            <span className="font-mono font-bold text-slate-600 tabular-nums">
               {progressPct}%
             </span>
           </div>
@@ -1638,7 +1648,7 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
                     : 'bg-emerald-500'
                   : sorterState.status === 'error'
                     ? 'bg-rose-500'
-                    : 'bg-rose-600'
+                    : 'bg-blue-600'
               }`}
               style={{ width: `${progressPct}%` }}
             />
@@ -1647,12 +1657,12 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
 
         {/* Log console */}
         {sorterState.logs.length > 0 && (
-          <div className="rounded-xl border border-slate-200 bg-slate-900 p-3 text-slate-200">
-            <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-bold text-slate-400">
-              <Terminal className="h-3.5 w-3.5" />
+          <div className="rounded-2xl border border-slate-200 bg-slate-900 p-4 text-slate-200">
+            <div className="mb-2 flex items-center gap-2 text-[13px] font-bold text-slate-400">
+              <Terminal className="h-4 w-4" />
               Nhật ký thực thi thời gian thực
             </div>
-            <div className="max-h-36 space-y-0.5 overflow-y-auto font-mono text-[11px]">
+            <div className="max-h-40 space-y-1 overflow-y-auto font-mono text-[13px]">
               {sorterState.logs.slice(0, 40).map((log, i) => (
                 <div
                   key={`${log.timestamp}_${i}`}
@@ -1666,7 +1676,7 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
                           : 'text-slate-300'
                   }
                 >
-                  [{log.timestamp}] {log.message}
+                  [{log.timestamp}] {stripEmojis(log.message || '')}
                 </div>
               ))}
             </div>
@@ -1676,21 +1686,21 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
 
       {/* 4. LƯỚI XEM TRƯỚC & TINH CHỈNH THỦ CÔNG TRƯỚC KHI ÁP DỤNG */}
       {previewPhotos.length > 0 && (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+        <section className="bento-card space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">
-                🖼️ Xem trước Thứ tự Mới —{' '}
+              <h3 className="text-lg font-bold text-slate-900">
+                Xem trước Thứ tự Mới —{' '}
                 {activeSection?.sectionTitle || 'Ảnh cơ sở lưu trú'} (
                 {previewPhotos.length} ảnh — kéo thả thẻ để tinh chỉnh vị trí)
               </h3>
-              <p className="text-xs text-slate-500">
-                Thẻ đầu tiên (#1) trong khung này sẽ tự động là <b>⭐ Ảnh chính</b>{' '}
+              <p className="mt-0.5 text-[14px] text-slate-500">
+                Thẻ đầu tiên (#1) trong khung này sẽ tự động là <b>Ảnh chính</b>{' '}
                 trên Agoda Extranet.
               </p>
             </div>
 
-            <div className="flex flex-wrap gap-1.5 text-[11px]">
+            <div className="flex flex-wrap gap-2 text-[13px]">
               <button
                 type="button"
                 onClick={() =>
@@ -1698,7 +1708,7 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
                     ? setFilterRoomTier('all')
                     : setFilterTier('all')
                 }
-                className={`rounded-full border px-2.5 py-1 font-semibold cursor-pointer ${
+                className={`rounded-full border px-3 py-1.5 font-semibold cursor-pointer ${
                   (isRoomSection ? filterRoomTier : filterTier) === 'all'
                     ? 'border-slate-900 bg-slate-900 text-white'
                     : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
@@ -1712,9 +1722,9 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
                       key={tKey}
                       type="button"
                       onClick={() => setFilterTier(tKey)}
-                      className={`rounded-full border px-2.5 py-1 font-semibold cursor-pointer ${
+                      className={`rounded-full border px-3 py-1.5 font-semibold cursor-pointer ${
                         filterTier === tKey
-                          ? 'border-rose-600 bg-rose-600 text-white'
+                          ? 'border-blue-600 bg-blue-600 text-white'
                           : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                       }`}
                     >
@@ -1726,9 +1736,9 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
                       key={rtKey}
                       type="button"
                       onClick={() => setFilterRoomTier(rtKey)}
-                      className={`rounded-full border px-2.5 py-1 font-semibold cursor-pointer ${
+                      className={`rounded-full border px-3 py-1.5 font-semibold cursor-pointer ${
                         filterRoomTier === rtKey
-                          ? 'border-rose-600 bg-rose-600 text-white'
+                          ? 'border-blue-600 bg-blue-600 text-white'
                           : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                       }`}
                     >
@@ -1739,7 +1749,7 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
             {visiblePhotos.slice(0, visiblePhotoCount).map((photo) => {
               const roomMeta =
                 ROOM_TIER_META[photo.roomTier || 'room_4_bathroom_other'];
@@ -1767,11 +1777,11 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
                     setDraggedPhotoId(null);
                     setDragOverPhotoId(null);
                   }}
-                  className={`flex flex-col overflow-hidden rounded-xl border transition ${
+                  className={`flex flex-col overflow-hidden rounded-2xl border transition ${
                     isNewMain
                       ? 'border-amber-400 bg-amber-50/40 ring-2 ring-amber-300/70 shadow-sm'
                       : dragOverPhotoId === photo.id
-                        ? 'border-rose-500 ring-2 ring-rose-300 bg-rose-50/30'
+                        ? 'border-blue-500 ring-2 ring-blue-300 bg-blue-50/30'
                         : 'border-slate-200 bg-white hover:border-slate-300'
                   }`}
                 >
@@ -1794,49 +1804,49 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
                     />
 
                     {/* Góc trái trên: So sánh thứ tự cũ -> mới */}
-                    <div className="absolute top-1.5 left-1.5 flex items-center gap-1 rounded-md bg-slate-900/85 px-2 py-0.5 font-mono text-[10px] font-bold text-white shadow-xs">
+                    <div className="absolute top-2 left-2 flex items-center gap-1 rounded-lg bg-slate-900/85 px-2 py-0.5 font-mono text-[11px] font-bold text-white shadow-xs">
                       <span>Cũ #{photo.currentIndex + 1}</span>
-                      <span>→</span>
+                      <span>&rarr;</span>
                       <span className={movedDiff !== 0 ? 'text-emerald-300' : ''}>
                         Mới #{photo.targetIndex + 1}
                       </span>
                     </div>
 
                     {isNewMain && (
-                      <div className="absolute top-1.5 right-1.5 inline-flex items-center gap-1 rounded-md bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold text-amber-950 shadow-xs">
+                      <div className="absolute top-2 right-2 inline-flex items-center gap-1 rounded-lg bg-amber-400 px-2 py-0.5 text-[11px] font-extrabold text-amber-950 shadow-xs">
                         <Star className="h-3 w-3 fill-current" />
                         Ảnh chính (#1)
                       </div>
                     )}
 
                     {photo.isNightShot && (
-                      <div className="absolute right-1.5 bottom-1.5 rounded bg-indigo-900/85 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-100">
-                        🌙 Ban đêm
+                      <div className="absolute right-2 bottom-2 rounded-lg bg-indigo-900/85 px-2 py-0.5 text-[11px] font-semibold text-indigo-100">
+                        Ban đêm
                       </div>
                     )}
                   </div>
 
-                  <div className="flex flex-1 flex-col justify-between space-y-2 p-2.5 text-[11px]">
+                  <div className="flex flex-1 flex-col justify-between space-y-2.5 p-3 text-[13px]">
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between gap-1">
                         <span
-                          className={`inline-block truncate rounded border px-1.5 py-0.5 text-[10px] font-bold ${meta.badgeClass}`}
+                          className={`inline-block truncate rounded-md border px-2 py-0.5 text-[11px] font-bold ${meta.badgeClass}`}
                         >
                           {meta.shortLabelVi}
                         </span>
-                        <span className="font-mono text-[10px] text-slate-400">
+                        <span className="font-mono text-[11px] text-slate-400">
                           s={photo.subScore}
                         </span>
                       </div>
 
                       {photo.aiReason && (
-                        <p className="line-clamp-1 text-[10px] text-slate-500">
+                        <p className="line-clamp-1 text-[12px] text-slate-500">
                           {photo.aiReason}
                         </p>
                       )}
                     </div>
 
-                    <div className="space-y-1.5 border-t border-slate-100 pt-1.5">
+                    <div className="space-y-2 border-t border-slate-100 pt-2">
                       {!isRoomSection ? (
                         <select
                           disabled={isBusy}
@@ -1847,7 +1857,7 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
                               e.target.value as AgodaPhotoTierKey,
                             )
                           }
-                          className="w-full rounded-lg border border-slate-300 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-800"
+                          className="w-full rounded-xl border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-[13px] font-medium text-slate-800"
                         >
                           {DEFAULT_TIER_ORDER.map((tKey) => (
                             <option key={tKey} value={tKey}>
@@ -1865,7 +1875,7 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
                               e.target.value as AgodaRoomTierKey,
                             )
                           }
-                          className="w-full rounded-lg border border-slate-300 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-800"
+                          className="w-full rounded-xl border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-[13px] font-medium text-slate-800"
                         >
                           {DEFAULT_ROOM_TIER_ORDER.map((rtKey) => (
                             <option key={rtKey} value={rtKey}>
@@ -1880,10 +1890,10 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
                           type="button"
                           disabled={isBusy}
                           onClick={() => handlePinAsMainPhoto(photo.id)}
-                          className="flex w-full items-center justify-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[10px] font-bold text-amber-900 hover:bg-amber-100 cursor-pointer disabled:opacity-50"
+                          className="flex w-full items-center justify-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[12px] font-bold text-amber-900 hover:bg-amber-100 cursor-pointer disabled:opacity-50"
                         >
-                          <Star className="h-3 w-3" />
-                          ⭐ Đặt làm Ảnh chính (#1)
+                          <Star className="h-3.5 w-3.5" />
+                          Đặt làm Ảnh chính (#1)
                         </button>
                       )}
                     </div>

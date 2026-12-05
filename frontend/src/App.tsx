@@ -1,21 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  ArrowUpDown,
-  Brain,
+  Activity,
   Building2,
-  CopyCheck,
-  Download,
-  FileImage,
   FolderClock,
+  HardDrive,
   History,
-  MapPin,
-  Moon,
-  Sparkles,
-  Wand2,
-  Wifi,
-  WifiOff,
-  Wrench,
-  Zap,
+  Settings,
 } from 'lucide-react';
 import { ActivityHistoryDrawer } from './components/ActivityHistoryDrawer';
 import { AgodaPhotoSorter } from './components/AgodaPhotoSorter';
@@ -38,7 +28,8 @@ import { ToastContainer } from './components/ToastContainer';
 import { YanoljaDownloader } from './components/YanoljaDownloader';
 import { MediaHubPanel } from './components/MediaHubPanel';
 import { RemoteMonitorPanel } from './components/RemoteMonitorPanel';
-import { AI_HUB_UI_CONFIG } from './config/aiHubUiConfig';
+import { BentoSegmentedTabs } from './components/bento/BentoPrimitives';
+import { BENTO_UI_MASTER_CONFIG } from './config/bentoUiMasterConfig';
 import { OVERNIGHT_MODE_UI_CONFIG } from './config/overnightModeConfig';
 import { PLATFORM_EVOLUTION_UI_CONFIG } from './config/platformEvolutionUiConfig';
 import { AiHubProvider, useAiHub } from './context/AiHubContext';
@@ -252,8 +243,8 @@ export function App() {
       pushToast(
         nextEnabled ? 'success' : 'info',
         nextEnabled
-          ? '🌙 Đã BẬT Chế độ Chạy Kỹ Xuyên Đêm + Win32 Chống màn hình chờ ASUS/Windows!'
-          : '☀️ Đã TẮT Chế độ Xuyên Đêm — đã ngắt rê chuột nền và trả về tốc độ ban ngày.',
+          ? 'Đã BẬT Chế độ Chạy Kỹ Xuyên Đêm và Win32 Chống màn hình chờ.'
+          : 'Đã TẮT Chế độ Xuyên Đêm — ngắt rê chuột nền và trở về tốc độ ban ngày.',
       );
     } catch (err) {
       pushToast(
@@ -430,279 +421,189 @@ export function App() {
   const isRunning = job.status === 'running';
   const isWaitingVerification = job.status === 'waiting_verification';
 
-  const mainWorkspaces: Array<{
-    id: WorkspaceStep;
-    badge: string;
-    label: string;
-    subtitle: string;
-    icon: React.ReactNode;
-  }> = [
-    {
-      id: 'step1-download',
-      badge: 'Bước 1',
-      label: 'Tải ảnh lưu trú',
-      subtitle: 'Hotels.com & NOL Yanolja',
-      icon: <Download className="h-4 w-4" />,
-    },
-    {
-      id: 'step2-process',
-      badge: 'Bước 2',
-      label: 'Chuẩn hóa & Làm sạch ảnh',
-      subtitle: 'Chuyển .JPG • Lọc trùng • Đổi tên',
-      icon: <Wrench className="h-4 w-4" />,
-    },
-    {
-      id: 'step3-flow',
-      badge: 'Bước 3',
-      label: 'Tự động hóa Google Flow',
-      subtitle: 'Chỉnh sửa & Tải 2K/4K',
-      icon: <Wand2 className="h-4 w-4" />,
-    },
-    {
-      id: 'naver-map',
-      badge: 'Công cụ',
-      label: 'Quét Xung Quanh',
-      subtitle: 'Google Maps & Naver Map',
-      icon: <MapPin className="h-4 w-4" />,
-    },
-    {
-      id: 'agoda-sorter',
-      badge: 'Công cụ',
-      label: 'Sắp xếp ảnh Agoda',
-      subtitle: 'Xếp thứ tự 7 tầng Extranet',
-      icon: <ArrowUpDown className="h-4 w-4" />,
-    },
-    ...(PLATFORM_EVOLUTION_UI_CONFIG.visibilityFlags.showMediaHub
-      ? [
-          {
-            id: 'media-hub' as WorkspaceStep,
-            badge: PLATFORM_EVOLUTION_UI_CONFIG.navigation.mediaHubTab.badge,
-            label: PLATFORM_EVOLUTION_UI_CONFIG.navigation.mediaHubTab.label,
-            subtitle:
-              PLATFORM_EVOLUTION_UI_CONFIG.navigation.mediaHubTab.subtitle,
-            icon: <FileImage className="h-4 w-4" />,
-          },
-        ]
-      : []),
-  ];
+  const mainWorkspaces = BENTO_UI_MASTER_CONFIG.mainNav.filter(
+    (item) =>
+      item.id !== 'media-hub' ||
+      PLATFORM_EVOLUTION_UI_CONFIG.visibilityFlags.showMediaHub,
+  );
+  const overnightOn = overnightState?.settings?.overnightModeEnabled ?? false;
 
   return (
     <AiHubProvider onNotify={pushToast}>
-      <div className="min-h-screen overflow-x-hidden bg-slate-50 text-slate-900">
-      {/* Header + 3 Main Steps */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
-        <div className="mx-auto max-w-7xl px-4 py-3.5 sm:px-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-600 text-white shadow-sm">
-                <Building2 className="h-5 w-5" />
-              </div>
-              <div>
-                <h1 className="text-base font-bold tracking-tight text-slate-900 sm:text-lg">
-                  Hotels Image Suite
-                </h1>
-                <p className="text-xs text-slate-500">
-                  Quy trình 3 bước gọn nhẹ: Tải ảnh ➔ Chuẩn hóa &amp; Lọc trùng ➔ Google Flow 2K
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex items-center overflow-hidden rounded-full border border-slate-200 bg-white shadow-xs">
-                <button
-                  type="button"
-                  disabled={overnightBusy}
-                  onClick={handleToggleOvernightQuick}
-                  title={
-                    overnightState?.settings?.overnightModeEnabled
-                      ? OVERNIGHT_MODE_UI_CONFIG.header.toggleOnTooltip
-                      : OVERNIGHT_MODE_UI_CONFIG.header.toggleOffTooltip
-                  }
-                  className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-bold transition cursor-pointer disabled:opacity-60 ${
-                    overnightState?.settings?.overnightModeEnabled
-                      ? 'bg-indigo-600 text-white hover:bg-indigo-700'
-                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                  }`}
-                >
-                  <Moon className="h-3.5 w-3.5 shrink-0" />
-                  <span className="sm:hidden">
-                    {overnightState?.settings?.overnightModeEnabled
-                      ? OVERNIGHT_MODE_UI_CONFIG.header.toggleOnMobileLabel
-                      : OVERNIGHT_MODE_UI_CONFIG.header.toggleOffLabel}
-                  </span>
-                  <span className="hidden sm:inline">
-                    {overnightState?.settings?.overnightModeEnabled
-                      ? OVERNIGHT_MODE_UI_CONFIG.header.toggleOnLabel
-                      : OVERNIGHT_MODE_UI_CONFIG.header.toggleOffLabel}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setOvernightOpen(true)}
-                  title={OVERNIGHT_MODE_UI_CONFIG.header.openModalTooltip}
-                  className="border-l border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 cursor-pointer"
-                >
-                  {OVERNIGHT_MODE_UI_CONFIG.header.openModalButton}
-                </button>
-              </div>
-
-              <AiHubHeaderButton />
-
-              {PLATFORM_EVOLUTION_UI_CONFIG.visibilityFlags
-                .showRemoteMonitor && (
-                <button
-                  type="button"
-                  onClick={() => setRemoteMonitorOpen(true)}
-                  title={
-                    PLATFORM_EVOLUTION_UI_CONFIG.navigation
-                      .remoteMonitorHeaderTooltip
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-full border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-slate-400 hover:bg-slate-50 cursor-pointer"
-                >
-                  {
-                    PLATFORM_EVOLUTION_UI_CONFIG.navigation
-                      .remoteMonitorHeaderBtn
-                  }
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setCleanupOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800 shadow-xs transition hover:border-amber-300 hover:bg-amber-100 cursor-pointer"
-                title="Quét dung lượng và dọn dẹp Cache Chrome / file tạm an toàn"
-              >
-                🧹 Dọn rác
-              </button>
-              <button
-                type="button"
-                onClick={() => setHistoryOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-slate-300 hover:bg-slate-50 cursor-pointer"
-                title="Xem lịch sử thao tác các bước"
-              >
-                <History className="h-3.5 w-3.5 text-slate-600" />
-                🕒 Nhật ký
-              </button>
-
-              <div
-                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium ${
-                  connected
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                    : 'border-amber-200 bg-amber-50 text-amber-700'
-                }`}
-              >
-                {connected ? (
-                  <>
-                    <Wifi className="h-3.5 w-3.5" />
-                    Đã kết nối máy chủ
-                  </>
-                ) : (
-                  <>
-                    <WifiOff className="h-3.5 w-3.5" />
-                    Đang kết nối máy chủ...
-                  </>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* 3 Main Workspaces + 2 Standalone Tools */}
-          <nav
-            aria-label="Không gian làm việc chính"
-            className="mt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6"
-          >
-            {mainWorkspaces.map((step) => {
-              const active = activeStep === step.id;
-              return (
-                <button
-                  key={step.id}
-                  type="button"
-                  onClick={() => setActiveStep(step.id)}
-                  className={`flex items-center gap-3 rounded-xl border px-4 py-2.5 text-left transition ${
-                    active
-                      ? 'border-blue-600 bg-blue-50/70 text-slate-900 shadow-sm'
-                      : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50'
-                  }`}
-                >
+      <div className="min-h-screen overflow-x-hidden bg-[#F4F6F9] text-slate-900">
+        {/* Header & 6-Tab Bento Navigation */}
+        <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur-md">
+          <div className="mx-auto max-w-[1440px] px-4 py-4 sm:px-6 lg:px-8">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#0F172A] text-white shadow-sm">
+                  <Building2 className="h-5 w-5" />
+                </div>
+                <div className="flex items-center gap-3">
+                  <h1 className="text-xl font-extrabold tracking-tight text-slate-900 sm:text-2xl">
+                    {BENTO_UI_MASTER_CONFIG.appTitle}
+                  </h1>
                   <span
-                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
-                      active
-                        ? 'bg-blue-600 text-white'
-                        : 'bg-slate-100 text-slate-500'
+                    className={`hidden sm:inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
+                      connected
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                        : 'border-amber-200 bg-amber-50 text-amber-800'
+                    }`}
+                    title={connected ? 'Đã kết nối máy chủ' : 'Đang kết nối máy chủ'}
+                  >
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        connected ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'
+                      }`}
+                    />
+                    {connected
+                      ? BENTO_UI_MASTER_CONFIG.headerButtons.serverOnline
+                      : BENTO_UI_MASTER_CONFIG.headerButtons.serverOffline}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <AiHubHeaderButton />
+
+                <div className="inline-flex items-center overflow-hidden rounded-2xl border border-slate-200 bg-white">
+                  <button
+                    type="button"
+                    disabled={overnightBusy}
+                    onClick={handleToggleOvernightQuick}
+                    title={
+                      overnightOn
+                        ? OVERNIGHT_MODE_UI_CONFIG.header.toggleOnTooltip
+                        : OVERNIGHT_MODE_UI_CONFIG.header.toggleOffTooltip
+                    }
+                    className={`inline-flex min-h-[42px] items-center gap-2 px-3.5 py-2 text-sm font-semibold transition cursor-pointer disabled:opacity-60 sm:text-[15px] ${
+                      overnightOn
+                        ? 'bg-[#0F172A] text-white hover:bg-slate-800'
+                        : 'bg-white text-slate-700 hover:bg-slate-50'
                     }`}
                   >
-                    {step.icon}
-                  </span>
-                  <span className="min-w-0">
-                    <span className="block truncate text-sm font-semibold">
-                      <span
-                        className={active ? 'text-blue-700' : 'text-slate-500'}
-                      >
-                        {step.badge}:
-                      </span>{' '}
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${
+                        overnightOn ? 'bg-indigo-400 animate-pulse' : 'bg-slate-300'
+                      }`}
+                    />
+                    <span>
+                      {overnightOn
+                        ? OVERNIGHT_MODE_UI_CONFIG.header.toggleOnLabel
+                        : OVERNIGHT_MODE_UI_CONFIG.header.toggleOffLabel}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOvernightOpen(true)}
+                    title={OVERNIGHT_MODE_UI_CONFIG.header.openModalTooltip}
+                    aria-label={BENTO_UI_MASTER_CONFIG.headerButtons.overnightSettingsAria}
+                    className="inline-flex min-h-[42px] items-center border-l border-slate-200 bg-slate-50 px-3 text-slate-700 transition hover:bg-slate-100 cursor-pointer"
+                  >
+                    <Settings className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {PLATFORM_EVOLUTION_UI_CONFIG.visibilityFlags
+                  .showRemoteMonitor && (
+                  <button
+                    type="button"
+                    onClick={() => setRemoteMonitorOpen(true)}
+                    title={
+                      PLATFORM_EVOLUTION_UI_CONFIG.navigation
+                        .remoteMonitorHeaderTooltip
+                    }
+                    className="bento-pill border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                  >
+                    <Activity className="h-4 w-4 text-slate-500" />
+                    <span>{BENTO_UI_MASTER_CONFIG.headerButtons.remoteMonitor}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setCleanupOpen(true)}
+                  className="bento-pill border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                  title="Quét dung lượng và dọn dẹp dữ liệu tạm an toàn"
+                >
+                  <HardDrive className="h-4 w-4 text-slate-500" />
+                  <span>{BENTO_UI_MASTER_CONFIG.headerButtons.storageCleanup}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setHistoryOpen(true)}
+                  className="bento-pill border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                  title="Xem lịch sử thao tác các bước"
+                >
+                  <History className="h-4 w-4 text-slate-500" />
+                  <span>{BENTO_UI_MASTER_CONFIG.headerButtons.historyLog}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* 6-Card Bento Navigation (Không cắt chữ ...) */}
+            <nav
+              aria-label="Không gian làm việc chính"
+              className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6"
+            >
+              {mainWorkspaces.map((step) => {
+                const active = activeStep === step.id;
+                return (
+                  <button
+                    key={step.id}
+                    type="button"
+                    onClick={() => setActiveStep(step.id)}
+                    className={`flex min-h-[54px] items-center gap-3 rounded-2xl border px-4 py-3 text-left transition cursor-pointer ${
+                      active
+                        ? 'border-[#0F172A] bg-[#0F172A] text-white shadow-sm'
+                        : 'border-slate-200/90 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span
+                      className={`shrink-0 text-xs font-extrabold tabular-nums ${
+                        active ? 'text-blue-400' : 'text-blue-600'
+                      }`}
+                    >
+                      {step.number}
+                    </span>
+                    <span className="whitespace-nowrap text-[16px] font-bold leading-snug lg:text-[17px]">
                       {step.label}
                     </span>
-                    <span className="block truncate text-[11px] text-slate-500">
-                      {step.subtitle}
-                    </span>
-                  </span>
-                </button>
-              );
-            })}
-          </nav>
-        </div>
-      </header>
-
-      {/* Main Content — Giữ nguyên DOM state khi chuyển Bước */}
-      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
-        {/* BƯỚC 1: Tải ảnh lưu trú (Hotels.com & NOL Yanolja) */}
-        <div
-          className={
-            activeStep === 'step1-download' ? 'block space-y-5' : 'hidden'
-          }
-        >
-          {/* Thanh chuyển nguồn tải gọn */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
-            <div className="inline-flex flex-wrap rounded-xl border border-slate-200 bg-slate-50 p-1 text-xs font-semibold">
-              <button
-                type="button"
-                onClick={() => setDownloadSource('batch')}
-                className={`rounded-lg px-4 py-2 transition ${
-                  downloadSource === 'batch'
-                    ? 'bg-blue-600 text-white shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Đa link hỗn hợp (Gộp 1 thư mục)
-              </button>
-              <button
-                type="button"
-                onClick={() => setDownloadSource('hotels')}
-                className={`rounded-lg px-4 py-2 transition ${
-                  downloadSource === 'hotels'
-                    ? 'bg-blue-600 text-white shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Hotels.com (Đơn lẻ)
-              </button>
-              <button
-                type="button"
-                onClick={() => setDownloadSource('yanolja')}
-                className={`rounded-lg px-4 py-2 transition ${
-                  downloadSource === 'yanolja'
-                    ? 'bg-blue-600 text-white shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                NOL Yanolja (Đơn lẻ)
-              </button>
-            </div>
-            <span className="text-xs text-slate-500">
-              Hỗ trợ dán cùng lúc nhiều link <code>hotels.com</code> &amp;{' '}
-              <code>nol.yanolja.com</code> gộp vào 1 cây thư mục
-            </span>
+                  </button>
+                );
+              })}
+            </nav>
           </div>
+        </header>
+
+        {/* Main Content — Giữ nguyên DOM state khi chuyển Bước */}
+        <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
+          {/* BƯỚC 1: Tải ảnh lưu trú (Hotels.com & NOL Yanolja) */}
+          <div
+            className={
+              activeStep === 'step1-download' ? 'block space-y-6' : 'hidden'
+            }
+          >
+            <BentoSegmentedTabs
+              value={downloadSource}
+              onChange={setDownloadSource}
+              columnsClass="grid-cols-1 sm:grid-cols-3"
+              options={[
+                {
+                  id: 'batch',
+                  label: BENTO_UI_MASTER_CONFIG.modules.download.batchTab,
+                },
+                {
+                  id: 'hotels',
+                  label: BENTO_UI_MASTER_CONFIG.modules.download.hotelsTab,
+                },
+                {
+                  id: 'yanolja',
+                  label: BENTO_UI_MASTER_CONFIG.modules.download.yanoljaTab,
+                },
+              ]}
+            />
 
           <div className={downloadSource === 'batch' ? 'block' : 'hidden'}>
             <StayBatchDownloader
@@ -717,7 +618,7 @@ export function App() {
 
           <div
             className={
-              downloadSource === 'hotels' ? 'block space-y-5' : 'hidden'
+              downloadSource === 'hotels' ? 'block space-y-6' : 'hidden'
             }
           >
             <ControlPanel
@@ -773,32 +674,31 @@ export function App() {
 
           {/* Danh sách thư mục đã tải dùng chung */}
           {downloadedHotels.length > 0 && (
-            <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-              <div className="mb-2.5 flex items-center gap-2 text-xs font-semibold text-slate-700">
-                <FolderClock className="h-4 w-4 text-amber-500" />
-                Thư mục đã tải trên máy (backend/downloads)
+            <section className="bento-card-compact">
+              <div className="mb-4 flex items-center gap-2.5 text-lg font-bold text-slate-900">
+                <FolderClock className="h-5 w-5 text-blue-600" />
+                <span>{BENTO_UI_MASTER_CONFIG.modules.download.downloadedTitle}</span>
               </div>
-              <div className="flex flex-wrap gap-2.5">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {downloadedHotels.map((item) => (
                   <div
                     key={item.hotelFolder}
-                    className="flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50/70 px-4 py-3.5"
                   >
-                    <div>
-                      <div className="font-semibold text-slate-900">
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-base font-bold text-slate-900">
                         {item.hotelFolder}
                       </div>
-                      <div className="text-[11px] text-slate-500">
+                      <div className="mt-0.5 text-sm font-medium text-slate-500">
                         {item.tabCount} thư mục • {item.imageCount} ảnh
                       </div>
                     </div>
                     <button
                       type="button"
                       onClick={() => handleOpenHotelInRenamer(item.hotelFolder)}
-                      className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1.5 font-medium text-white transition hover:bg-blue-700"
+                      className="rounded-xl bg-[#2563EB] px-3.5 py-2 text-sm font-bold text-white transition hover:bg-[#1D4ED8] cursor-pointer"
                     >
-                      <Sparkles className="h-3.5 w-3.5" />
-                      Chuyển sang Bước 2
+                      Đổi tên
                     </button>
                   </div>
                 ))}
@@ -810,62 +710,32 @@ export function App() {
         {/* BƯỚC 2: Chuẩn hóa & Làm sạch ảnh */}
         <div
           className={
-            activeStep === 'step2-process' ? 'block space-y-5' : 'hidden'
+            activeStep === 'step2-process' ? 'block space-y-6' : 'hidden'
           }
         >
-          {/* Segmented Control 4 bước con */}
-          <div className="rounded-xl border border-slate-200 bg-white p-2 shadow-sm">
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-              <button
-                type="button"
-                onClick={() => setProcessSubTab('converter')}
-                className={`flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-xs font-semibold transition ${
-                  processSubTab === 'converter'
-                    ? 'bg-blue-600 text-white shadow-sm'
-                    : 'bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                }`}
-              >
-                <FileImage className="h-4 w-4" />
-                1. Chuyển sang .JPG
-              </button>
-              <button
-                type="button"
-                onClick={() => setProcessSubTab('deduplicator')}
-                className={`flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-xs font-semibold transition ${
-                  processSubTab === 'deduplicator'
-                    ? 'bg-blue-600 text-white shadow-sm'
-                    : 'bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                }`}
-              >
-                <CopyCheck className="h-4 w-4" />
-                2. Lọc ảnh trùng / na ná
-              </button>
-              <button
-                type="button"
-                onClick={() => setProcessSubTab('classifier')}
-                className={`flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-xs font-semibold transition ${
-                  processSubTab === 'classifier'
-                    ? 'bg-indigo-600 text-white shadow-sm'
-                    : 'bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                }`}
-              >
-                <Brain className="h-4 w-4" />
-                3. 🧠 Phân loại Không gian &amp; OTA
-              </button>
-              <button
-                type="button"
-                onClick={() => setProcessSubTab('renamer')}
-                className={`flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-xs font-semibold transition ${
-                  processSubTab === 'renamer'
-                    ? 'bg-blue-600 text-white shadow-sm'
-                    : 'bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                }`}
-              >
-                <Sparkles className="h-4 w-4" />
-                4. Dịch Tiếng Anh &amp; Đổi tên _ai.jpg
-              </button>
-            </div>
-          </div>
+          <BentoSegmentedTabs
+            value={processSubTab}
+            onChange={setProcessSubTab}
+            columnsClass="grid-cols-1 sm:grid-cols-2 lg:grid-cols-4"
+            options={[
+              {
+                id: 'converter',
+                label: BENTO_UI_MASTER_CONFIG.modules.process.converterTab,
+              },
+              {
+                id: 'deduplicator',
+                label: BENTO_UI_MASTER_CONFIG.modules.process.deduplicatorTab,
+              },
+              {
+                id: 'classifier',
+                label: BENTO_UI_MASTER_CONFIG.modules.process.classifierTab,
+              },
+              {
+                id: 'renamer',
+                label: BENTO_UI_MASTER_CONFIG.modules.process.renamerTab,
+              },
+            ]}
+          />
 
           <div
             className={processSubTab === 'converter' ? 'block' : 'hidden'}
@@ -913,31 +783,22 @@ export function App() {
         </div>
 
         {/* BƯỚC 3: Tự động hóa Google Flow ULTRA & Nano Banana 2K API Studio */}
-        <div className={activeStep === 'step3-flow' ? 'block space-y-5' : 'hidden'}>
-          <div className="flex flex-wrap gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm">
-            <button
-              type="button"
-              onClick={() => setStep3Tab('chrome-flow')}
-              className={`flex-1 min-w-[260px] rounded-xl px-4 py-2.5 text-left text-xs font-bold transition cursor-pointer ${
-                step3Tab === 'chrome-flow'
-                  ? 'bg-slate-900 text-white shadow-sm'
-                  : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
-              }`}
-            >
-              🌐 Tự động hóa Google Flow ULTRA (Chrome Port 9222 — 0đ API)
-            </button>
-            <button
-              type="button"
-              onClick={() => setStep3Tab('api-studio')}
-              className={`flex-1 min-w-[260px] rounded-xl px-4 py-2.5 text-left text-xs font-bold transition cursor-pointer ${
-                step3Tab === 'api-studio'
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
-              }`}
-            >
-              🍌 Nano Banana 2K API Studio (Trực tiếp qua API - Tự động theo Thư mục)
-            </button>
-          </div>
+        <div className={activeStep === 'step3-flow' ? 'block space-y-6' : 'hidden'}>
+          <BentoSegmentedTabs
+            value={step3Tab}
+            onChange={setStep3Tab}
+            columnsClass="grid-cols-1 sm:grid-cols-2"
+            options={[
+              {
+                id: 'chrome-flow',
+                label: BENTO_UI_MASTER_CONFIG.modules.flow.chromeFlowTab,
+              },
+              {
+                id: 'api-studio',
+                label: BENTO_UI_MASTER_CONFIG.modules.flow.apiStudioTab,
+              },
+            ]}
+          />
 
           <div className={step3Tab === 'chrome-flow' ? 'block' : 'hidden'}>
             <GoogleFlowAutomation
@@ -1037,7 +898,6 @@ export function App() {
 
 const AiHubHeaderButton: React.FC = () => {
   const { status, openDrawer } = useAiHub();
-  const cfg = AI_HUB_UI_CONFIG.headerButton;
   const masterOn = status?.masterEnabled ?? true;
   const tel = status?.telemetry;
 
@@ -1045,24 +905,24 @@ const AiHubHeaderButton: React.FC = () => {
     <button
       type="button"
       onClick={openDrawer}
-      title={cfg.tooltip}
-      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold shadow-xs transition cursor-pointer ${
+      title="Mở Trung tâm Cân bằng tải AI Hub (6 Keys x 10 Models)"
+      className={`bento-pill ${
         masterOn
-          ? 'border-blue-200 bg-blue-50 text-blue-800 hover:border-blue-300 hover:bg-blue-100'
-          : 'border-slate-300 bg-slate-100 text-slate-700 hover:border-slate-400 hover:bg-slate-200'
+          ? 'border-blue-200 bg-blue-50 text-blue-900 hover:bg-blue-100/80'
+          : 'border-slate-200 bg-slate-100 text-slate-700 hover:bg-slate-200'
       }`}
     >
-      <Zap
-        className={`h-3.5 w-3.5 shrink-0 ${
-          masterOn ? 'text-blue-600' : 'text-slate-500'
+      <span
+        className={`h-2 w-2 shrink-0 rounded-full ${
+          masterOn ? 'bg-emerald-500' : 'bg-slate-400'
         }`}
       />
-      <span className="truncate max-w-[230px] sm:max-w-none">
+      <span>
         {masterOn
           ? tel
-            ? `${cfg.activePrefix} (${tel.enabledKeys} Keys • Tải ${tel.avgLoadPct}%)`
-            : `${cfg.activePrefix} (6 Keys)`
-          : cfg.offlineLabel}
+            ? `${BENTO_UI_MASTER_CONFIG.headerButtons.apiKeysPrefix} · ${tel.avgLoadPct}%`
+            : BENTO_UI_MASTER_CONFIG.headerButtons.apiKeysPrefix
+          : BENTO_UI_MASTER_CONFIG.headerButtons.apiKeysOffline}
       </span>
     </button>
   );
