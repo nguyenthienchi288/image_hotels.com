@@ -1,3 +1,5 @@
+import type { Chrome9222Rect } from '../common/chrome-9222-manager.service';
+
 export type NearbyMapProvider = 'google' | 'naver';
 
 export type NaverMapPresetCategory =
@@ -61,9 +63,16 @@ export interface NaverMapCdpStatus {
   ok?: boolean;
   connected: boolean;
   reason?: 'ready' | 'not_running' | 'hidden_or_headless_process';
+  detailReason?: string;
+  isGhostProcess?: boolean;
+  ghostPid?: number | null;
+  hwnd?: number | null;
   mainWindowHandle?: number | null;
   pid?: number | null;
   isHeadless?: boolean;
+  bounds?: Chrome9222Rect | null;
+  activeUrl?: string;
+  tabsCount?: number;
   cdpUrl: string;
   allTabsCount: number;
   naverTabs: NaverMapCdpTab[];

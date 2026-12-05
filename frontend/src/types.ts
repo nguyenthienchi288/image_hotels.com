@@ -591,13 +591,29 @@ export interface FlowTabInfo {
   collectionName?: string;
 }
 
+export interface ChromeWindowBounds {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
 export interface CdpStatusResponse {
   ok?: boolean;
   connected: boolean;
   reason?: 'ready' | 'not_running' | 'hidden_or_headless_process';
+  detailReason?: string;
+  isGhostProcess?: boolean;
+  ghostPid?: number | null;
+  hwnd?: number | null;
   mainWindowHandle?: number | null;
   pid?: number | null;
   isHeadless?: boolean;
+  bounds?: ChromeWindowBounds | null;
+  activeUrl?: string;
+  tabsCount?: number;
   cdpUrl: string;
   flowTabs: FlowTabInfo[];
   allTabsCount: number;
@@ -861,9 +877,16 @@ export interface NaverMapCdpStatus {
   ok?: boolean;
   connected: boolean;
   reason?: 'ready' | 'not_running' | 'hidden_or_headless_process';
+  detailReason?: string;
+  isGhostProcess?: boolean;
+  ghostPid?: number | null;
+  hwnd?: number | null;
   mainWindowHandle?: number | null;
   pid?: number | null;
   isHeadless?: boolean;
+  bounds?: ChromeWindowBounds | null;
+  activeUrl?: string;
+  tabsCount?: number;
   cdpUrl: string;
   allTabsCount: number;
   naverTabs: NaverMapCdpTab[];
@@ -1438,9 +1461,16 @@ export interface AgodaCdpStatus {
   ok?: boolean;
   connected: boolean;
   reason?: 'ready' | 'not_running' | 'hidden_or_headless_process';
+  detailReason?: string;
+  isGhostProcess?: boolean;
+  ghostPid?: number | null;
+  hwnd?: number | null;
   mainWindowHandle?: number | null;
   pid?: number | null;
   isHeadless?: boolean;
+  bounds?: ChromeWindowBounds | null;
+  activeUrl?: string;
+  tabsCount?: number;
   cdpUrl: string;
   allTabsCount: number;
   agodaTabs: AgodaTabInfo[];

@@ -527,16 +527,25 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
   const handleLaunchChrome = async () => {
     setIsLaunchingChrome(true);
     try {
-      const res = await launchWorkingChrome(cdpUrl);
+      const res = await launchWorkingChrome(cdpUrl, 'https://flow.google.com');
       setCdp(res);
       if (res.selectedTab) setSelectedTabId(res.selectedTab.id);
-      onNotify(
-        res.connected ? 'success' : res.reason === 'hidden_or_headless_process' ? 'error' : 'warning',
-        res.connected
-          ? 'Đã mở Cửa Sổ Chrome Làm Việc (CDP 9222). Hãy đăng nhập & mở thư mục Google Flow!'
-          : res.message || 'Không phát hiện cửa sổ Chrome làm việc hiển thị (9222).',
-      );
+      const hwndVal = res.hwnd || res.mainWindowHandle;
+      if (res.ok !== false && res.connected && hwndVal && res.pid) {
+        onNotify(
+          'success',
+          `Đã mở Chrome Làm Việc thật (PID=${res.pid}, HWND=${hwndVal}). Hãy đăng nhập & mở thư mục Google Flow!`,
+        );
+      } else {
+        onNotify(
+          res.isGhostProcess || res.reason === 'hidden_or_headless_process'
+            ? 'error'
+            : 'warning',
+          res.message || 'Không phát hiện cửa sổ Chrome làm việc hiển thị (9222).',
+        );
+      }
     } catch (err) {
+      await checkGoogleFlowCdp(cdpUrl, selectedTabId).then(setCdp).catch(() => undefined);
       onNotify(
         'error',
         err instanceof Error ? err.message : 'Không mở được Chrome làm việc.',
@@ -1015,15 +1024,20 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
       <section className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-            {cdp.connected && selectedTabObj ? (
+            {cdp.connected && (cdp.hwnd || cdp.mainWindowHandle) && selectedTabObj ? (
               <span className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700">
                 <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-                Chrome (9222) Đã kết nối • {selectedTabObj.title}
+                Chrome (PID={cdp.pid}, HWND={cdp.hwnd || cdp.mainWindowHandle}) • {selectedTabObj.title}
               </span>
-            ) : cdp.connected ? (
+            ) : cdp.connected && (cdp.hwnd || cdp.mainWindowHandle) ? (
               <span className="inline-flex items-center gap-2 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800">
                 <span className="h-2 w-2 rounded-full bg-amber-500" />
-                Chrome (9222) mở nhưng chưa có tab Google Flow
+                Chrome (PID={cdp.pid}, HWND={cdp.hwnd || cdp.mainWindowHandle}) mở nhưng chưa có tab Google Flow
+              </span>
+            ) : cdp.isGhostProcess || cdp.reason === 'hidden_or_headless_process' ? (
+              <span className="inline-flex items-center gap-2 rounded-full border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-700">
+                <span className="h-2 w-2 rounded-full bg-rose-500" />
+                {cdp.message}
               </span>
             ) : (
               <span className="inline-flex items-center gap-2 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800">

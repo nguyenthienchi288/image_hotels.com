@@ -591,7 +591,17 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
     try {
       const next = await checkNaverMapCdp();
       setCdp(next);
-      onNotify?.(next.connected ? 'success' : 'warning', next.message);
+      const hasWindow = Boolean(next.hwnd || next.mainWindowHandle);
+      if (next.connected && hasWindow) {
+        onNotify?.('success', next.message);
+      } else if (
+        next.isGhostProcess ||
+        next.reason === 'hidden_or_headless_process'
+      ) {
+        onNotify?.('error', next.message);
+      } else {
+        onNotify?.('warning', next.message);
+      }
     } catch (err) {
       onNotify?.(
         'error',
@@ -605,11 +615,28 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
   const handleOpenNaverChrome = async () => {
     setCdpBusy(true);
     try {
-      const next = await openNaverMapChrome(undefined, mapProvider);
+      const targetUrl =
+        mapProvider === 'google'
+          ? 'https://www.google.com/maps?hl=en'
+          : 'https://map.naver.com';
+      const next = await openNaverMapChrome(undefined, mapProvider, targetUrl);
       setCdp(next);
       const copy = NEARBY_MAP_PROVIDER_CONFIG[mapProvider];
-      onNotify?.('success', `Đã mở Chrome thật (cổng 9222) với ${copy.shortLabel}!`);
+      const hwndVal = next.hwnd || next.mainWindowHandle;
+      if (next.ok !== false && next.connected && hwndVal && next.pid) {
+        onNotify?.(
+          'success',
+          `Đã mở Chrome thật (PID=${next.pid}, HWND=${hwndVal}, ${next.allTabsCount} tab) với ${copy.shortLabel}!`,
+        );
+      } else {
+        onNotify?.(
+          'error',
+          next.message ||
+            `Chrome 9222 chưa hiển thị cửa sổ thật (HWND=${hwndVal || 0}).`,
+        );
+      }
     } catch (err) {
+      await checkNaverMapCdp().then(setCdp).catch(() => undefined);
       onNotify?.(
         'error',
         err instanceof Error
@@ -1515,14 +1542,22 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
           <div className="flex flex-wrap items-center gap-2">
             <span
               className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium ${
-                cdp.connected
+                cdp.connected && (cdp.hwnd || cdp.mainWindowHandle)
                   ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                  : 'border-amber-200 bg-amber-50 text-amber-700'
+                  : cdp.isGhostProcess ||
+                      cdp.reason === 'hidden_or_headless_process'
+                    ? 'border-rose-200 bg-rose-50 text-rose-700'
+                    : 'border-amber-200 bg-amber-50 text-amber-700'
               }`}
             >
               <span
                 className={`h-2 w-2 shrink-0 rounded-full ${
-                  cdp.connected ? 'bg-emerald-500' : 'bg-amber-500'
+                  cdp.connected && (cdp.hwnd || cdp.mainWindowHandle)
+                    ? 'bg-emerald-500'
+                    : cdp.isGhostProcess ||
+                        cdp.reason === 'hidden_or_headless_process'
+                      ? 'bg-rose-500'
+                      : 'bg-amber-500'
                 }`}
               />
               <span className="truncate">{cdp.message}</span>

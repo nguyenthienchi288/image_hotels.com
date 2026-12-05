@@ -12,10 +12,7 @@ import { Browser, CDPSession, chromium, Page } from 'playwright';
 import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
 import { AiHubService } from '../ai-hub/ai-hub.service';
-import {
-  resolveAppProfileDir,
-  verifyRealVisibleChrome9222,
-} from '../common/chrome-profile.util';
+import { Chrome9222ManagerService } from '../common/chrome-9222-manager.service';
 import { pLimit, runWithConcurrencyPool } from '../common/concurrency.util';
 import { GeminiClientService } from '../image-tools/gemini-client.service';
 import { KeepAwakeJigglerService } from '../overnight-mode/keep-awake-jiggler.service';
@@ -114,6 +111,7 @@ export class BeddingAuditorService {
     private readonly gateway: AgodaSorterGateway,
     private readonly geminiClient: GeminiClientService,
     private readonly offlineAnalyzer: OfflineBeddingAnalyzer,
+    private readonly chrome9222: Chrome9222ManagerService,
     @Optional() private readonly activityLog?: ActivityLogService,
     @Optional() private readonly aiHub?: AiHubService,
     @Optional() private readonly overnightMode?: OvernightModeService,
@@ -261,20 +259,7 @@ export class BeddingAuditorService {
     targetTabId?: string;
   }): Promise<{ browser: Browser; page: Page; cdpSession: CDPSession | null }> {
     const cleanCdp = this.normalizeCdpUrl(params.cdpUrl);
-    const v = await verifyRealVisibleChrome9222(
-      cleanCdp,
-      resolveAppProfileDir('google-flow-chrome-profile'),
-    );
-    if (!v.alive) {
-      throw new BadRequestException(
-        `Không kết nối được Chrome Port 9222 (${cleanCdp}). Hãy bấm "Mở Chrome làm việc" trước.`,
-      );
-    }
-    if (!v.visible || v.isHeadless) {
-      throw new BadRequestException(
-        `${v.errorDetail || 'Chrome Port 9222 đang chạy ẩn/HeadlessChrome (HWND=0)'}. Hãy bấm "Mở Chrome làm việc" để dọn sạch tiến trình ẩn và mở cửa sổ thật.`,
-      );
-    }
+    await this.chrome9222.assertRealChrome9222Ready(cleanCdp);
     let browser: Browser;
     try {
       browser = await chromium.connectOverCDP(cleanCdp, { timeout: 6000 });

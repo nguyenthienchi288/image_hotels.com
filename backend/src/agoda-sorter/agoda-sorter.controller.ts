@@ -51,11 +51,11 @@ export class AgodaSorterController {
 
   @Post('launch-chrome')
   async launchChrome(
-    @Body() body?: { cdpUrl?: string; agodaUrl?: string },
+    @Body() body?: { cdpUrl?: string; agodaUrl?: string; targetUrl?: string },
   ) {
     return this.agodaSorterService.launchWorkingChrome(
       body?.cdpUrl,
-      body?.agodaUrl,
+      body?.targetUrl || body?.agodaUrl,
     );
   }
 

@@ -11,13 +11,9 @@ import * as os from 'os';
 import * as path from 'path';
 import { Browser, chromium, Locator, Page } from 'playwright';
 import { ActivityLogService } from '../activity-log/activity-log.service';
+import { Chrome9222ManagerService } from '../common/chrome-9222-manager.service';
 import {
-  activateChromeWindow,
-  CHROME_CACHE_CAP_ARGS,
-  findChromeExecutable,
-  launchVisibleChrome9222,
   resolveAppProfileDir,
-  verifyRealVisibleChrome9222,
 } from '../common/chrome-profile.util';
 import { KeepAwakeJigglerService } from '../overnight-mode/keep-awake-jiggler.service';
 import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
@@ -167,6 +163,7 @@ export class GoogleFlowService {
   constructor(
     private readonly gateway: GoogleFlowGateway,
     private readonly flowFallbackStore: FlowFallbackStoreService,
+    private readonly chrome9222: Chrome9222ManagerService,
     @Optional() private readonly activityLog?: ActivityLogService,
     @Optional() private readonly overnightMode?: OvernightModeService,
     @Optional() private readonly keepAwake?: KeepAwakeJigglerService,
@@ -349,16 +346,22 @@ export class GoogleFlowService {
     preferredTabId?: string,
   ): Promise<CdpStatusResponse> {
     const cdpUrl = this.normalizeCdpUrl(rawCdpUrl);
-    const v = await verifyRealVisibleChrome9222(cdpUrl, this.workingProfileDir);
+    const v = await this.chrome9222.getStatus(cdpUrl);
 
     if (!v.alive) {
       const res: CdpStatusResponse = {
         ok: false,
         connected: false,
         reason: 'not_running',
+        detailReason: v.detailReason,
+        isGhostProcess: false,
+        ghostPid: null,
+        hwnd: null,
         mainWindowHandle: null,
         pid: null,
         isHeadless: false,
+        bounds: null,
+        tabsCount: 0,
         cdpUrl,
         flowTabs: [],
         allTabsCount: 0,
@@ -390,20 +393,28 @@ export class GoogleFlowService {
       (preferredTabId && flowTabs.find((t) => t.id === preferredTabId)) ||
       flowTabs[0];
 
-    if (!v.visible || v.isHeadless) {
+    if (!v.connected || !v.visible || v.isHeadless || !v.hwnd) {
       const res: CdpStatusResponse = {
         ok: false,
         connected: false,
         reason: 'hidden_or_headless_process',
+        detailReason: v.detailReason,
+        isGhostProcess: v.isGhostProcess,
+        ghostPid: v.ghostPid,
+        hwnd: v.hwnd,
         mainWindowHandle: v.mainWindowHandle,
-        pid: v.listeningPid,
+        pid: v.pid,
         isHeadless: v.isHeadless,
+        bounds: v.bounds,
+        activeUrl: v.activeUrl,
+        tabsCount: v.tabsCount,
         cdpUrl,
         flowTabs,
         allTabsCount: v.allTabsCount,
         selectedTab,
         message:
           v.errorDetail ||
+          v.message ||
           'Cổng Chrome 9222 đang bị tiến trình ẩn hoặc HeadlessChrome chiếm dụng (không có cửa sổ hiển thị). Hãy bấm "Mở Chrome làm việc" để dọn và mở lại cửa sổ thật.',
       };
       this.cdpState = res;
@@ -415,47 +426,42 @@ export class GoogleFlowService {
       ok: true,
       connected: true,
       reason: 'ready',
-      mainWindowHandle: v.mainWindowHandle || v.visibleHwnd,
-      pid: v.listeningPid,
+      detailReason: v.detailReason,
+      isGhostProcess: false,
+      ghostPid: null,
+      hwnd: v.hwnd,
+      mainWindowHandle: v.hwnd,
+      pid: v.pid,
       isHeadless: false,
+      bounds: v.bounds,
+      activeUrl: v.activeUrl,
+      tabsCount: v.allTabsCount,
       cdpUrl,
       flowTabs,
       allTabsCount: v.allTabsCount,
       selectedTab,
       message: selectedTab
-        ? `Đã gắn vào Chrome thật (${flowTabs.length} tab Google Flow)`
-        : `Chrome đang mở (${v.allTabsCount} tab) nhưng chưa thấy tab flow.google.com`,
+        ? `Đã gắn vào Chrome thật (PID=${v.pid}, HWND=${v.hwnd} • ${flowTabs.length} tab Google Flow)`
+        : `Chrome đang mở (PID=${v.pid}, HWND=${v.hwnd} • ${v.allTabsCount} tab) nhưng chưa thấy tab flow.google.com`,
     };
     this.cdpState = res;
     this.gateway.emitCdp(res);
     return res;
   }
 
-  private findChromeExecutable(): string {
-    return findChromeExecutable();
-  }
-
-  async launchWorkingChrome(rawCdpUrl?: string): Promise<CdpStatusResponse> {
+  async launchWorkingChrome(
+    rawCdpUrl?: string,
+    customTargetUrl?: string,
+  ): Promise<CdpStatusResponse> {
     const cdpUrl = this.normalizeCdpUrl(rawCdpUrl);
-    const launchRes = await launchVisibleChrome9222({
+    const startUrl = (customTargetUrl || '').trim() || 'https://flow.google.com';
+    await this.chrome9222.openOrFocusChrome9222(startUrl, {
       cdpUrl,
-      profileDir: this.workingProfileDir,
-      startUrl: 'https://flow.google.com',
       preferredUrlMatcher: (u) => this.isFlowUrl(u),
       onLog: (level, msg) => this.addLog('system', level, msg),
     });
 
-    const status = await this.checkCdpStatus(cdpUrl);
-    if (!launchRes.ok || !status.connected) {
-      return {
-        ...status,
-        ok: false,
-        connected: false,
-        reason: launchRes.verification.reason || 'hidden_or_headless_process',
-        message: launchRes.message || status.message,
-      };
-    }
-    return status;
+    return this.checkCdpStatus(cdpUrl);
   }
 
   private async connectToFlowPage(
@@ -463,17 +469,7 @@ export class GoogleFlowService {
     targetTabId?: string,
   ): Promise<{ browser: Browser; page: Page }> {
     const cleanUrl = this.normalizeCdpUrl(cdpUrl);
-    const v = await verifyRealVisibleChrome9222(cleanUrl, this.workingProfileDir);
-    if (!v.alive) {
-      throw new BadRequestException(
-        `Không kết nối được Chrome qua CDP (${cleanUrl}). Hãy bấm "Mở Cửa Sổ Chrome Làm Việc" hoặc mở Chrome với --remote-debugging-port=9222.`,
-      );
-    }
-    if (!v.visible || v.isHeadless) {
-      throw new BadRequestException(
-        `${v.errorDetail || 'Chrome 9222 đang chạy ngầm/HeadlessChrome (HWND=0)'}. Hãy bấm "Mở Cửa Sổ Chrome Làm Việc" để khởi chạy lại cửa sổ thật.`,
-      );
-    }
+    await this.chrome9222.assertRealChrome9222Ready(cleanUrl);
     let browser: Browser;
     try {
       browser = await chromium.connectOverCDP(cleanUrl, { timeout: 6000 });
@@ -5438,8 +5434,10 @@ export class GoogleFlowService {
         await browser.close().catch(() => undefined);
       }
     }
-    await activateChromeWindow({
+    await this.chrome9222.bringChrome9222ToFront({
       cdpUrl,
+      port: this.chrome9222.extractCdpPort(cdpUrl),
+      targetUrl: url,
       profileDir: this.workingProfileDir,
       preferredUrlMatcher: (u) => u.includes(url) || this.isFlowUrl(u),
     });

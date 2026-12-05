@@ -19,13 +19,10 @@ import {
 } from '../image-tools/gemini-client.service';
 import { KeepAwakeJigglerService } from '../overnight-mode/keep-awake-jiggler.service';
 import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
+import { Chrome9222ManagerService } from '../common/chrome-9222-manager.service';
 import {
-  activateChromeWindow,
   CHROME_CACHE_CAP_ARGS,
-  findChromeExecutable,
-  launchVisibleChrome9222,
   resolveAppProfileDir,
-  verifyRealVisibleChrome9222,
 } from '../common/chrome-profile.util';
 import { GoogleMapsNearbyService } from './google-maps-nearby.service';
 import { NaverMapGateway } from './naver-map.gateway';
@@ -272,6 +269,7 @@ export class NaverMapService {
     private readonly gateway: NaverMapGateway,
     private readonly pinterestSearch: PinterestSearchService,
     private readonly googleMapsNearby: GoogleMapsNearbyService,
+    private readonly chrome9222: Chrome9222ManagerService,
     @Optional() private readonly activityLog?: ActivityLogService,
     @Optional() private readonly aiHub?: AiHubService,
     @Optional() private readonly overnightMode?: OvernightModeService,
@@ -661,27 +659,7 @@ export class NaverMapService {
 
   async checkCdpStatus(rawCdpUrl?: string): Promise<NaverMapCdpStatus> {
     const cdpUrl = this.normalizeCdpUrl(rawCdpUrl);
-    const v = await verifyRealVisibleChrome9222(cdpUrl, this.workingProfileDir);
-
-    if (!v.alive) {
-      const status: NaverMapCdpStatus = {
-        ok: false,
-        connected: false,
-        reason: 'not_running',
-        mainWindowHandle: null,
-        pid: null,
-        isHeadless: false,
-        cdpUrl,
-        allTabsCount: 0,
-        naverTabs: [],
-        googleTabs: [],
-        message:
-          'Chưa phát hiện cổng Chrome 9222 (sẽ tự khởi chạy khi bấm Mở hoặc Bắt đầu)',
-      };
-      this.cdpState = status;
-      this.gateway.emitCdp(status);
-      return status;
-    }
+    const v = await this.chrome9222.getStatus(cdpUrl);
 
     const naverTabs: NaverMapCdpTab[] = v.pages
       .filter((t) => this.isNaverMapUrl(t.url))
@@ -699,20 +677,54 @@ export class NaverMapService {
         url: t.url,
       }));
 
-    if (!v.visible || v.isHeadless) {
+    if (!v.alive) {
+      const status: NaverMapCdpStatus = {
+        ok: false,
+        connected: false,
+        reason: 'not_running',
+        detailReason: v.detailReason,
+        isGhostProcess: false,
+        ghostPid: null,
+        hwnd: null,
+        mainWindowHandle: null,
+        pid: null,
+        isHeadless: false,
+        bounds: null,
+        tabsCount: 0,
+        cdpUrl,
+        allTabsCount: 0,
+        naverTabs: [],
+        googleTabs: [],
+        message:
+          'Chưa phát hiện cổng Chrome 9222 (sẽ tự khởi chạy khi bấm Mở hoặc Bắt đầu)',
+      };
+      this.cdpState = status;
+      this.gateway.emitCdp(status);
+      return status;
+    }
+
+    if (!v.connected || !v.visible || v.isHeadless || !v.hwnd) {
       const status: NaverMapCdpStatus = {
         ok: false,
         connected: false,
         reason: 'hidden_or_headless_process',
+        detailReason: v.detailReason,
+        isGhostProcess: v.isGhostProcess,
+        ghostPid: v.ghostPid,
+        hwnd: v.hwnd,
         mainWindowHandle: v.mainWindowHandle,
-        pid: v.listeningPid,
+        pid: v.pid,
         isHeadless: v.isHeadless,
+        bounds: v.bounds,
+        activeUrl: v.activeUrl,
+        tabsCount: v.tabsCount,
         cdpUrl,
         allTabsCount: v.allTabsCount,
         naverTabs,
         googleTabs,
         message:
           v.errorDetail ||
+          v.message ||
           'Cổng Chrome 9222 đang bị tiến trình ẩn/HeadlessChrome chiếm dụng. Hãy bấm Mở để dọn và mở lại cửa sổ thật.',
       };
       this.cdpState = status;
@@ -725,54 +737,48 @@ export class NaverMapService {
       ok: true,
       connected: true,
       reason: 'ready',
-      mainWindowHandle: v.mainWindowHandle || v.visibleHwnd,
-      pid: v.listeningPid,
+      detailReason: v.detailReason,
+      isGhostProcess: false,
+      ghostPid: null,
+      hwnd: v.hwnd,
+      mainWindowHandle: v.hwnd,
+      pid: v.pid,
       isHeadless: false,
+      bounds: v.bounds,
+      activeUrl: v.activeUrl,
+      tabsCount: v.allTabsCount,
       cdpUrl,
       allTabsCount: v.allTabsCount,
       naverTabs,
       googleTabs,
       message:
         mapTabsCount > 0
-          ? `Đã kết nối Chrome 9222 thật (${googleTabs.length} tab Google Maps • ${naverTabs.length} tab Naver Map / ${v.allTabsCount} tab)`
-          : `Đã kết nối Chrome 9222 thật (${v.allTabsCount} tab đang mở, sẵn sàng mở Google/Naver Map)`,
+          ? `Đã kết nối Chrome 9222 thật (PID=${v.pid}, HWND=${v.hwnd} • ${googleTabs.length} tab Google Maps • ${naverTabs.length} tab Naver Map)`
+          : `Đã kết nối Chrome 9222 thật (PID=${v.pid}, HWND=${v.hwnd} • ${v.allTabsCount} tab đang mở)`,
     };
     this.cdpState = status;
     this.gateway.emitCdp(status);
     return status;
   }
 
-  private findChromeExecutable(): string {
-    return findChromeExecutable();
-  }
-
   private async ensureChrome9222Running(
     cdpUrl: string,
     mapProvider: NearbyMapProvider = 'naver',
+    customTargetUrl?: string,
   ): Promise<NaverMapCdpStatus> {
-    const status = await this.checkCdpStatus(cdpUrl);
-    if (status.connected) return status;
-
     const startUrl =
-      mapProvider === 'google'
+      (customTargetUrl || '').trim() ||
+      (mapProvider === 'google'
         ? 'https://www.google.com/maps?hl=en'
-        : 'https://map.naver.com';
-    const launchRes = await launchVisibleChrome9222({
+        : 'https://map.naver.com');
+    await this.chrome9222.openOrFocusChrome9222(startUrl, {
       cdpUrl,
-      profileDir: this.workingProfileDir,
-      startUrl,
       preferredUrlMatcher: (u) =>
         mapProvider === 'google'
           ? this.googleMapsNearby.isGoogleMapsUrl(u)
           : this.isNaverMapUrl(u),
       onLog: (level, msg) => this.addLog(level, msg),
     });
-    if (!launchRes.ok) {
-      throw new BadRequestException(
-        launchRes.message ||
-          `Không thể khởi chạy cửa sổ Chrome thật qua cổng 9222.`,
-      );
-    }
 
     return this.checkCdpStatus(cdpUrl);
   }
@@ -780,27 +786,10 @@ export class NaverMapService {
   async openNaverMapOnChrome(
     rawCdpUrl?: string,
     mapProvider: NearbyMapProvider = 'naver',
+    customTargetUrl?: string,
   ): Promise<NaverMapCdpStatus> {
     const cdpUrl = this.normalizeCdpUrl(rawCdpUrl);
-    const status = await this.ensureChrome9222Running(cdpUrl, mapProvider);
-    const targetStartUrl =
-      mapProvider === 'google'
-        ? 'https://www.google.com/maps?hl=en'
-        : 'https://map.naver.com';
-
-    await activateChromeWindow({
-      cdpUrl,
-      listeningPid: status.pid ?? null,
-      hwndHint: status.mainWindowHandle ?? null,
-      profileDir: this.workingProfileDir,
-      preferredUrlMatcher: (u) =>
-        mapProvider === 'google'
-          ? this.googleMapsNearby.isGoogleMapsUrl(u)
-          : this.isNaverMapUrl(u),
-      startUrlIfMissing: targetStartUrl,
-    });
-
-    return this.checkCdpStatus(cdpUrl);
+    return this.ensureChrome9222Running(cdpUrl, mapProvider, customTargetUrl);
   }
 
   private async connectAndPickNaverPage(

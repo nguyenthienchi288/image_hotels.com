@@ -10,10 +10,10 @@ import {
 } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import sharp from 'sharp';
+import { Chrome9222ManagerService } from '../common/chrome-9222-manager.service';
 import {
   findChromeExecutableSafe,
   resolveAppProfileDir,
-  verifyRealVisibleChrome9222,
 } from '../common/chrome-profile.util';
 import { PromptLibraryService } from '../google-flow/prompt-library.service';
 import { StorageMaintenanceService } from '../image-tools/storage-maintenance.service';
@@ -97,23 +97,57 @@ export class AiHubController {
 
     const chromeExe = findChromeExecutableSafe();
     const profileDir = resolveAppProfileDir('google-flow-chrome-profile');
-    const port9222 = await verifyRealVisibleChrome9222(
-      'http://127.0.0.1:9222',
-      profileDir,
-    ).catch((err) => ({
-      alive: false,
-      visible: false,
-      isHeadless: false,
-      cdpUrl: 'http://127.0.0.1:9222',
-      port: 9222,
-      listeningPid: null,
-      visibleHwnd: null,
-      mainWindowHandle: null,
-      allTabsCount: 0,
-      pages: [],
-      reason: 'not_running' as const,
-      errorDetail: err instanceof Error ? err.message : String(err),
-    }));
+    const chrome9222Svc = this.moduleRef?.get(Chrome9222ManagerService, {
+      strict: false,
+    });
+    const port9222 = chrome9222Svc
+      ? await chrome9222Svc.getStatus('http://127.0.0.1:9222').catch((err) => ({
+          ok: false,
+          alive: false,
+          connected: false,
+          visible: false,
+          isHeadless: false,
+          isGhostProcess: false,
+          ghostPid: null,
+          cdpUrl: 'http://127.0.0.1:9222',
+          port: 9222,
+          pid: null,
+          listeningPid: null,
+          hwnd: null,
+          visibleHwnd: null,
+          mainWindowHandle: null,
+          bounds: null,
+          allTabsCount: 0,
+          tabsCount: 0,
+          pages: [],
+          reason: 'not_running' as const,
+          detailReason: 'NOT_LISTENING',
+          message: 'Khong kiem tra duoc Chrome 9222',
+          errorDetail: err instanceof Error ? err.message : String(err),
+        }))
+      : {
+          ok: false,
+          connected: false,
+          alive: false,
+          visible: false,
+          isHeadless: false,
+          isGhostProcess: false,
+          ghostPid: null,
+          cdpUrl: 'http://127.0.0.1:9222',
+          port: 9222,
+          pid: null,
+          listeningPid: null,
+          hwnd: null,
+          visibleHwnd: null,
+          mainWindowHandle: null,
+          bounds: null,
+          allTabsCount: 0,
+          tabsCount: 0,
+          pages: [],
+          reason: 'not_running' as const,
+          detailReason: 'NOT_LISTENING',
+          message: 'Chrome9222ManagerService unavailable',
+        };
 
     const overnightEnabled = overnightSvc
       ? overnightSvc.isOvernightEnabled()

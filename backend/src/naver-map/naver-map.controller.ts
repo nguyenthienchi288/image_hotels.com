@@ -41,11 +41,17 @@ export class NaverMapController {
 
   @Post('open-chrome')
   openChrome(
-    @Body() body?: { cdpUrl?: string; mapProvider?: NearbyMapProvider },
+    @Body()
+    body?: {
+      cdpUrl?: string;
+      mapProvider?: NearbyMapProvider;
+      targetUrl?: string;
+    },
   ) {
     return this.naverMapService.openNaverMapOnChrome(
       body?.cdpUrl,
       body?.mapProvider,
+      body?.targetUrl,
     );
   }
 

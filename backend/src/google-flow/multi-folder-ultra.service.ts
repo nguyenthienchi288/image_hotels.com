@@ -10,10 +10,7 @@ import { Browser, Page, chromium } from 'playwright';
 import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
 import { AiHubService } from '../ai-hub/ai-hub.service';
-import {
-  resolveAppProfileDir,
-  verifyRealVisibleChrome9222,
-} from '../common/chrome-profile.util';
+import { Chrome9222ManagerService } from '../common/chrome-9222-manager.service';
 import { KeepAwakeJigglerService } from '../overnight-mode/keep-awake-jiggler.service';
 import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import {
@@ -85,6 +82,7 @@ export class MultiFolderUltraService {
     private readonly googleFlowService: GoogleFlowService,
     private readonly gateway: GoogleFlowGateway,
     private readonly promptLibrary: PromptLibraryService,
+    private readonly chrome9222: Chrome9222ManagerService,
     @Optional() private readonly activityLog?: ActivityLogService,
     @Optional() private readonly aiHub?: AiHubService,
     @Optional() private readonly overnightMode?: OvernightModeService,
@@ -301,6 +299,7 @@ export class MultiFolderUltraService {
     targetTabId?: string,
   ): Promise<{ browser: Browser; page: Page }> {
     const cleanUrl = this.normalizeCdpUrl(cdpUrl);
+    await this.chrome9222.assertRealChrome9222Ready(cleanUrl);
     let browser: Browser;
     try {
       browser = await chromium.connectOverCDP(cleanUrl, { timeout: 6000 });
@@ -354,13 +353,12 @@ export class MultiFolderUltraService {
     cdpUrl?: string,
     targetTabId?: string,
   ): Promise<ActiveFlowUrlResponse> {
-    const profileDir = resolveAppProfileDir('google-flow-chrome-profile');
-    const v = await verifyRealVisibleChrome9222(cdpUrl, profileDir);
-    if (!v.alive || !v.visible || v.isHeadless) {
+    const v = await this.chrome9222.getStatus(cdpUrl);
+    if (!v.alive || !v.connected || !v.visible || v.isHeadless || !v.hwnd) {
       return {
         connected: false,
         url: '',
-        title: v.errorDetail || 'Chrome 9222 chưa sẵn sàng hoặc đang chạy ẩn.',
+        title: v.errorDetail || v.message || 'Chrome 9222 chua san sang hoac dang chay an.',
         isCollection: false,
         isEdit: false,
       };

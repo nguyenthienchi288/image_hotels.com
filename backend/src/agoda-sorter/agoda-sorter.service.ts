@@ -17,13 +17,9 @@ import {
 } from 'playwright';
 import { ActivityLogService } from '../activity-log/activity-log.service';
 import { AiHubService } from '../ai-hub/ai-hub.service';
+import { Chrome9222ManagerService } from '../common/chrome-9222-manager.service';
 import {
-  activateChromeWindow,
-  CHROME_CACHE_CAP_ARGS,
-  findChromeExecutable,
-  launchVisibleChrome9222,
   resolveAppProfileDir,
-  verifyRealVisibleChrome9222,
 } from '../common/chrome-profile.util';
 import { GeminiClientService } from '../image-tools/gemini-client.service';
 import { KeepAwakeJigglerService } from '../overnight-mode/keep-awake-jiggler.service';
@@ -193,6 +189,7 @@ export class AgodaSorterService {
     private readonly gateway: AgodaSorterGateway,
     private readonly geminiClient: GeminiClientService,
     private readonly cacheService: AgodaSorterCacheService,
+    private readonly chrome9222: Chrome9222ManagerService,
     @Optional() private readonly activityLog?: ActivityLogService,
     @Optional() private readonly aiHub?: AiHubService,
     @Optional() private readonly overnightMode?: OvernightModeService,
@@ -323,16 +320,22 @@ export class AgodaSorterService {
     preferredTabId?: string,
   ): Promise<AgodaCdpStatus> {
     const cdpUrl = this.normalizeCdpUrl(rawCdpUrl);
-    const v = await verifyRealVisibleChrome9222(cdpUrl, this.workingProfileDir);
+    const v = await this.chrome9222.getStatus(cdpUrl);
 
     if (!v.alive) {
       const res: AgodaCdpStatus = {
         ok: false,
         connected: false,
         reason: 'not_running',
+        detailReason: v.detailReason,
+        isGhostProcess: false,
+        ghostPid: null,
+        hwnd: null,
         mainWindowHandle: null,
         pid: null,
         isHeadless: false,
+        bounds: null,
+        tabsCount: 0,
         cdpUrl,
         allTabsCount: 0,
         agodaTabs: [],
@@ -358,20 +361,28 @@ export class AgodaSorterService {
       agodaTabs.find((t) => t.isPhotosPage) ||
       agodaTabs[0];
 
-    if (!v.visible || v.isHeadless) {
+    if (!v.connected || !v.visible || v.isHeadless || !v.hwnd) {
       const res: AgodaCdpStatus = {
         ok: false,
         connected: false,
         reason: 'hidden_or_headless_process',
+        detailReason: v.detailReason,
+        isGhostProcess: v.isGhostProcess,
+        ghostPid: v.ghostPid,
+        hwnd: v.hwnd,
         mainWindowHandle: v.mainWindowHandle,
-        pid: v.listeningPid,
+        pid: v.pid,
         isHeadless: v.isHeadless,
+        bounds: v.bounds,
+        activeUrl: v.activeUrl,
+        tabsCount: v.tabsCount,
         cdpUrl,
         allTabsCount: v.allTabsCount,
         agodaTabs,
         selectedTab,
         message:
           v.errorDetail ||
+          v.message ||
           'Cổng Chrome 9222 đang bị tiến trình ẩn/HeadlessChrome chiếm dụng (không có cửa sổ hiển thị). Hãy bấm "Mở Chrome làm việc" để mở lại cửa sổ thật.',
       };
       this.cdpState = res;
@@ -383,16 +394,23 @@ export class AgodaSorterService {
       ok: true,
       connected: true,
       reason: 'ready',
-      mainWindowHandle: v.mainWindowHandle || v.visibleHwnd,
-      pid: v.listeningPid,
+      detailReason: v.detailReason,
+      isGhostProcess: false,
+      ghostPid: null,
+      hwnd: v.hwnd,
+      mainWindowHandle: v.hwnd,
+      pid: v.pid,
       isHeadless: false,
+      bounds: v.bounds,
+      activeUrl: v.activeUrl,
+      tabsCount: v.allTabsCount,
       cdpUrl,
       allTabsCount: v.allTabsCount,
       agodaTabs,
       selectedTab,
       message: selectedTab
-        ? `Đã kết nối Chrome thật (${agodaTabs.length} tab Agoda Extranet đang mở)`
-        : `Chrome Port 9222 đang mở (${v.allTabsCount} tab) — nhập URL Agoda để tự mở tab mới mà không ảnh hưởng Google Flow`,
+        ? `Đã kết nối Chrome thật (PID=${v.pid}, HWND=${v.hwnd} • ${agodaTabs.length} tab Agoda Extranet)`
+        : `Chrome Port 9222 đang mở (PID=${v.pid}, HWND=${v.hwnd} • ${v.allTabsCount} tab) — nhập URL Agoda để tự mở tab mới`,
     };
     this.cdpState = res;
     this.gateway.emitCdp(res);
@@ -424,10 +442,6 @@ export class AgodaSorterService {
     };
   }
 
-  private findChromeExecutable(): string {
-    return findChromeExecutable();
-  }
-
   async launchWorkingChrome(
     rawCdpUrl?: string,
     rawAgodaUrl?: string,
@@ -436,41 +450,13 @@ export class AgodaSorterService {
     const targetUrl =
       (rawAgodaUrl || '').trim() || 'https://portal.agoda.com/';
 
-    const launchRes = await launchVisibleChrome9222({
+    await this.chrome9222.openOrFocusChrome9222(targetUrl, {
       cdpUrl,
-      profileDir: this.workingProfileDir,
-      startUrl: targetUrl,
       preferredUrlMatcher: (u) => this.isAgodaExtranetUrl(u),
       onLog: (level, msg) => this.addLog(level, msg),
     });
 
-    if (launchRes.ok) {
-      const current = await this.checkCdpStatus(cdpUrl);
-      if (
-        current.connected &&
-        !current.selectedTab &&
-        this.isAgodaExtranetUrl(targetUrl)
-      ) {
-        await activateChromeWindow({
-          cdpUrl,
-          listeningPid: current.pid ?? null,
-          hwndHint: current.mainWindowHandle ?? null,
-          profileDir: this.workingProfileDir,
-          preferredUrlMatcher: (u) => this.isAgodaExtranetUrl(u),
-          startUrlIfMissing: targetUrl,
-        });
-      }
-      return this.checkCdpStatus(cdpUrl);
-    }
-
-    const status = await this.checkCdpStatus(cdpUrl);
-    return {
-      ...status,
-      ok: false,
-      connected: false,
-      reason: launchRes.verification.reason || 'hidden_or_headless_process',
-      message: launchRes.message || status.message,
-    };
+    return this.checkCdpStatus(cdpUrl);
   }
 
   private async applyAgodaCdpPerformanceBoost(
@@ -769,17 +755,7 @@ export class AgodaSorterService {
     targetTabId?: string;
   }): Promise<{ browser: Browser; page: Page; cdpSession: CDPSession | null }> {
     const cleanCdp = this.normalizeCdpUrl(params.cdpUrl);
-    const v = await verifyRealVisibleChrome9222(cleanCdp, this.workingProfileDir);
-    if (!v.alive) {
-      throw new BadRequestException(
-        `Không kết nối được Chrome Port 9222 (${cleanCdp}). Hãy bấm "Mở Chrome làm việc" trước.`,
-      );
-    }
-    if (!v.visible || v.isHeadless) {
-      throw new BadRequestException(
-        `${v.errorDetail || 'Chrome Port 9222 đang chạy ẩn/HeadlessChrome (HWND=0)'}. Hãy bấm "Mở Chrome làm việc" để dọn sạch tiến trình ẩn và mở cửa sổ thật.`,
-      );
-    }
+    await this.chrome9222.assertRealChrome9222Ready(cleanCdp);
     let browser: Browser;
     try {
       browser = await chromium.connectOverCDP(cleanCdp, { timeout: 6000 });

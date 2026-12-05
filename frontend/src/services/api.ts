@@ -395,11 +395,12 @@ export async function checkGoogleFlowCdp(
 
 export async function launchWorkingChrome(
   cdpUrl?: string,
+  targetUrl?: string,
 ): Promise<CdpStatusResponse> {
   const res = await fetch('/api/google-flow/launch-chrome', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ cdpUrl }),
+    body: JSON.stringify({ cdpUrl, targetUrl }),
   });
   if (!res.ok) {
     throw new Error(
@@ -1441,19 +1442,21 @@ export async function checkNaverMapCdp(
 export async function openNaverMapChrome(
   cdpUrl?: string,
   mapProvider?: NearbyMapProvider,
+  targetUrl?: string,
 ): Promise<NaverMapCdpStatus> {
   const res = await fetch('/api/naver-map/open-chrome', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ cdpUrl, mapProvider }),
+    body: JSON.stringify({ cdpUrl, mapProvider, targetUrl }),
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
     throw new Error(
-      err.message ||
-        (mapProvider === 'google'
+      await parseHttpErrorDetail(
+        res,
+        mapProvider === 'google'
           ? 'Không mở được Google Maps trên Chrome 9222.'
-          : 'Không mở được Naver Map trên Chrome 9222.'),
+          : 'Không mở được Naver Map trên Chrome 9222.',
+      ),
     );
   }
   return res.json();
@@ -1824,11 +1827,12 @@ export async function getActiveAgodaTab(cdpUrl?: string): Promise<{
 export async function launchAgodaWorkingChrome(
   cdpUrl?: string,
   agodaUrl?: string,
+  targetUrl?: string,
 ): Promise<AgodaCdpStatus> {
   const res = await fetch('/api/agoda-sorter/launch-chrome', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ cdpUrl, agodaUrl }),
+    body: JSON.stringify({ cdpUrl, agodaUrl, targetUrl }),
   });
   if (!res.ok) {
     throw new Error(

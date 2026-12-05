@@ -11,11 +11,11 @@ import * as path from 'path';
 import { Browser, BrowserContext, chromium, Page } from 'playwright';
 import sharp from 'sharp';
 import { AiHubService } from '../ai-hub/ai-hub.service';
+import { Chrome9222ManagerService } from '../common/chrome-9222-manager.service';
 import {
   cleanProfileSingletonLocks,
   normalizeCdpUrl,
   resolveAppProfileDir,
-  verifyRealVisibleChrome9222,
 } from '../common/chrome-profile.util';
 import { runWithConcurrencyPool } from '../common/concurrency.util';
 import { KeepAwakeJigglerService } from '../overnight-mode/keep-awake-jiggler.service';
@@ -160,6 +160,7 @@ export class GoogleMapsNearbyService {
 
   constructor(
     private readonly pinterestSearch: PinterestSearchService,
+    private readonly chrome9222: Chrome9222ManagerService,
     @Optional() private readonly aiHub?: AiHubService,
     @Optional() private readonly overnightMode?: OvernightModeService,
     @Optional() private readonly keepAwake?: KeepAwakeJigglerService,
@@ -1431,15 +1432,7 @@ export class GoogleMapsNearbyService {
         detailPage = await isolatedCtx.newPage();
       } else {
         const cleanCdp = normalizeCdpUrl(params.cdpUrl);
-        const v = await verifyRealVisibleChrome9222(
-          cleanCdp,
-          resolveAppProfileDir('google-flow-chrome-profile'),
-        );
-        if (!v.alive || !v.visible || v.isHeadless) {
-          throw new BadRequestException(
-            'Chế độ 2 yêu cầu Chrome Port 9222 đang mở hiển thị thật. Hãy bấm "Mở Chrome Google Maps" trước.',
-          );
-        }
+        await this.chrome9222.assertRealChrome9222Ready(cleanCdp);
         cdpBrowser = await chromium.connectOverCDP(cleanCdp, { timeout: 6000 });
         const ctx = cdpBrowser.contexts()[0];
         if (!ctx) {

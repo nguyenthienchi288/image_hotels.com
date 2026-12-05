@@ -630,23 +630,30 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
   const handleLaunchChrome = async () => {
     setLaunchingChrome(true);
     try {
+      const targetUrl = agodaUrl.trim() || 'https://portal.agoda.com/';
       const next = await launchAgodaWorkingChrome(
         cdpUrl,
         agodaUrl.trim() || undefined,
+        targetUrl,
       );
       setCdp(next);
       if (next.selectedTab) setSelectedTabId(next.selectedTab.id);
-      onNotify(
-        next.connected
-          ? 'success'
-          : next.reason === 'hidden_or_headless_process'
+      const hwndVal = next.hwnd || next.mainWindowHandle;
+      if (next.ok !== false && next.connected && hwndVal && next.pid) {
+        onNotify(
+          'success',
+          `Chrome Port 9222 thật đã sẵn sàng (PID=${next.pid}, HWND=${hwndVal})! Đăng nhập Agoda Extranet 1 lần nếu cần.`,
+        );
+      } else {
+        onNotify(
+          next.isGhostProcess || next.reason === 'hidden_or_headless_process'
             ? 'error'
             : 'warning',
-        next.connected
-          ? 'Chrome Port 9222 đã sẵn sàng! Đăng nhập Agoda Extranet 1 lần nếu cần.'
-          : next.message || 'Không phát hiện cửa sổ Chrome thật trên cổng 9222.',
-      );
+          next.message || 'Không phát hiện cửa sổ Chrome thật trên cổng 9222.',
+        );
+      }
     } catch (err) {
+      await checkAgodaSorterCdp(cdpUrl, selectedTabId).then(setCdp).catch(() => undefined);
       onNotify(
         'error',
         err instanceof Error ? err.message : 'Không mở được Chrome làm việc.',
@@ -1054,16 +1061,24 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
 
           <div className="flex flex-wrap items-center gap-2">
             <span
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${
-                cdp.connected
+              className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${
+                cdp.connected && (cdp.hwnd || cdp.mainWindowHandle)
                   ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                  : 'border-amber-200 bg-amber-50 text-amber-800'
+                  : cdp.isGhostProcess ||
+                      cdp.reason === 'hidden_or_headless_process'
+                    ? 'border-rose-200 bg-rose-50 text-rose-700'
+                    : 'border-amber-200 bg-amber-50 text-amber-800'
               }`}
             >
-              <Chrome className="h-3.5 w-3.5" />
-              {cdp.connected
-                ? `CDP 9222 OK (${cdp.agodaTabs.length} tab Agoda)`
-                : 'Chưa nối Chrome 9222'}
+              <Chrome className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">
+                {cdp.connected && (cdp.hwnd || cdp.mainWindowHandle)
+                  ? `CDP 9222 OK (PID=${cdp.pid}, HWND=${cdp.hwnd || cdp.mainWindowHandle} • ${cdp.agodaTabs.length} tab Agoda)`
+                  : cdp.isGhostProcess ||
+                      cdp.reason === 'hidden_or_headless_process'
+                    ? cdp.message
+                    : 'Chưa nối Chrome 9222'}
+              </span>
             </span>
 
             <button

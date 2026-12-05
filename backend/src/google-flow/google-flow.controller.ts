@@ -25,8 +25,13 @@ export class GoogleFlowController {
   }
 
   @Post('launch-chrome')
-  async launchChrome(@Body() body: { cdpUrl?: string }) {
-    return this.googleFlowService.launchWorkingChrome(body?.cdpUrl);
+  async launchChrome(
+    @Body() body: { cdpUrl?: string; targetUrl?: string },
+  ) {
+    return this.googleFlowService.launchWorkingChrome(
+      body?.cdpUrl,
+      body?.targetUrl,
+    );
   }
 
   @Post('logs/clear')
