@@ -71,7 +71,7 @@ export class AgodaApiReplaySubservice {
     const endpoint = chosenCap.url.split('?')[0];
     host.addLog(
       'info',
-      `[Tier 2 - O(1) API Replay] Matched reorder packet for ${N} photos (${chosenCap.method} ${endpoint}); replaying exact order.`,
+      `[Tầng 2 - O(1) API Replay] Bắt được gói tin lưu thứ tự ${N} ảnh (${chosenCap.method} ${endpoint}); đang phát lại gộp một lượt.`,
     );
 
     const replayRes = this.apiReplay

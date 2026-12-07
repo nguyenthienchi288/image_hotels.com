@@ -1410,6 +1410,37 @@ export class Chrome9222ManagerService {
         }
 
         if (targetPage && ctx) {
+          const curUrl = targetPage.url() || '';
+          const desiredLower = (params.targetUrl || '').toLowerCase();
+          const curIsBlank =
+            /^(?:about:blank|chrome:\/\/newtab\/?)/i.test(curUrl) ||
+            curUrl === '';
+          const targetHasDeepPath = (() => {
+            try {
+              const u = new URL(params.targetUrl);
+              return u.pathname.length > 1;
+            } catch {
+              return false;
+            }
+          })();
+          const needNavigateSpecific =
+            Boolean(params.targetUrl) &&
+            params.targetUrl !== 'about:blank' &&
+            (curIsBlank ||
+              (targetHasDeepPath &&
+                !curUrl.toLowerCase().includes(
+                  desiredLower.replace(/^https?:\/\//i, '').replace(/\/+$/, ''),
+                )));
+
+          if (needNavigateSpecific) {
+            await targetPage
+              .goto(params.targetUrl, {
+                waitUntil: 'domcontentloaded',
+                timeout: 25000,
+              })
+              .catch(() => undefined);
+          }
+
           activeUrl = targetPage.url() || params.targetUrl;
           await targetPage.bringToFront().catch(() => undefined);
           try {

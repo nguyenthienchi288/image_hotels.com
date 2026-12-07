@@ -1710,3 +1710,69 @@ export function verifyLisAnchorMove(
     anchorsIntact,
   };
 }
+
+export class AgodaStepTimeoutError extends Error {
+  readonly stepLabel: string;
+  readonly timeoutMs: number;
+
+  constructor(stepLabel: string, timeoutMs: number) {
+    super(
+      `Thao tác "${stepLabel}" quá thời gian chờ (${timeoutMs}ms) và đã được ngắt an toàn để chống treo trình duyệt.`,
+    );
+    this.name = 'AgodaStepTimeoutError';
+    this.stepLabel = stepLabel;
+    this.timeoutMs = timeoutMs;
+  }
+}
+
+/**
+ * Wraps an async step with a hard watchdog timeout and optional AbortSignal
+ * so a stalled CDP or DOM command breaks cleanly instead of hanging forever.
+ */
+export async function runWithStepWatchdog<T>(
+  stepLabel: string,
+  timeoutMs: number,
+  fn: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (signal?.aborted) {
+    throw new Error('__STOPPED__');
+  }
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let onAbort: (() => void) | null = null;
+
+  const taskPromise = Promise.resolve().then(() => fn());
+  // Ngăn lỗi UnhandledRejection nếu timeout hoặc abort xảy ra trước khi task hoàn tất
+  taskPromise.catch(() => undefined);
+
+  const racePromises: Array<Promise<T>> = [taskPromise];
+
+  if (timeoutMs > 0) {
+    racePromises.push(
+      new Promise<T>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new AgodaStepTimeoutError(stepLabel, timeoutMs));
+        }, timeoutMs);
+      }),
+    );
+  }
+
+  if (signal) {
+    racePromises.push(
+      new Promise<T>((_resolve, reject) => {
+        onAbort = () => reject(new Error('__STOPPED__'));
+        signal.addEventListener('abort', onAbort, { once: true });
+      }),
+    );
+  }
+
+  try {
+    return await Promise.race(racePromises);
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (signal && onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+}
