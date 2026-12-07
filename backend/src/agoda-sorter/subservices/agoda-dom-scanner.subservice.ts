@@ -1449,4 +1449,155 @@ export class AgodaDomScannerSubservice {
       String(resp.headers['content-type'] || '').split(';')[0] || 'image/jpeg';
     return { buffer: Buffer.from(resp.data), contentType };
   }
+
+  /**
+   * Bọc nhẹ fetch/XHR/sendBeacon trong trình duyệt để trả HTTP 200 tức thì cho các gói telemetry nặng
+   * (egglytics-ingest, webanalytics, appInsights), tránh bão 413 và phình RAM mà không dùng Request Abort.
+   */
+  async installAgodaTelemetryShield(page: Page): Promise<boolean> {
+    if (!page || page.isClosed()) return false;
+
+    const shieldScript = () => {
+      const w = window as unknown as Record<string, unknown>;
+      if (w.__hisTelemetryShieldInstalled) return true;
+      w.__hisTelemetryShieldInstalled = true;
+      w.__hisTelemetryShieldCount = Number(w.__hisTelemetryShieldCount || 0);
+
+      const telemetryRe =
+        /egglytics-ingest|webanalytics|appInsights|applicationinsights/i;
+
+      const extractUrl = (input: unknown): string => {
+        if (typeof input === 'string') return input;
+        if (input && typeof input === 'object') {
+          const obj = input as { url?: unknown; href?: unknown };
+          if (typeof obj.url === 'string') return obj.url;
+          if (typeof obj.href === 'string') return obj.href;
+        }
+        return String(input || '');
+      };
+
+      const origFetch = window.fetch?.bind(window);
+      if (typeof origFetch === 'function') {
+        window.fetch = function (
+          input: RequestInfo | URL,
+          init?: RequestInit,
+        ): Promise<Response> {
+          const u = extractUrl(input);
+          if (telemetryRe.test(u)) {
+            w.__hisTelemetryShieldCount =
+              Number(w.__hisTelemetryShieldCount || 0) + 1;
+            return Promise.resolve(
+              new Response('{}', {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+            );
+          }
+          return origFetch(input, init);
+        };
+      }
+
+      if (typeof navigator.sendBeacon === 'function') {
+        const origBeacon = navigator.sendBeacon.bind(navigator);
+        navigator.sendBeacon = function (
+          url: string | URL,
+          data?: BodyInit | null,
+        ): boolean {
+          if (telemetryRe.test(String(url || ''))) {
+            w.__hisTelemetryShieldCount =
+              Number(w.__hisTelemetryShieldCount || 0) + 1;
+            return true;
+          }
+          return origBeacon(url, data);
+        };
+      }
+
+      const xhrProto = XMLHttpRequest.prototype as XMLHttpRequest & {
+        __hisOrigOpen?: XMLHttpRequest['open'];
+        __hisOrigSend?: XMLHttpRequest['send'];
+      };
+      if (!xhrProto.__hisOrigOpen) {
+        const origOpen = xhrProto.open;
+        const origSend = xhrProto.send;
+        xhrProto.__hisOrigOpen = origOpen;
+        xhrProto.__hisOrigSend = origSend;
+
+        xhrProto.open = function (
+          this: XMLHttpRequest & { __hisShieldedTelemetry?: boolean },
+          method: string,
+          url: string | URL,
+          asyncFlag?: boolean,
+          username?: string | null,
+          password?: string | null,
+        ) {
+          this.__hisShieldedTelemetry = telemetryRe.test(String(url || ''));
+          return origOpen.apply(
+            this,
+            [method, url, asyncFlag ?? true, username ?? null, password ?? null],
+          );
+        } as XMLHttpRequest['open'];
+
+        xhrProto.send = function (
+          this: XMLHttpRequest & { __hisShieldedTelemetry?: boolean },
+          body?: Document | XMLHttpRequestBodyInit | null,
+        ) {
+          if (this.__hisShieldedTelemetry) {
+            w.__hisTelemetryShieldCount =
+              Number(w.__hisTelemetryShieldCount || 0) + 1;
+            const xhrRef = this;
+            setTimeout(() => {
+              try {
+                Object.defineProperty(xhrRef, 'readyState', {
+                  configurable: true,
+                  get: () => 4,
+                });
+                Object.defineProperty(xhrRef, 'status', {
+                  configurable: true,
+                  get: () => 200,
+                });
+                Object.defineProperty(xhrRef, 'statusText', {
+                  configurable: true,
+                  get: () => 'OK',
+                });
+                Object.defineProperty(xhrRef, 'responseText', {
+                  configurable: true,
+                  get: () => '{}',
+                });
+                Object.defineProperty(xhrRef, 'response', {
+                  configurable: true,
+                  get: () => '{}',
+                });
+              } catch {
+                // ignore non-configurable runtime environments
+              }
+              try {
+                if (typeof xhrRef.onreadystatechange === 'function') {
+                  xhrRef.onreadystatechange(new Event('readystatechange'));
+                }
+                xhrRef.dispatchEvent(new Event('readystatechange'));
+                if (typeof xhrRef.onload === 'function') {
+                  xhrRef.onload(new ProgressEvent('load'));
+                }
+                xhrRef.dispatchEvent(new ProgressEvent('load'));
+                if (typeof xhrRef.onloadend === 'function') {
+                  xhrRef.onloadend(new ProgressEvent('loadend'));
+                }
+                xhrRef.dispatchEvent(new ProgressEvent('loadend'));
+              } catch {
+                // ignore listener errors
+              }
+            }, 0);
+            return;
+          }
+          return origSend.apply(this, [body ?? null]);
+        };
+      }
+
+      return true;
+    };
+
+    await page.addInitScript(shieldScript).catch(() => undefined);
+    const applied = await page.evaluate(shieldScript).catch(() => false);
+    return Boolean(applied);
+  }
 }

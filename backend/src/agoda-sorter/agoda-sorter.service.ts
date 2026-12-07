@@ -536,6 +536,7 @@ export class AgodaSorterService {
         })
         .catch(() => undefined);
 
+      await this.domScanner.installAgodaTelemetryShield(page);
       const cdp = await page.context().newCDPSession(page);
       this.activeCdpSession = cdp;
       // Gỡ mọi rule chặn mạng hoặc viewport ảo cũ nếu còn sót lại
@@ -551,7 +552,7 @@ export class AgodaSorterService {
         .catch(() => undefined);
       this.addLog(
         'info',
-        'Đã kết nối Chrome thật (Viewport tự nhiên 1:1, không chặn API/analytics, bật Focus Emulation chống bóp tab nền).',
+        'Đã kết nối Chrome thật (Viewport tự nhiên 1:1, kích hoạt lá chắn telemetry 200 OK chống lỗi 413, bật Focus Emulation).',
       );
       return cdp;
     } catch {
@@ -1933,14 +1934,9 @@ export class AgodaSorterService {
       sPhotoId: string;
       fromIdx?: number;
       dstIdx: number;
-      insertSide?: 'before' | 'after';
       dropXRatio?: number;
     },
-  ): Promise<{
-    dispatched: boolean;
-    method: 'html5_event' | 'html5_react' | 'none';
-    domChanged: boolean;
-  }> {
+  ): Promise<void> {
     return this.dragExecutor.dispatchHtml5SectionDrag(page, params);
   }
 
@@ -2032,7 +2028,7 @@ export class AgodaSorterService {
       scrollY?: number;
     },
   ): Promise<void> {
-    return this.dragExecutor.dispatchSafePointerDrag(session, pt, retryAttempt, cardMeta, this.createAgodaHost());
+    return this.dragExecutor.dispatchCdpTeleportDrag(session, pt, retryAttempt, cardMeta, this.createAgodaHost());
   }
 
   /**
@@ -2060,6 +2056,8 @@ export class AgodaSorterService {
       targetIdx?: number;
       anchorSet?: Set<string>;
       preferredProtocol?: 'html5' | 'pointer';
+      lockedProtocol?: 'html5' | 'pointer';
+      skipProtocolFallback?: boolean;
       initialSnapshot?: Awaited<ReturnType<AgodaSorterService['readActiveSectionSnapshot']>>;
     },
   ): Promise<{
@@ -2079,8 +2077,15 @@ export class AgodaSorterService {
     return this.dragExecutor.executeFastCardMove(session, params, this.createAgodaHost());
   }
 
-  private async clickSaveButtonIfPresent(page: Page): Promise<boolean> {
-    return this.dragExecutor.clickSaveButtonIfPresent(page, this.createAgodaHost());
+  private async clickSaveButtonIfPresent(
+    page: Page,
+    getInFlightCount?: () => number,
+  ): Promise<boolean> {
+    return this.dragExecutor.clickSaveButtonIfPresent(
+      page,
+      this.createAgodaHost(),
+      getInFlightCount,
+    );
   }
 
   private async detectAgodaAiSortBanner(page: Page): Promise<boolean> {
@@ -2216,6 +2221,8 @@ export class AgodaSorterService {
         targetTabId: dto?.targetTabId,
       };
       this.activePage = session.page;
+      await this.domScanner.installAgodaTelemetryShield(session.page);
+      void this.keepAwake?.pauseJiggleFor(15000).catch(() => undefined);
 
       if (await this.isAgodaLoginRequired(session.page)) {
         await session.page.bringToFront().catch(() => undefined);
@@ -2329,6 +2336,9 @@ export class AgodaSorterService {
           return;
         }
         const reqUrl = req.url();
+        if (/egglytics-ingest|webanalytics|appInsights|applicationinsights/i.test(reqUrl)) {
+          return;
+        }
         if (!this.isAgodaExtranetUrl(reqUrl)) return;
         if (/delete|remove|trash|unassign|unlink|detach/i.test(reqUrl)) return;
         inFlightSet.add(req);
@@ -2382,6 +2392,9 @@ export class AgodaSorterService {
         const m = resp.request().method().toUpperCase();
         if (m !== 'PUT' && m !== 'POST' && m !== 'PATCH') return;
         const u = resp.url();
+        if (/egglytics-ingest|webanalytics|appInsights|applicationinsights/i.test(u)) {
+          return;
+        }
         if (!this.isAgodaExtranetUrl(u)) return;
         if (/delete|remove|trash|unassign|unlink|detach/i.test(u)) return;
         if (resp.status() >= 200 && resp.status() < 300) {
@@ -2437,6 +2450,7 @@ export class AgodaSorterService {
           await session!.page
             .reload({ waitUntil: 'domcontentloaded', timeout: 25000 })
             .catch(() => undefined);
+          await this.domScanner.installAgodaTelemetryShield(session!.page);
 
           const reloadDeadline = Date.now() + 5000;
           while (Date.now() < reloadDeadline) {
@@ -2487,15 +2501,16 @@ export class AgodaSorterService {
           return false;
         };
 
-        // VÒNG CHÍNH TẦNG 3 + TẦNG 4: Chỉ di chuyển các ảnh nằm ngoài LIS kèm Watchdog cứng 6000ms/bước
-        const STEP_WATCHDOG_MS = 6000;
+        // VÒNG CHÍNH TẦNG 3 + TẦNG 4: Turbo DOM Drag kèm Sticky Protocol + 1-Shot API Replay + nút Lưu thứ tự (ngưỡng bảo vệ đứt CDP 45s)
+        const STEP_CDP_GUARD_MS = 45000;
         const totalQueue = lisPlan.keysToMove.length;
-        let consecutiveStepTimeouts = 0;
+        let lockedDragProtocol: 'html5' | 'pointer' | undefined = undefined;
+        let usesDeferredSaveBar = false;
 
         for (let moveIdx = 0; moveIdx < totalQueue; moveIdx++) {
           this.checkStop();
-          if (moveIdx > 0 && moveIdx % 15 === 0) {
-            await this.interruptibleSleep(120);
+          if (moveIdx > 0 && moveIdx % 20 === 0) {
+            void this.keepAwake?.pauseJiggleFor(15000).catch(() => undefined);
           }
           if (usedApiReplay || aiSortLocked) break;
 
@@ -2519,18 +2534,14 @@ export class AgodaSorterService {
                   desiredItem.tier
                 : '';
 
-          this.state.step = `[Bước ${moveIdx + 1}/${totalQueue}] Bắt đầu di chuyển ảnh về vị trí chuẩn (${sectionTitle}${tierLabel ? ` - ${tierLabel}` : ''})...`;
-          this.addLog(
-            'info',
-            `[Bước ${moveIdx + 1}/${totalQueue}] Bắt đầu di chuyển ảnh về vị trí chuẩn${tierLabel ? ` (${tierLabel})` : ''}...`,
-          );
+          this.state.step = `[LIS ${moveIdx + 1}/${totalQueue}] Đang xếp [${sectionTitle}]${tierLabel ? ` (${tierLabel})` : ''}...`;
           this.emitState();
 
           let moveRes: Awaited<ReturnType<AgodaSorterService['executeFastCardMove']>>;
           try {
             moveRes = await runWithStepWatchdog(
               `Bước ${moveIdx + 1}/${totalQueue}`,
-              STEP_WATCHDOG_MS,
+              STEP_CDP_GUARD_MS,
               () =>
                 this.executeFastCardMove(session!, {
                   mode: 'lis',
@@ -2539,45 +2550,32 @@ export class AgodaSorterService {
                   moveKey,
                   anchorSet,
                   preferredProtocol: preferredDragProtocol,
+                  lockedProtocol: lockedDragProtocol,
                   initialSnapshot: currentSnap,
                 }),
               this.activeAbortController?.signal,
             );
-            consecutiveStepTimeouts = 0;
           } catch (stepErr) {
             this.checkStop();
             if (!(stepErr instanceof AgodaStepTimeoutError)) {
               throw stepErr;
             }
-            consecutiveStepTimeouts += 1;
             this.addLog('warn', stepErr.message);
             await session!.page.mouse.up({ button: 'left' }).catch(() => undefined);
-            await this.dragExecutor.restoreNativeOsDrag(session!.page);
 
             const probeAfterTimeout = await this.chrome9222.probeCdpEndpoint(
               this.chrome9222.getActiveDebugPort(),
-              2500,
+              3000,
             );
             if (!probeAfterTimeout.ok) {
               throw new Error(
-                `Cổng CDP ${probeAfterTimeout.port} ngừng phản hồi sau timeout tại bước ${moveIdx + 1}/${totalQueue}. Tiến trình đã dừng an toàn để tránh treo Chrome.`,
+                `Cổng CDP ${probeAfterTimeout.port} bị mất kết nối tại bước ${moveIdx + 1}/${totalQueue}. Tiến trình đã dừng an toàn.`,
               );
             }
-            if (consecutiveStepTimeouts >= 2) {
-              throw new Error(
-                `Có ${consecutiveStepTimeouts} bước di chuyển liên tiếp vượt quá ${STEP_WATCHDOG_MS}ms. Tiến trình đã dừng an toàn.`,
-              );
-            }
-            currentSnap = await runWithStepWatchdog(
-              `Làm mới DOM sau timeout bước ${moveIdx + 1}`,
-              3000,
-              () =>
-                this.readActiveSectionSnapshot(session!.page, {
-                  sectionDomIndex,
-                  expectedCardKeys: targetPhotoKeys,
-                }),
-              this.activeAbortController?.signal,
-            );
+            currentSnap = await this.readActiveSectionSnapshot(session!.page, {
+              sectionDomIndex,
+              expectedCardKeys: targetPhotoKeys,
+            });
             continue;
           }
           currentSnap = moveRes.afterSnapshot;
@@ -2591,6 +2589,13 @@ export class AgodaSorterService {
             if (moveRes.method === 'html5' || moveRes.method === 'pointer') {
               preferredDragProtocol = moveRes.method;
               this.state.dragProtocolUsed = moveRes.method;
+              if (!lockedDragProtocol) {
+                lockedDragProtocol = moveRes.method;
+                this.addLog(
+                  'info',
+                  `Đã khóa chiến lược kéo-thả chiến thắng: ${moveRes.method === 'html5' ? 'HTML5 Drag' : 'Pointer Teleport'} cho các bước tiếp theo.`,
+                );
+              }
             }
             this.state.movedSuccessCount = movedSuccessCount;
             this.state.applyMethod = 'drag_drop';
@@ -2600,16 +2605,30 @@ export class AgodaSorterService {
               `[LIS ${moveIdx + 1}/${totalQueue}] #${moveRes.fromIdx + 1} -> #${moveRes.actualIndex + 1} (${moveRes.method === 'html5' ? 'HTML5 Drag' : 'Pointer Drag'})`,
             );
 
-            await waitServerSaveSettled();
-
             if (!apiReplayAttempted && movedSuccessCount === 1) {
               apiReplayAttempted = true;
+              const saveBarCheck =
+                await this.dragExecutor.hasVisibleAgodaSaveOrderButton(session!.page);
+              if (saveBarCheck.found) {
+                usesDeferredSaveBar = true;
+                await this.dragExecutor.clickAgodaSaveOrderButton(
+                  session!.page,
+                  this.createAgodaHost(),
+                  () => inFlightReorderCount,
+                  5000,
+                );
+              } else if (inFlightReorderCount > 0) {
+                await this.interruptibleSleep(120);
+              }
+
               this.state.dragProtocolUsed = moveRes.method === 'html5' ? 'html5' : 'pointer';
               const replayed = await tryTier2ApiReplay();
               if (replayed) {
                 this.state.dragProtocolUsed = 'api';
                 break;
               }
+            } else if (!usesDeferredSaveBar && inFlightReorderCount > 0) {
+              await this.interruptibleSleep(60);
             }
           } else if (!moveRes.anchorsIntact && lisRecomputeCount < 10) {
             lisRecomputeCount += 1;
@@ -2703,7 +2722,19 @@ export class AgodaSorterService {
           return auditSectionOrderMatch(currentSnap.keys, targetPhotoKeys);
         };
 
-        await waitServerSaveSettled();
+        if (!usedApiReplay && !aiSortLocked) {
+          const finalLisSave = await this.dragExecutor.clickAgodaSaveOrderButton(
+            session.page,
+            this.createAgodaHost(),
+            () => inFlightReorderCount,
+            5000,
+          );
+          if (finalLisSave.clicked) {
+            await this.interruptibleSleep(500);
+          } else if (!usesDeferredSaveBar && inFlightReorderCount > 0) {
+            await waitServerSaveSettled();
+          }
+        }
         let audit = await readCurrentAudit();
 
         // TẦNG 4 FINAL AUDIT & REPAIR: Sửa nốt bất kỳ vị trí lệch nào (nếu có)
@@ -2739,7 +2770,7 @@ export class AgodaSorterService {
             try {
               repRes = await runWithStepWatchdog(
                 `Sửa bù vị trí #${targetIdx + 1}`,
-                STEP_WATCHDOG_MS,
+                STEP_CDP_GUARD_MS,
                 () =>
                   this.executeFastCardMove(session!, {
                     mode: 'strict',
@@ -2748,6 +2779,7 @@ export class AgodaSorterService {
                     moveKey: desiredKey,
                     targetIdx,
                     preferredProtocol: preferredDragProtocol,
+                    lockedProtocol: lockedDragProtocol,
                     initialSnapshot: currentSnap,
                   }),
                 this.activeAbortController?.signal,
@@ -2759,8 +2791,21 @@ export class AgodaSorterService {
               }
               this.addLog('warn', repErr.message);
               await session!.page.mouse.up({ button: 'left' }).catch(() => undefined);
-              await this.dragExecutor.restoreNativeOsDrag(session!.page);
-              break;
+
+              const probeAfterTimeout = await this.chrome9222.probeCdpEndpoint(
+                this.chrome9222.getActiveDebugPort(),
+                3000,
+              );
+              if (!probeAfterTimeout.ok) {
+                throw new Error(
+                  `Cổng CDP ${probeAfterTimeout.port} bị mất kết nối khi sửa bù vị trí #${targetIdx + 1}. Tiến trình đã dừng an toàn.`,
+                );
+              }
+              currentSnap = await this.readActiveSectionSnapshot(session!.page, {
+                sectionDomIndex,
+                expectedCardKeys: targetPhotoKeys,
+              });
+              continue;
             }
             currentSnap = repRes.afterSnapshot;
 
@@ -2790,7 +2835,17 @@ export class AgodaSorterService {
             }
           }
 
-          await waitServerSaveSettled();
+          const repairSave = await this.dragExecutor.clickAgodaSaveOrderButton(
+            session.page,
+            this.createAgodaHost(),
+            () => inFlightReorderCount,
+            5000,
+          );
+          if (repairSave.clicked) {
+            await this.interruptibleSleep(500);
+          } else if (!usesDeferredSaveBar && inFlightReorderCount > 0) {
+            await waitServerSaveSettled();
+          }
           audit = await readCurrentAudit();
         }
 
@@ -2830,12 +2885,22 @@ export class AgodaSorterService {
           );
           if (mainRes.updated) {
             this.addLog('success', mainRes.detail);
-            await waitServerSaveSettled();
+            const mainSave = await this.dragExecutor.clickAgodaSaveOrderButton(
+              session.page,
+              this.createAgodaHost(),
+              () => inFlightReorderCount,
+              5000,
+            );
+            if (mainSave.clicked) {
+              await this.interruptibleSleep(500);
+            } else {
+              await waitServerSaveSettled();
+            }
             audit = await readCurrentAudit();
           }
         }
 
-        await this.clickSaveButtonIfPresent(session.page);
+        await this.clickSaveButtonIfPresent(session.page, () => inFlightReorderCount);
 
         this.state.movedSuccessCount = movedSuccessCount;
         this.state.totalMovesNeeded = initialMinMoves;

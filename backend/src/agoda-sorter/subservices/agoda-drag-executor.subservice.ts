@@ -379,37 +379,11 @@ export class AgodaDragExecutorSubservice {
         let hasPointerHandlers = false;
         const detectedAttrs: string[] = [];
 
-        const scanPropsObject = (propsObj: Record<string, unknown> | undefined) => {
-          if (!propsObj || typeof propsObj !== 'object') return;
-          if (
-            typeof propsObj.onDragStart === 'function' ||
-            typeof propsObj.onDragOver === 'function' ||
-            typeof propsObj.onDrop === 'function' ||
-            typeof propsObj.onDragEnter === 'function'
-          ) {
-            hasReactDragHandlers = true;
-            if (!detectedAttrs.includes('React:onDrag*')) {
-              detectedAttrs.push('React:onDrag*');
-            }
-          }
-          if (
-            typeof propsObj.onPointerDown === 'function' ||
-            typeof propsObj.onMouseDown === 'function'
-          ) {
-            hasPointerHandlers = true;
-            if (!detectedAttrs.includes('React:onPointer/MouseDown')) {
-              detectedAttrs.push('React:onPointer/MouseDown');
-            }
-          }
-        };
-
         let cur: Element | null = targetImg;
         for (let up = 0; up < 7 && cur && cur !== document.body; up++) {
-          const isNativeMediaTag = cur.tagName === 'IMG' || cur.tagName === 'A';
           if (
-            !isNativeMediaTag &&
-            (cur.getAttribute('draggable') === 'true' ||
-              (cur as HTMLElement).draggable === true)
+            cur.getAttribute('draggable') === 'true' ||
+            (cur as HTMLElement).draggable === true
           ) {
             hasDraggableAttr = true;
             if (!detectedAttrs.includes('draggable="true"')) {
@@ -418,35 +392,33 @@ export class AgodaDragExecutorSubservice {
           }
           if (cur.hasAttribute('data-rbd-draggable-id')) {
             hasPointerHandlers = true;
-            if (!detectedAttrs.includes('data-rbd-draggable-id')) {
-              detectedAttrs.push('data-rbd-draggable-id');
-            }
+            detectedAttrs.push('data-rbd-draggable-id');
           }
           if (cur.getAttribute('aria-roledescription') === 'sortable') {
             hasPointerHandlers = true;
-            if (!detectedAttrs.includes('aria-roledescription="sortable"')) {
-              detectedAttrs.push('aria-roledescription="sortable"');
-            }
+            detectedAttrs.push('aria-roledescription="sortable"');
           }
           for (const k of Object.keys(cur)) {
             if (k.startsWith('__reactProps$')) {
-              scanPropsObject(
-                (cur as unknown as Record<string, unknown>)[k] as
-                  | Record<string, unknown>
-                  | undefined,
-              );
-            } else if (k.startsWith('__reactFiber$')) {
-              let fiber = (cur as unknown as Record<string, unknown>)[k] as
-                | Record<string, unknown>
-                | null
-                | undefined;
-              for (let depth = 0; depth < 4 && fiber; depth++) {
-                scanPropsObject(
-                  (fiber.memoizedProps || fiber.pendingProps) as
-                    | Record<string, unknown>
-                    | undefined,
-                );
-                fiber = fiber.return as Record<string, unknown> | null | undefined;
+              const propsObj = (cur as unknown as Record<string, unknown>)[
+                k
+              ] as Record<string, unknown> | undefined;
+              if (propsObj && typeof propsObj === 'object') {
+                if (
+                  typeof propsObj.onDragStart === 'function' ||
+                  typeof propsObj.onDragOver === 'function' ||
+                  typeof propsObj.onDrop === 'function'
+                ) {
+                  hasReactDragHandlers = true;
+                  detectedAttrs.push('React:onDrag*');
+                }
+                if (
+                  typeof propsObj.onPointerDown === 'function' ||
+                  typeof propsObj.onMouseDown === 'function'
+                ) {
+                  hasPointerHandlers = true;
+                  detectedAttrs.push('React:onPointer/MouseDown');
+                }
               }
             }
           }
@@ -471,118 +443,8 @@ export class AgodaDragExecutorSubservice {
         hasDraggableAttr: false,
         hasReactDragHandlers: false,
         hasPointerHandlers: false,
-        summary: 'POINTER (mặc định khi dò DOM lỗi)',
+        summary: 'POINTER (fallback probe error)',
       }));
-  }
-
-  async disableNativeOsDrag(page: Page): Promise<void> {
-    if (!page || page.isClosed()) return;
-    await page
-      .evaluate(() => {
-        const w = window as unknown as {
-          __blockNativeDrag?: (e: Event) => void;
-          __hisSavedDraggableStates?: Array<{
-            el: HTMLElement;
-            hadAttr: boolean;
-            attrVal: string | null;
-            propVal: boolean;
-          }>;
-        };
-
-        if (!w.__blockNativeDrag) {
-          w.__blockNativeDrag = (e: Event) => {
-            e.preventDefault();
-            e.stopImmediatePropagation();
-          };
-        }
-
-        document.removeEventListener('dragstart', w.__blockNativeDrag, true);
-        window.removeEventListener('dragstart', w.__blockNativeDrag, true);
-        document.addEventListener('dragstart', w.__blockNativeDrag, true);
-        window.addEventListener('dragstart', w.__blockNativeDrag, true);
-
-        if (!document.getElementById('__his_no_native_drag_css')) {
-          const st = document.createElement('style');
-          st.id = '__his_no_native_drag_css';
-          st.textContent =
-            '[data-his-active-grid="1"], [data-his-active-grid="1"] * { -webkit-user-drag: none !important; user-select: none !important; }';
-          (document.head || document.documentElement).appendChild(st);
-        }
-
-        if (!Array.isArray(w.__hisSavedDraggableStates)) {
-          const gridRoot =
-            (document.querySelector('[data-his-active-grid="1"]') as HTMLElement | null) ||
-            document.body;
-          const saved: Array<{
-            el: HTMLElement;
-            hadAttr: boolean;
-            attrVal: string | null;
-            propVal: boolean;
-          }> = [];
-          if (gridRoot) {
-            const targets = Array.from(
-              gridRoot.querySelectorAll('img, a, [draggable], [data-rbd-draggable-id], [aria-roledescription="sortable"]'),
-            ) as HTMLElement[];
-            const uniqueTargets = new Set<HTMLElement>(targets);
-            Array.from(gridRoot.children).forEach((child) => {
-              if (child instanceof HTMLElement) uniqueTargets.add(child);
-            });
-            uniqueTargets.forEach((el) => {
-              const hadAttr = el.hasAttribute('draggable');
-              const attrVal = el.getAttribute('draggable');
-              const propVal = Boolean(el.draggable);
-              if (hadAttr || propVal || el.tagName === 'IMG' || el.tagName === 'A') {
-                saved.push({ el, hadAttr, attrVal, propVal });
-                el.draggable = false;
-                el.setAttribute('draggable', 'false');
-              }
-            });
-          }
-          w.__hisSavedDraggableStates = saved;
-        }
-      })
-      .catch(() => undefined);
-  }
-
-  async restoreNativeOsDrag(page?: Page | null): Promise<void> {
-    if (!page || page.isClosed()) return;
-    await page
-      .evaluate(() => {
-        const w = window as unknown as {
-          __blockNativeDrag?: (e: Event) => void;
-          __hisSavedDraggableStates?: Array<{
-            el: HTMLElement;
-            hadAttr: boolean;
-            attrVal: string | null;
-            propVal: boolean;
-          }>;
-        };
-
-        if (w.__blockNativeDrag) {
-          document.removeEventListener('dragstart', w.__blockNativeDrag, true);
-          window.removeEventListener('dragstart', w.__blockNativeDrag, true);
-        }
-
-        document.getElementById('__his_no_native_drag_css')?.remove();
-
-        if (Array.isArray(w.__hisSavedDraggableStates)) {
-          for (const rec of w.__hisSavedDraggableStates) {
-            try {
-              if (!rec.el || !rec.el.isConnected) continue;
-              if (rec.hadAttr && rec.attrVal !== null) {
-                rec.el.setAttribute('draggable', rec.attrVal);
-              } else {
-                rec.el.removeAttribute('draggable');
-              }
-              rec.el.draggable = rec.propVal;
-            } catch {
-              // Bỏ qua nếu phần tử đã bị gỡ khỏi DOM
-            }
-          }
-          delete w.__hisSavedDraggableStates;
-        }
-      })
-      .catch(() => undefined);
   }
 
   async dispatchHtml5SectionDrag(
@@ -595,15 +457,10 @@ export class AgodaDragExecutorSubservice {
       sPhotoId: string;
       fromIdx?: number;
       dstIdx: number;
-      insertSide?: 'before' | 'after';
       dropXRatio?: number;
     },
-  ): Promise<{
-    dispatched: boolean;
-    method: 'html5_event' | 'html5_react' | 'none';
-    domChanged: boolean;
-  }> {
-    return page
+  ): Promise<void> {
+    await page
       .evaluate(
         async ({
           sectionDomIndex,
@@ -613,31 +470,10 @@ export class AgodaDragExecutorSubservice {
           sPhotoId,
           fromIdx,
           dstIdx,
-          insertSide,
           dropXRatio,
         }) => {
           const pause = (ms: number) =>
             new Promise<void>((resolve) => setTimeout(resolve, ms));
-
-          const readImgUrl = (img: HTMLImageElement): string => {
-            const candidates = [
-              img.currentSrc,
-              img.src,
-              img.getAttribute('data-src'),
-              img.getAttribute('data-original'),
-              img.getAttribute('data-lazy-src'),
-            ];
-            for (const c of candidates) {
-              const clean = (c || '').trim();
-              if (clean && !clean.startsWith('data:')) return clean;
-            }
-            const srcset = (img.getAttribute('srcset') || '').trim();
-            if (srcset) {
-              const first = srcset.split(',')[0]?.trim().split(/\s+/)[0];
-              if (first && !first.startsWith('data:')) return first;
-            }
-            return '';
-          };
 
           const normKey = (src: string): string => {
             const clean = String(src || '').trim();
@@ -662,7 +498,91 @@ export class AgodaDragExecutorSubservice {
             }
           };
 
-          const scanCurrentGrid = () => {
+          const readImgUrl = (img: HTMLImageElement): string => {
+            const candidates = [
+              img.currentSrc,
+              img.src,
+              img.getAttribute('data-src'),
+              img.getAttribute('data-original'),
+              img.getAttribute('data-lazy-src'),
+            ];
+            for (const c of candidates) {
+              const clean = (c || '').trim();
+              if (clean && !clean.startsWith('data:')) return clean;
+            }
+            return '';
+          };
+
+          type DragCardNode = {
+            cardRoot: HTMLElement;
+            key: string;
+            absTop: number;
+            absLeft: number;
+          };
+
+          let scopedCards: DragCardNode[] = [];
+          const activeGrid = document.querySelector(
+            '[data-his-active-grid="1"]',
+          ) as HTMLElement | null;
+
+          if (activeGrid) {
+            const gridImgs = Array.from(
+              activeGrid.querySelectorAll('img'),
+            ) as HTMLImageElement[];
+            const seenRoots = new Set<HTMLElement>();
+            for (const img of gridImgs) {
+              if (img.closest('header, nav, footer, .navbar, [role="dialog"]')) {
+                continue;
+              }
+              const src = readImgUrl(img);
+              if (!src || /(logo|avatar|icon|sprite|flag|\.svg($|\?))/i.test(src)) {
+                continue;
+              }
+              const ir = img.getBoundingClientRect();
+              if (ir.width < 95 || ir.height < 70 || ir.width > 680) continue;
+
+              let cardRoot: HTMLElement = img.parentElement || img;
+              let cur: HTMLElement | null = img.parentElement;
+              for (let up = 0; up < 9 && cur && cur !== activeGrid; up++) {
+                if (cur.parentElement === activeGrid) {
+                  cardRoot = cur;
+                  break;
+                }
+                const cr = cur.getBoundingClientRect();
+                if (cr.width <= ir.width * 2.3) {
+                  cardRoot = cur;
+                }
+                cur = cur.parentElement;
+              }
+              if (seenRoots.has(cardRoot)) continue;
+              seenRoots.add(cardRoot);
+
+              const cardText = (cardRoot.innerText || cardRoot.textContent || '')
+                .replace(/\s+/g, ' ')
+                .trim();
+              if (
+                /^\+?\s*(thêm ảnh|add photo|add photos|tải ảnh lên|upload photo)/i.test(
+                  cardText,
+                )
+              ) {
+                continue;
+              }
+              const cr = cardRoot.getBoundingClientRect();
+              scopedCards.push({
+                cardRoot,
+                key: normKey(src),
+                absTop: cr.top + window.scrollY,
+                absLeft: cr.left + window.scrollX,
+              });
+            }
+            scopedCards.sort((a, b) =>
+              Math.abs(a.absTop - b.absTop) < 40
+                ? a.absLeft - b.absLeft
+                : a.absTop - b.absTop,
+            );
+          }
+
+          if (scopedCards.length === 0) {
             const allImgs = Array.from(
               document.querySelectorAll('img'),
             ) as HTMLImageElement[];
@@ -694,15 +614,7 @@ export class AgodaDragExecutorSubservice {
               }
             }
 
-            const gridGroups = new Map<
-              HTMLElement,
-              Array<{
-                cardRoot: HTMLElement;
-                key: string;
-                absTop: number;
-                absLeft: number;
-              }>
-            >();
+            const gridGroups = new Map<HTMLElement, DragCardNode[]>();
 
             for (const { img, rect: ir, src } of validImgs) {
               let singleCard: HTMLElement = img.parentElement || img;
@@ -710,9 +622,7 @@ export class AgodaDragExecutorSubservice {
               let grid: HTMLElement | null = null;
               let cardRoot: HTMLElement = singleCard;
               for (let step = 0; step < 9 && cur; step++) {
-                if (cur === document.body || cur === document.documentElement) {
-                  break;
-                }
+                if (cur === document.body || cur === document.documentElement) break;
                 const cnt = ancestorCount.get(cur) || 0;
                 const cr = cur.getBoundingClientRect();
                 if (cnt === 1 && cr.width <= ir.width * 2.3) {
@@ -764,14 +674,13 @@ export class AgodaDragExecutorSubservice {
                     : a.absTop - b.absTop,
                 );
                 return {
-                  gridEl: g,
                   top: g.getBoundingClientRect().top + window.scrollY,
                   cards,
                 };
               })
               .sort((a, b) => a.top - b.top);
 
-            const keySet = new Set(expectedCardKeys.map((k) => normKey(k)));
+            const keySet = new Set(expectedCardKeys);
             let targetSec = sections[sectionDomIndex];
             let bestHits = 0;
             for (const sec of sections) {
@@ -784,39 +693,16 @@ export class AgodaDragExecutorSubservice {
                 targetSec = sec;
               }
             }
-            return targetSec || null;
-          };
-
-          const targetSec = scanCurrentGrid();
-          if (!targetSec) {
-            return {
-              dispatched: false,
-              method: 'none' as const,
-              domChanged: false,
-            };
+            scopedCards = targetSec?.cards || [];
           }
 
-          const beforeKeys = targetSec.cards.map((c) => c.key);
-          const normSKey = normKey(sKey);
-          const normDKey = normKey(dKey);
-          let sCard = targetSec.cards.find((c) => c.key === normSKey);
-          if (!sCard && sPhotoId) {
-            sCard = targetSec.cards.find(
-              (c) =>
-                c.key.includes(sPhotoId) ||
-                (c.cardRoot.outerHTML || '').slice(0, 500).includes(sPhotoId),
-            );
-          }
+          if (scopedCards.length === 0) return;
+
+          const sCard = scopedCards.find((c) => c.key === sKey);
           const dCard =
-            targetSec.cards[dstIdx] ||
-            targetSec.cards.find((c) => c.key === normDKey);
-          if (!sCard || !dCard || sCard.cardRoot === dCard.cardRoot) {
-            return {
-              dispatched: false,
-              method: 'none' as const,
-              domChanged: false,
-            };
-          }
+            scopedCards[dstIdx] ||
+            scopedCards.find((c) => c.key === dKey);
+          if (!sCard || !dCard || sCard.cardRoot === dCard.cardRoot) return;
 
           const findDraggable = (root: HTMLElement): HTMLElement => {
             if (
@@ -835,291 +721,115 @@ export class AgodaDragExecutorSubservice {
           const sEl = findDraggable(sCard.cardRoot);
           const dEl = findDraggable(dCard.cardRoot);
 
-          const isElemVisible = (el: HTMLElement) => {
-            const r = el.getBoundingClientRect();
-            const vh = window.innerHeight || 720;
-            return r.top >= 65 && r.bottom <= vh - 24;
-          };
-          if (!isElemVisible(sEl)) {
+          const vh = window.innerHeight || 720;
+          const sRectPre = sEl.getBoundingClientRect();
+          if (sRectPre.top < 75 || sRectPre.bottom > vh - 30) {
             sEl.scrollIntoView({ block: 'center', behavior: 'instant' });
-            await pause(35);
-          }
-          if (!isElemVisible(dEl)) {
-            dEl.scrollIntoView({ block: 'center', behavior: 'instant' });
-            await pause(35);
           }
 
           const resolvedRatio =
             typeof dropXRatio === 'number'
               ? dropXRatio
-              : insertSide === 'before' ||
-                  (typeof fromIdx === 'number' && fromIdx > dstIdx)
-                ? 0.2
-                : 0.8;
+              : typeof fromIdx === 'number' && fromIdx > dstIdx
+                ? 0.22
+                : 0.78;
 
           const dt = new DataTransfer();
           try {
             dt.effectAllowed = 'move';
-            dt.dropEffect = 'move';
-            dt.setData('text/plain', sPhotoId || normSKey);
+            dt.setData('text/plain', sPhotoId || sKey);
           } catch {
-            // Bỏ qua nếu trình duyệt giới hạn effectAllowed
+            // ignore
           }
           const sr = sEl.getBoundingClientRect();
+
+          // Điểm bắt đầu tránh vùng checkbox góc trên-trái 60x60px
+          const startClientX = Math.min(
+            sr.right - 12,
+            sr.left + Math.max(64, sr.width * 0.54),
+          );
+          const startClientY = Math.min(
+            sr.bottom - 12,
+            sr.top + Math.max(64, sr.height * 0.58),
+          );
+
+          sEl.dispatchEvent(
+            new DragEvent('dragstart', {
+              bubbles: true,
+              cancelable: true,
+              dataTransfer: dt,
+              clientX: startClientX,
+              clientY: startClientY,
+            }),
+          );
+
+          // Nhảy cuộn 1 khung hình duy nhất sang thẻ đích trước khi dragenter/dragover/drop
+          const dRectPre = dEl.getBoundingClientRect();
+          if (dRectPre.top < 75 || dRectPre.bottom > vh - 30) {
+            dEl.scrollIntoView({ block: 'center', behavior: 'instant' });
+            await pause(15);
+          }
+
           const dr = dEl.getBoundingClientRect();
-
-          const startClientX = sr.left + sr.width * 0.5;
-          const startClientY = sr.top + sr.height * 0.55;
           const dropClientX = dr.left + dr.width * resolvedRatio;
-          const dropClientY = dr.top + dr.height * 0.55;
+          const dropClientY = Math.min(
+            dr.bottom - 12,
+            dr.top + Math.max(60, dr.height * 0.56),
+          );
 
-          const makeDragEvent = (
-            type: string,
-            cx: number,
-            cy: number,
-          ): DragEvent =>
-            new DragEvent(type, {
+          dEl.dispatchEvent(
+            new DragEvent('dragenter', {
               bubbles: true,
               cancelable: true,
-              composed: true,
-              view: window,
               dataTransfer: dt,
-              clientX: cx,
-              clientY: cy,
-            });
-
-          sEl.dispatchEvent(makeDragEvent('dragstart', startClientX, startClientY));
-          await pause(35);
-          dEl.dispatchEvent(makeDragEvent('dragenter', dropClientX, dropClientY));
-          await pause(30);
-          dEl.dispatchEvent(makeDragEvent('dragover', dropClientX, dropClientY));
-          await pause(40);
-          dEl.dispatchEvent(makeDragEvent('dragover', dropClientX, dropClientY));
-          await pause(30);
-          dEl.dispatchEvent(makeDragEvent('drop', dropClientX, dropClientY));
-          await pause(30);
-          sEl.dispatchEvent(makeDragEvent('dragend', dropClientX, dropClientY));
-          await pause(50);
-
-          const hasOrderChanged = (): boolean => {
-            const afterSec = scanCurrentGrid();
-            if (!afterSec) return false;
-            const afterKeys = afterSec.cards.map((c) => c.key);
-            if (afterKeys.length !== beforeKeys.length) return true;
-            for (let i = 0; i < beforeKeys.length; i++) {
-              if (afterKeys[i] !== beforeKeys[i]) return true;
-            }
-            return false;
-          };
-
-          if (hasOrderChanged()) {
-            return {
-              dispatched: true,
-              method: 'html5_event' as const,
-              domChanged: true,
-            };
-          }
-
-          // Fallback Tầng 1B: Gọi trực tiếp bộ handler React từ __reactProps$ / __reactFiber$
-          const findReactHandlers = (
-            startNode: HTMLElement,
-            handlerNames: string[],
-          ): Array<{ el: HTMLElement; props: Record<string, unknown> }> => {
-            const hits: Array<{ el: HTMLElement; props: Record<string, unknown> }> =
-              [];
-            let cur: HTMLElement | null = startNode;
-            for (let up = 0; up < 5 && cur && cur !== document.body; up++) {
-              for (const k of Object.keys(cur)) {
-                if (k.startsWith('__reactProps$')) {
-                  const p = (cur as unknown as Record<string, unknown>)[k] as
-                    | Record<string, unknown>
-                    | undefined;
-                  if (
-                    p &&
-                    handlerNames.some((fn) => typeof p[fn] === 'function')
-                  ) {
-                    hits.push({ el: cur, props: p });
-                  }
-                } else if (k.startsWith('__reactFiber$')) {
-                  let fiber = (cur as unknown as Record<string, unknown>)[k] as
-                    | Record<string, unknown>
-                    | null
-                    | undefined;
-                  for (let d = 0; d < 4 && fiber; d++) {
-                    const mp = (fiber.memoizedProps || fiber.pendingProps) as
-                      | Record<string, unknown>
-                      | undefined;
-                    if (
-                      mp &&
-                      handlerNames.some((fn) => typeof mp[fn] === 'function')
-                    ) {
-                      hits.push({ el: cur, props: mp });
-                    }
-                    fiber = fiber.return as
-                      | Record<string, unknown>
-                      | null
-                      | undefined;
-                  }
-                }
-              }
-              cur = cur.parentElement;
-            }
-            return hits;
-          };
-
-          const srcHandlers = findReactHandlers(sEl, [
-            'onDragStart',
-            'onDragEnd',
-          ]);
-          const dstHandlers = findReactHandlers(dEl, [
-            'onDragEnter',
-            'onDragOver',
-            'onDrop',
-          ]);
-
-          if (srcHandlers.length === 0 && dstHandlers.length === 0) {
-            return {
-              dispatched: true,
-              method: 'html5_event' as const,
-              domChanged: false,
-            };
-          }
-
-          const buildSyntheticEvent = (
-            type: string,
-            targetEl: HTMLElement,
-            currentTargetEl: HTMLElement,
-            cx: number,
-            cy: number,
-          ) => {
-            let defaultPrevented = false;
-            let propagationStopped = false;
-            const nativeEvt = makeDragEvent(type, cx, cy);
-            return {
-              type,
+              clientX: dropClientX,
+              clientY: dropClientY,
+            }),
+          );
+          await pause(12);
+          dEl.dispatchEvent(
+            new DragEvent('dragover', {
               bubbles: true,
               cancelable: true,
-              defaultPrevented,
-              isDefaultPrevented: () => defaultPrevented,
-              preventDefault: () => {
-                defaultPrevented = true;
-                try {
-                  nativeEvt.preventDefault();
-                } catch {
-                  // ignore
-                }
-              },
-              isPropagationStopped: () => propagationStopped,
-              stopPropagation: () => {
-                propagationStopped = true;
-                try {
-                  nativeEvt.stopPropagation();
-                } catch {
-                  // ignore
-                }
-              },
-              persist: () => undefined,
               dataTransfer: dt,
-              clientX: cx,
-              clientY: cy,
-              pageX: cx + window.scrollX,
-              pageY: cy + window.scrollY,
-              target: targetEl,
-              currentTarget: currentTargetEl,
-              nativeEvent: nativeEvt,
-            };
-          };
-
-          const invokeAll = (
-            list: Array<{ el: HTMLElement; props: Record<string, unknown> }>,
-            fnName: string,
-            type: string,
-            targetEl: HTMLElement,
-            cx: number,
-            cy: number,
-          ) => {
-            for (const item of list) {
-              const fn = item.props[fnName];
-              if (typeof fn === 'function') {
-                try {
-                  (fn as (e: unknown) => void)(
-                    buildSyntheticEvent(type, targetEl, item.el, cx, cy),
-                  );
-                } catch {
-                  // Bỏ qua lỗi từ handler đơn lẻ
-                }
-              }
-            }
-          };
-
-          invokeAll(
-            srcHandlers,
-            'onDragStart',
-            'dragstart',
-            sEl,
-            startClientX,
-            startClientY,
+              clientX: dropClientX,
+              clientY: dropClientY,
+            }),
           );
-          await pause(35);
-          invokeAll(
-            dstHandlers,
-            'onDragEnter',
-            'dragenter',
-            dEl,
-            dropClientX,
-            dropClientY,
+          await pause(12);
+          dEl.dispatchEvent(
+            new DragEvent('dragover', {
+              bubbles: true,
+              cancelable: true,
+              dataTransfer: dt,
+              clientX: dropClientX,
+              clientY: dropClientY,
+            }),
           );
-          await pause(30);
-          invokeAll(
-            dstHandlers,
-            'onDragOver',
-            'dragover',
-            dEl,
-            dropClientX,
-            dropClientY,
+          await pause(12);
+          dEl.dispatchEvent(
+            new DragEvent('drop', {
+              bubbles: true,
+              cancelable: true,
+              dataTransfer: dt,
+              clientX: dropClientX,
+              clientY: dropClientY,
+            }),
           );
-          await pause(40);
-          invokeAll(
-            dstHandlers,
-            'onDragOver',
-            'dragover',
-            dEl,
-            dropClientX,
-            dropClientY,
+          await pause(12);
+          sEl.dispatchEvent(
+            new DragEvent('dragend', {
+              bubbles: true,
+              cancelable: true,
+              dataTransfer: dt,
+              clientX: dropClientX,
+              clientY: dropClientY,
+            }),
           );
-          await pause(30);
-          invokeAll(
-            dstHandlers,
-            'onDrop',
-            'drop',
-            dEl,
-            dropClientX,
-            dropClientY,
-          );
-          await pause(30);
-          invokeAll(
-            srcHandlers,
-            'onDragEnd',
-            'dragend',
-            sEl,
-            dropClientX,
-            dropClientY,
-          );
-          await pause(50);
-
-          return {
-            dispatched: true,
-            method: 'html5_react' as const,
-            domChanged: hasOrderChanged(),
-          };
         },
         params,
       )
-      .catch(() => ({
-        dispatched: false,
-        method: 'none' as const,
-        domChanged: false,
-      }));
+      .catch(() => undefined);
   }
 
   async placeCardAtTargetIndex(session: AgodaSessionHandle,
@@ -1282,14 +992,17 @@ export class AgodaDragExecutorSubservice {
         attempt,
       );
 
-      // Thao tác chuột Pointer an toàn (tắt draggable + chặn dragstart pha capture chống treo Win32 ::DoDragDrop)
-      await this.dispatchSafePointerDrag(
-        session,
-        pt,
-        attempt,
-        undefined,
-        host,
-      );
+      // Thao tác chuột chuẩn xác: tâm dưới/giữa thẻ nguồn -> nhích 10px -> thả nửa trái (0.28) hoặc nửa phải (0.72) -> giữ yên
+      await host.withSafePage!(session, `Kéo thả vị trí #${targetIdx + 1}`, async (page) => {
+        await page.mouse.move(pt.startX, pt.startY);
+        await page.mouse.down();
+        await host.interruptibleSleep(60);
+        await page.mouse.move(pt.nudgeX, pt.nudgeY, { steps: 3 });
+        await host.interruptibleSleep(50);
+        await page.mouse.move(pt.dropX, pt.dropY, { steps: 12 });
+        await host.interruptibleSleep(150);
+        await page.mouse.up().catch(() => undefined);
+      });
       await host.interruptibleSleep(220);
 
       lastMethod = 'pointer';
@@ -1615,7 +1328,6 @@ export class AgodaDragExecutorSubservice {
 
   async cleanupStaleIsolationDom(page?: Page | null): Promise<void> {
     if (!page || page.isClosed()) return;
-    await this.restoreNativeOsDrag(page);
     await page
       .evaluate(() => {
         document.getElementById('__his_fast_dnd')?.remove();
@@ -1887,8 +1599,7 @@ export class AgodaDragExecutorSubservice {
       }));
   }
 
-  async dispatchSafePointerDrag(
-    session: AgodaSessionHandle,
+  async dispatchCdpTeleportDrag(session: AgodaSessionHandle,
     pt: { startX: number; startY: number; nudgeX: number; nudgeY: number; dropX: number; dropY: number },
     retryAttempt: number,
     cardMeta?: {
@@ -1896,16 +1607,11 @@ export class AgodaDragExecutorSubservice {
       dstRect?: { left: number; top: number; width: number; height: number; bottom: number; absTop: number };
       vh?: number;
       scrollY?: number;
-    },
-    host?: AgodaHostCallbacks,
-  ): Promise<void> {
+      dstKey?: string;
+      dstIdx?: number;
+      dropRatio?: number;
+    }, host?: AgodaHostCallbacks): Promise<void> {
     const page = session.page;
-    const sleepFn = host?.interruptibleSleep
-      ? (ms: number) => host.interruptibleSleep(ms)
-      : (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-    const checkStopFn = host?.checkStop ? () => host.checkStop() : () => undefined;
-
-    await this.keepAwake?.pauseJiggleFor(3500);
     let sx = Math.round(pt.startX);
     let sy = Math.round(pt.startY);
     if (cardMeta?.srcRect) {
@@ -1924,89 +1630,168 @@ export class AgodaDragExecutorSubservice {
       );
     }
 
-    const nx = Math.round(sx + (pt.dropX >= sx ? 10 : -10));
+    const nx = Math.round(
+      sx + (pt.dropX >= sx ? 10 : -10),
+    );
     const ny = Math.round(sy);
-    const dx = Math.round(pt.dropX);
+    let dx = Math.round(pt.dropX);
     let dy = Math.round(pt.dropY);
 
-    // Chốt chặn bắt buộc: vô hiệu hóa draggable="true" trên thẻ & <img> và khóa dragstart ở pha capture
-    await this.disableNativeOsDrag(page);
+    await page.mouse.move(sx, sy, { steps: 2 });
+    await page.mouse.down({ button: 'left' });
+    await host?.interruptibleSleep(45);
+    await page.mouse.move(nx, ny, { steps: 2 });
+    await host?.interruptibleSleep(20);
 
-    try {
-      checkStopFn();
-      await page.mouse.move(sx, sy, { steps: 3 });
-      await sleepFn(20);
-      checkStopFn();
-      await page.mouse.down({ button: 'left' });
-      await sleepFn(80);
-      await page.mouse.move(nx, ny, { steps: 2 });
-      await sleepFn(20);
+    // Nhảy cuộn 1 khung hình duy nhất (Single-Frame Instant Scroll) tới thẻ đích nếu nằm ngoài màn hình
+    if (cardMeta?.dstRect && cardMeta.vh && cardMeta.vh > 0) {
+      const vh = cardMeta.vh;
+      const curScrollY = cardMeta.scrollY || 0;
+      const dstAbsCenterY =
+        cardMeta.dstRect.absTop + Math.max(60, cardMeta.dstRect.height * 0.56);
+      const safeMinVisY = curScrollY + 80;
+      const safeMaxVisY = curScrollY + vh - 50;
 
-      if (cardMeta?.dstRect && cardMeta.vh && cardMeta.vh > 0) {
-        const vh = cardMeta.vh;
-        const curScrollY = cardMeta.scrollY || 0;
-        const dstAbsCenterY =
-          cardMeta.dstRect.absTop + Math.max(60, cardMeta.dstRect.height * 0.56);
-        const safeMinVisY = curScrollY + 95;
-        const safeMaxVisY = curScrollY + vh - 65;
+      if (dstAbsCenterY < safeMinVisY || dstAbsCenterY > safeMaxVisY) {
+        const desiredScrollY = Math.max(0, Math.round(dstAbsCenterY - vh * 0.45));
+        const jumpRes = await page
+          .evaluate(
+            ({ dIdx, dKey, fallbackScrollY, ratio }) => {
+              const normKey = (src: string): string => {
+                const clean = String(src || '').trim();
+                if (!clean) return '';
+                let cand = clean;
+                if (cand.startsWith('//')) cand = `https:${cand}`;
+                try {
+                  const u = new URL(cand, 'https://portal.agoda.com');
+                  return `${u.hostname.toLowerCase().replace(/^pix\d+\./, 'pix.').replace(/^q-xx\./, 'pix.')}${u.pathname}`.toLowerCase();
+                } catch {
+                  return clean
+                    .replace(/^https?:\/\//i, '')
+                    .split(/[?#]/)[0]
+                    .replace(/^(?:pix\d+|q-xx)\./i, 'pix.')
+                    .toLowerCase();
+                }
+              };
 
-        if (dstAbsCenterY < safeMinVisY || dstAbsCenterY > safeMaxVisY) {
-          const desiredScrollY = Math.max(0, Math.round(dstAbsCenterY - vh * 0.45));
-          const deltaTotal = desiredScrollY - curScrollY;
-          const scrollSteps = Math.min(5, Math.max(1, Math.ceil(Math.abs(deltaTotal) / 280)));
-          const stepDelta = deltaTotal / scrollSteps;
-          for (let s = 1; s <= scrollSteps; s++) {
-            checkStopFn();
-            await page
-              .evaluate(
-                (dyStep) => window.scrollBy({ top: dyStep, behavior: 'instant' as ScrollBehavior }),
-                Math.round(stepDelta),
-              )
-              .catch(() => undefined);
-            await page.mouse.move(nx + (s % 2 === 0 ? 1 : -1), ny, { steps: 1 });
-            await sleepFn(25);
-          }
-          const newScrollY = await page
-            .evaluate(() => window.scrollY)
-            .catch(() => curScrollY);
+              const activeGrid = document.querySelector(
+                '[data-his-active-grid="1"]',
+              ) as HTMLElement | null;
+
+              let targetRoot: HTMLElement | null = null;
+              if (activeGrid) {
+                const imgs = Array.from(
+                  activeGrid.querySelectorAll('img'),
+                ) as HTMLImageElement[];
+                const seen = new Set<HTMLElement>();
+                const cards: Array<{ root: HTMLElement; key: string; absTop: number; absLeft: number }> = [];
+                for (const img of imgs) {
+                  if (img.closest('header, nav, footer, .navbar, [role="dialog"]')) continue;
+                  const src = (
+                    img.currentSrc ||
+                    img.src ||
+                    img.getAttribute('data-src') ||
+                    ''
+                  ).trim();
+                  if (!src || src.startsWith('data:') || /(logo|avatar|icon|sprite|flag|\.svg($|\?))/i.test(src)) {
+                    continue;
+                  }
+                  const ir = img.getBoundingClientRect();
+                  if (ir.width < 95 || ir.height < 70 || ir.width > 680) continue;
+                  let root: HTMLElement = img.parentElement || img;
+                  let cur: HTMLElement | null = img.parentElement;
+                  for (let up = 0; up < 9 && cur && cur !== activeGrid; up++) {
+                    if (cur.parentElement === activeGrid) {
+                      root = cur;
+                      break;
+                    }
+                    if (cur.getBoundingClientRect().width <= ir.width * 2.3) {
+                      root = cur;
+                    }
+                    cur = cur.parentElement;
+                  }
+                  if (seen.has(root)) continue;
+                  seen.add(root);
+                  const txt = (root.innerText || root.textContent || '')
+                    .replace(/\s+/g, ' ')
+                    .trim();
+                  if (/^\+?\s*(thêm ảnh|add photo|add photos|tải ảnh lên|upload photo)/i.test(txt)) {
+                    continue;
+                  }
+                  const r = root.getBoundingClientRect();
+                  cards.push({
+                    root,
+                    key: normKey(src),
+                    absTop: r.top + window.scrollY,
+                    absLeft: r.left + window.scrollX,
+                  });
+                }
+                cards.sort((a, b) =>
+                  Math.abs(a.absTop - b.absTop) < 40
+                    ? a.absLeft - b.absLeft
+                    : a.absTop - b.absTop,
+                );
+                const byIdx = typeof dIdx === 'number' ? cards[dIdx] : undefined;
+                const byKey = dKey ? cards.find((c) => c.key === dKey) : undefined;
+                targetRoot = (byIdx || byKey)?.root || null;
+              }
+
+              if (targetRoot) {
+                targetRoot.scrollIntoView({ block: 'center', behavior: 'instant' });
+                const dr = targetRoot.getBoundingClientRect();
+                const effRatio = typeof ratio === 'number' ? ratio : 0.5;
+                return {
+                  found: true,
+                  dx: Math.round(dr.left + dr.width * effRatio),
+                  dy: Math.round(
+                    Math.min(dr.bottom - 12, dr.top + Math.max(60, dr.height * 0.56)),
+                  ),
+                };
+              }
+
+              window.scrollTo({ top: fallbackScrollY, behavior: 'instant' as ScrollBehavior });
+              return {
+                found: false,
+                scrollY: window.scrollY,
+              };
+            },
+            {
+              dIdx: cardMeta.dstIdx,
+              dKey: cardMeta.dstKey || '',
+              fallbackScrollY: desiredScrollY,
+              ratio: cardMeta.dropRatio,
+            },
+          )
+          .catch(() => ({ found: false, scrollY: desiredScrollY }));
+
+        await host?.interruptibleSleep(20);
+        if (
+          jumpRes &&
+          jumpRes.found &&
+          'dx' in jumpRes &&
+          'dy' in jumpRes &&
+          typeof jumpRes.dx === 'number' &&
+          typeof jumpRes.dy === 'number'
+        ) {
+          dx = jumpRes.dx;
+          dy = jumpRes.dy;
+        } else {
+          const newScrollY =
+            jumpRes && 'scrollY' in jumpRes && typeof jumpRes.scrollY === 'number'
+              ? jumpRes.scrollY
+              : desiredScrollY;
           dy = Math.max(
             75,
             Math.min(vh - 30, Math.round(dstAbsCenterY - newScrollY)),
           );
         }
       }
-
-      // Di chuyển từng bước mượt (tối đa 12 bước) và kiểm tra cờ dừng ở mỗi bước
-      const moveSteps = retryAttempt === 0 ? 8 : 10;
-      for (let i = 1; i <= moveSteps; i++) {
-        checkStopFn();
-        const t = i / moveSteps;
-        const curX = Math.round(nx + (dx - nx) * t);
-        const curY = Math.round(ny + (dy - ny) * t);
-        await page.mouse.move(curX, curY, { steps: 1 });
-        await sleepFn(8);
-      }
-      await sleepFn(110);
-    } finally {
-      await page.mouse.up({ button: 'left' }).catch(() => undefined);
-      await this.restoreNativeOsDrag(page);
     }
-    await sleepFn(50);
-  }
 
-  async dispatchCdpTeleportDrag(
-    session: AgodaSessionHandle,
-    pt: { startX: number; startY: number; nudgeX: number; nudgeY: number; dropX: number; dropY: number },
-    retryAttempt: number,
-    cardMeta?: {
-      srcRect?: { left: number; top: number; width: number; height: number; bottom: number; absTop: number };
-      dstRect?: { left: number; top: number; width: number; height: number; bottom: number; absTop: number };
-      vh?: number;
-      scrollY?: number;
-    },
-    host?: AgodaHostCallbacks,
-  ): Promise<void> {
-    return this.dispatchSafePointerDrag(session, pt, retryAttempt, cardMeta, host);
+    await page.mouse.move(dx, dy, { steps: retryAttempt === 0 ? 3 : 4 });
+    await host?.interruptibleSleep(45);
+    await page.mouse.up({ button: 'left' }).catch(() => undefined);
+    await host?.interruptibleSleep(20);
   }
 
   async waitForOrderSavedOrSettled(page: Page,
@@ -2057,6 +1842,8 @@ export class AgodaDragExecutorSubservice {
       targetIdx?: number;
       anchorSet?: Set<string>;
       preferredProtocol?: 'html5' | 'pointer';
+      lockedProtocol?: 'html5' | 'pointer';
+      skipProtocolFallback?: boolean;
       initialSnapshot?: Awaited<ReturnType<AgodaDragExecutorSubservice['readActiveSectionSnapshot']>>;
     }, host: AgodaHostCallbacks): Promise<{
     ok: boolean;
@@ -2089,12 +1876,14 @@ export class AgodaDragExecutorSubservice {
     let triedBothProtocols = false;
     let modalInterceptedAny = false;
 
+    const hasLockedProto = Boolean(params.lockedProtocol);
     const primaryProto: 'html5' | 'pointer' =
-      params.preferredProtocol || 'html5';
+      params.lockedProtocol || params.preferredProtocol || 'html5';
     const secondaryProto: 'html5' | 'pointer' =
       primaryProto === 'html5' ? 'pointer' : 'html5';
+    const maxAttempts = hasLockedProto ? 2 : 3;
 
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
       host.checkStop();
       if (attempt > 0) {
         currentSnap = await this.readActiveSectionSnapshot(session.page, {
@@ -2229,16 +2018,16 @@ export class AgodaDragExecutorSubservice {
       const inSafeBand = (r: { top: number; bottom: number }, vh: number) =>
         r.top >= 80 && r.bottom <= vh - 24;
 
-      // Cuộn sao cho thẻ nguồn nằm gọn trong màn hình trước khi bấm kéo
-      if (!inSafeBand(srcRect, currentSnap.vh)) {
+      // Chỉ cần cuộn ngoài trước nếu giao thức đầu là Pointer (HTML5 tự scrollIntoView bên trong 1 frame)
+      if (primaryProto === 'pointer' && !inSafeBand(srcRect, currentSnap.vh)) {
         const scrollTopTarget = Math.max(
           0,
-          Math.round(srcRect.absTop - Math.round(currentSnap.vh * 0.35)),
+          Math.round(srcRect.absTop - Math.round(currentSnap.vh * 0.4)),
         );
         await session.page
-          .evaluate((y) => window.scrollTo(0, y), scrollTopTarget)
+          .evaluate((y) => window.scrollTo({ top: y, behavior: 'instant' as ScrollBehavior }), scrollTopTarget)
           .catch(() => undefined);
-        await host.interruptibleSleep(60);
+        await host.interruptibleSleep(15);
         currentSnap = await this.readActiveSectionSnapshot(session.page, {
           sectionDomIndex,
           expectedCardKeys: targetPhotoKeys,
@@ -2297,10 +2086,9 @@ export class AgodaDragExecutorSubservice {
 
       const runSingleProtocol = async (proto: 'html5' | 'pointer') => {
         const dropRatio =
-          insertSide === 'before' || fromIdx > dstIdx ? 0.2 : 0.8;
-        let html5DomChanged = false;
+          insertSide === 'before' || fromIdx > dstIdx ? 0.22 : 0.78;
         if (proto === 'html5') {
-          const html5Res = await this.dispatchHtml5SectionDrag(session.page, {
+          await this.dispatchHtml5SectionDrag(session.page, {
             sectionDomIndex,
             expectedCardKeys: targetPhotoKeys,
             sKey: moveKey,
@@ -2308,11 +2096,25 @@ export class AgodaDragExecutorSubservice {
             sPhotoId: '',
             fromIdx,
             dstIdx,
-            insertSide,
             dropXRatio: dropRatio,
           });
-          html5DomChanged = html5Res.domChanged;
         } else {
+          if (!inSafeBand(srcRect, currentSnap.vh)) {
+            const scrollTopTarget = Math.max(
+              0,
+              Math.round(srcRect.absTop - Math.round(currentSnap.vh * 0.4)),
+            );
+            await session.page
+              .evaluate((y) => window.scrollTo({ top: y, behavior: 'instant' as ScrollBehavior }), scrollTopTarget)
+              .catch(() => undefined);
+            await host.interruptibleSleep(15);
+            currentSnap = await this.readActiveSectionSnapshot(session.page, {
+              sectionDomIndex,
+              expectedCardKeys: targetPhotoKeys,
+            });
+            srcRect = currentSnap.rects[currentSnap.keys.indexOf(moveKey)] || srcRect;
+            dstRect = currentSnap.rects[dstIdx] || dstRect;
+          }
           const pt = computeDirectionalDropPoint(
             srcRect,
             dstRect,
@@ -2321,7 +2123,7 @@ export class AgodaDragExecutorSubservice {
             attempt,
             insertSide,
           );
-          await this.dispatchSafePointerDrag(
+          await this.dispatchCdpTeleportDrag(
             session,
             pt,
             attempt,
@@ -2330,31 +2132,80 @@ export class AgodaDragExecutorSubservice {
               dstRect,
               vh: currentSnap.vh,
               scrollY: currentSnap.scrollY,
+              dstKey: currentSnap.keys[dstIdx] || '',
+              dstIdx,
+              dropRatio,
             },
             host,
           );
         }
 
-        // Chờ DOM Agoda phản hồi (rút ngắn khi HTML5 đã xác nhận DOM đổi và Modal đã xử lý)
-        const settleWaitMs = host.isOvernightEnabled?.()
-          ? (host.getOvernightDragPauseMs?.() ?? 1200)
-          : !host.isWarningModalDismissed?.()
-            ? 550
-            : html5DomChanged
-              ? 60
-              : 180;
-        await host.interruptibleSleep(settleWaitMs);
-        const modalRes = await this.domScanner.dismissAgodaSortWarningModal(session.page, host);
-        if (modalRes.found) {
-          modalInterceptedAny = true;
-          await host.interruptibleSleep(220);
-        }
-
-        const snapAfter = await this.readActiveSectionSnapshot(session.page, {
+        // Polling nhanh mỗi 30ms (tối đa 350ms, hoặc 450ms nếu chưa đóng modal cảnh báo) thay cho sleep cứng
+        const pollMaxMs = !host.isWarningModalDismissed?.() ? 450 : 350;
+        const pollStart = Date.now();
+        let modalFound = false;
+        let modalChecked = false;
+        let snapAfter = await this.readActiveSectionSnapshot(session.page, {
           sectionDomIndex,
           expectedCardKeys: targetPhotoKeys,
         });
-        return { snapAfter, modalFound: modalRes.found };
+
+        while (true) {
+          host.checkStop();
+          const evalNow = evaluateSnap(snapAfter);
+          if (evalNow.ok) {
+            break;
+          }
+
+          const elapsed = Date.now() - pollStart;
+          if (!modalChecked && !host.isWarningModalDismissed?.() && elapsed >= 90) {
+            modalChecked = true;
+            const modalRes = await this.domScanner.dismissAgodaSortWarningModal(
+              session.page,
+              host,
+            );
+            if (modalRes.found) {
+              modalFound = true;
+              modalInterceptedAny = true;
+              await host.interruptibleSleep(120);
+              snapAfter = await this.readActiveSectionSnapshot(session.page, {
+                sectionDomIndex,
+                expectedCardKeys: targetPhotoKeys,
+              });
+              break;
+            }
+          }
+
+          if (evalNow.actualIndex !== fromIdx && elapsed >= 90) {
+            break;
+          }
+          if (elapsed >= pollMaxMs) {
+            break;
+          }
+          await host.interruptibleSleep(30);
+          snapAfter = await this.readActiveSectionSnapshot(session.page, {
+            sectionDomIndex,
+            expectedCardKeys: targetPhotoKeys,
+          });
+        }
+
+        if (!modalChecked && !host.isWarningModalDismissed?.() && !evaluateSnap(snapAfter).ok) {
+          const modalRes = await this.domScanner.dismissAgodaSortWarningModal(
+            session.page,
+            host,
+          );
+          if (modalRes.found) {
+            modalFound = true;
+            modalInterceptedAny = true;
+            await host.interruptibleSleep(120);
+            snapAfter = await this.readActiveSectionSnapshot(session.page, {
+              sectionDomIndex,
+              expectedCardKeys: targetPhotoKeys,
+            });
+          }
+        }
+
+        return { snapAfter, modalFound };
       };
 
       // Thử giao thức ưu tiên
@@ -2391,8 +2242,8 @@ export class AgodaDragExecutorSubservice {
       if (checkRes.actualIndex !== fromIdx) {
         lastMethod = primaryProto;
         anyDomChange = true;
-      } else if (attempt === 0) {
-        // Phương pháp 1 không làm đổi DOM -> thử Phương pháp 2 (nếu HTML5 đứng im thì thử Pointer, hoặc ngược lại)
+      } else if (attempt === 0 && !hasLockedProto && !params.skipProtocolFallback) {
+        // Chỉ dò phương thức dự phòng ở Bước 1 (khi chưa khóa chiến lược kéo thắng cuộc)
         triedBothProtocols = true;
         currentSnap = afterSnap;
         srcRect = currentSnap.rects[currentSnap.keys.indexOf(moveKey)] || srcRect;
@@ -2473,7 +2324,238 @@ export class AgodaDragExecutorSubservice {
     };
   }
 
-  async clickSaveButtonIfPresent(page: Page, host: AgodaHostCallbacks): Promise<boolean> {
+  async hasVisibleAgodaSaveOrderButton(
+    page: Page,
+  ): Promise<{ found: boolean; buttonText: string }> {
+    const buttonText = await page
+      .evaluate(() => {
+        const candidates = Array.from(
+          document.querySelectorAll('button, [role="button"], input[type="submit"]'),
+        ) as HTMLElement[];
+        for (const el of candidates) {
+          const r = el.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) continue;
+          const st = window.getComputedStyle(el);
+          if (
+            st.display === 'none' ||
+            st.visibility === 'hidden' ||
+            parseFloat(st.opacity || '1') <= 0.05
+          ) {
+            continue;
+          }
+          if (
+            (el as HTMLButtonElement).disabled ||
+            el.getAttribute('aria-disabled') === 'true'
+          ) {
+            continue;
+          }
+          const txt = (
+            el.innerText ||
+            el.textContent ||
+            (el as HTMLInputElement).value ||
+            ''
+          )
+            .replace(/\s+/g, ' ')
+            .trim();
+          const aria = (el.getAttribute('aria-label') || '').trim();
+          const title = (el.getAttribute('title') || '').trim();
+          const combined = `${txt} ${aria} ${title}`;
+          if (/hủy|cancel|xóa|delete|remove|trash|bin|đóng|close/i.test(combined)) {
+            continue;
+          }
+          if (/^(lưu thứ tự|lưu thay đổi|save order|save changes)$/i.test(txt)) {
+            return txt;
+          }
+        }
+        return '';
+      })
+      .catch(() => '');
+
+    return {
+      found: Boolean(buttonText),
+      buttonText,
+    };
+  }
+
+  async clickAgodaSaveOrderButton(
+    page: Page,
+    host: AgodaHostCallbacks,
+    getInFlightCount?: () => number,
+    maxWaitMs = 5000,
+  ): Promise<{
+    found: boolean;
+    clicked: boolean;
+    saved: boolean;
+    buttonText: string;
+  }> {
+    const clickedText = await page
+      .evaluate(() => {
+        const candidates = Array.from(
+          document.querySelectorAll('button, [role="button"], input[type="submit"]'),
+        ) as HTMLElement[];
+        for (const el of candidates) {
+          const r = el.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) continue;
+          const st = window.getComputedStyle(el);
+          if (
+            st.display === 'none' ||
+            st.visibility === 'hidden' ||
+            parseFloat(st.opacity || '1') <= 0.05
+          ) {
+            continue;
+          }
+          if (
+            (el as HTMLButtonElement).disabled ||
+            el.getAttribute('aria-disabled') === 'true'
+          ) {
+            continue;
+          }
+          const txt = (
+            el.innerText ||
+            el.textContent ||
+            (el as HTMLInputElement).value ||
+            ''
+          )
+            .replace(/\s+/g, ' ')
+            .trim();
+          const aria = (el.getAttribute('aria-label') || '').trim();
+          const title = (el.getAttribute('title') || '').trim();
+          const combined = `${txt} ${aria} ${title}`;
+          if (/hủy|cancel|xóa|delete|remove|trash|bin|đóng|close/i.test(combined)) {
+            continue;
+          }
+          if (/^(lưu thứ tự|lưu thay đổi|save order|save changes)$/i.test(txt)) {
+            el.scrollIntoView({ block: 'center', behavior: 'instant' });
+            el.click();
+            return txt;
+          }
+        }
+        return '';
+      })
+      .catch(() => '');
+
+    if (!clickedText) {
+      return {
+        found: false,
+        clicked: false,
+        saved: false,
+        buttonText: '',
+      };
+    }
+
+    host.addLog(
+      'info',
+      `Đã tự động bấm nút "${clickedText}" để lưu thứ tự ảnh lên Agoda Extranet.`,
+    );
+
+    const start = Date.now();
+    const deadline = start + maxWaitMs;
+    let sawInFlight = false;
+    let saved = false;
+
+    await host.interruptibleSleep(120);
+    while (Date.now() < deadline) {
+      host.checkStop();
+      const inFlight = getInFlightCount ? getInFlightCount() : 0;
+      if (inFlight > 0) sawInFlight = true;
+
+      const uiState = await page
+        .evaluate(() => {
+          let btnStillVisible = false;
+          const btns = Array.from(
+            document.querySelectorAll('button, [role="button"], input[type="submit"]'),
+          ) as HTMLElement[];
+          for (const el of btns) {
+            const r = el.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) continue;
+            const st = window.getComputedStyle(el);
+            if (
+              st.display === 'none' ||
+              st.visibility === 'hidden' ||
+              parseFloat(st.opacity || '1') <= 0.05
+            ) {
+              continue;
+            }
+            if (
+              (el as HTMLButtonElement).disabled ||
+              el.getAttribute('aria-disabled') === 'true'
+            ) {
+              continue;
+            }
+            const txt = (
+              el.innerText ||
+              el.textContent ||
+              (el as HTMLInputElement).value ||
+              ''
+            )
+              .replace(/\s+/g, ' ')
+              .trim();
+            if (/^(lưu thứ tự|lưu thay đổi|save order|save changes)$/i.test(txt)) {
+              btnStillVisible = true;
+              break;
+            }
+          }
+
+          let sawToast = false;
+          const nodes = Array.from(
+            document.querySelectorAll(
+              '[role="status"], [role="alert"], [class*="toast" i], [class*="snack" i], [class*="alert" i], [class*="notification" i], div, span',
+            ),
+          );
+          for (const n of nodes) {
+            const txt = (n.textContent || '').replace(/\s+/g, ' ').trim();
+            if (!txt || txt.length > 140) continue;
+            if (/đã lưu thứ tự|order saved|photo order saved|thứ tự đã được lưu/i.test(txt)) {
+              const r = (n as HTMLElement).getBoundingClientRect();
+              if (r.width > 0 && r.height > 0) {
+                sawToast = true;
+                break;
+              }
+            }
+          }
+
+          return { btnStillVisible, sawToast };
+        })
+        .catch(() => ({ btnStillVisible: false, sawToast: false }));
+
+      const elapsed = Date.now() - start;
+      if (uiState.sawToast || !uiState.btnStillVisible) {
+        if (inFlight === 0) {
+          saved = true;
+          break;
+        }
+      }
+      if (sawInFlight && inFlight === 0 && elapsed >= 300) {
+        saved = true;
+        break;
+      }
+
+      await host.interruptibleSleep(80);
+    }
+
+    return {
+      found: true,
+      clicked: true,
+      saved,
+      buttonText: clickedText,
+    };
+  }
+
+  async clickSaveButtonIfPresent(
+    page: Page,
+    host: AgodaHostCallbacks,
+    getInFlightCount?: () => number,
+  ): Promise<boolean> {
+    const saveOrderRes = await this.clickAgodaSaveOrderButton(
+      page,
+      host,
+      getInFlightCount,
+      5000,
+    );
+    if (saveOrderRes.clicked) {
+      return true;
+    }
+
     const clicked = await page
       .evaluate(() => {
         const candidates = Array.from(
@@ -2482,6 +2564,14 @@ export class AgodaDragExecutorSubservice {
         for (const el of candidates) {
           const r = el.getBoundingClientRect();
           if (r.width <= 0 || r.height <= 0) continue;
+          const st = window.getComputedStyle(el);
+          if (
+            st.display === 'none' ||
+            st.visibility === 'hidden' ||
+            parseFloat(st.opacity || '1') <= 0.05
+          ) {
+            continue;
+          }
           if ((el as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true') {
             continue;
           }
@@ -2494,11 +2584,12 @@ export class AgodaDragExecutorSubservice {
             .replace(/\s+/g, ' ')
             .trim();
           const aria = (el.getAttribute('aria-label') || '').trim();
-          const combined = `${txt} ${aria}`;
-          if (/xóa|delete|remove|trash|bin|hủy|cancel/i.test(combined)) {
+          const title = (el.getAttribute('title') || '').trim();
+          const combined = `${txt} ${aria} ${title}`;
+          if (/hủy|cancel|xóa|delete|remove|trash|bin|đóng|close/i.test(combined)) {
             continue;
           }
-          if (/^(lưu|lưu thay đổi|áp dụng|xác nhận|save|save changes|apply)$/i.test(txt)) {
+          if (/^(lưu|lưu thay đổi|lưu thứ tự|áp dụng|xác nhận|save|save order|save changes|apply)$/i.test(txt)) {
             el.click();
             return txt;
           }
@@ -2512,7 +2603,7 @@ export class AgodaDragExecutorSubservice {
         'info',
         `Đã tự động bấm nút "${clicked}" để lưu thay đổi lên Agoda Extranet.`,
       );
-      await host.interruptibleSleep(1000);
+      await host.interruptibleSleep(600);
       return true;
     }
     return false;
@@ -2593,9 +2684,8 @@ export class AgodaDragExecutorSubservice {
       cardPair.vh - 40,
       Math.max(150, cardPair.srcRect.top + cardPair.srcRect.height * 0.6),
     );
-    await this.keepAwake?.pauseJiggleFor(3000);
-    await page.mouse.move(hoverX, hoverY, { steps: 6 });
-    await host.interruptibleSleep(450);
+    await page.mouse.move(hoverX, hoverY, { steps: 4 });
+    await host.interruptibleSleep(320);
 
     const attemptActionInDom = async (
       mode: 'direct_button' | 'open_menu' | 'modal_action',
