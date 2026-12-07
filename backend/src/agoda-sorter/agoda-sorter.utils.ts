@@ -686,27 +686,20 @@ export function parseSectionHeadingText(
   const expectedCount = countMatch?.[2] ? Number(countMatch[2]) : null;
 
   const isPropertyMatch =
-    /ảnh cơ sở lưu trú|ảnh nơi lưu trú|property photos?|hình ảnh chỗ nghỉ|ảnh khách sạn|hotel photos?|main property|tổng quan/i.test(
-      normalized,
-    );
-
-  const isRoomMatch =
-    /ảnh phòng|room photos?|hạng phòng|phòng ngủ|deluxe|suite|standard|superior|studio|villa|family|twin|double|king|queen/i.test(
+    /ảnh cơ sở lưu trú|property photos?|hình ảnh chỗ nghỉ|ảnh khách sạn|hotel photos?|main property|tổng quan/i.test(
       normalized,
     );
 
   const kind: AgodaSectionKind =
-    isRoomMatch && !isPropertyMatch
-      ? 'room'
-      : isPropertyMatch || (!normalized && domSectionIndex === 0)
-        ? 'property'
-        : 'room';
+    isPropertyMatch || (!normalized && domSectionIndex === 0)
+      ? 'property'
+      : 'room';
 
   const fallbackTitle =
     kind === 'property'
       ? expectedCount !== null
         ? `Ảnh cơ sở lưu trú (${expectedCount})`
-        : 'Ảnh cơ sở lưu trú / Tòa nhà & Dịch vụ'
+        : 'Ảnh cơ sở lưu trú'
       : `Hạng phòng #${domSectionIndex + 1}`;
 
   return {
@@ -716,7 +709,7 @@ export function parseSectionHeadingText(
     baseName:
       baseName ||
       (kind === 'property'
-        ? 'Ảnh cơ sở lưu trú / Tòa nhà & Dịch vụ'
+        ? 'Ảnh cơ sở lưu trú'
         : `Hạng phòng #${domSectionIndex + 1}`),
   };
 }
@@ -1709,70 +1702,4 @@ export function verifyLisAnchorMove(
     actualIndex,
     anchorsIntact,
   };
-}
-
-export class AgodaStepTimeoutError extends Error {
-  readonly stepLabel: string;
-  readonly timeoutMs: number;
-
-  constructor(stepLabel: string, timeoutMs: number) {
-    super(
-      `Thao tác "${stepLabel}" quá thời gian chờ (${timeoutMs}ms) và đã được ngắt an toàn để chống treo trình duyệt.`,
-    );
-    this.name = 'AgodaStepTimeoutError';
-    this.stepLabel = stepLabel;
-    this.timeoutMs = timeoutMs;
-  }
-}
-
-/**
- * Wraps an async step with a hard watchdog timeout and optional AbortSignal
- * so a stalled CDP or DOM command breaks cleanly instead of hanging forever.
- */
-export async function runWithStepWatchdog<T>(
-  stepLabel: string,
-  timeoutMs: number,
-  fn: () => Promise<T>,
-  signal?: AbortSignal,
-): Promise<T> {
-  if (signal?.aborted) {
-    throw new Error('__STOPPED__');
-  }
-
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let onAbort: (() => void) | null = null;
-
-  const taskPromise = Promise.resolve().then(() => fn());
-  // Ngăn lỗi UnhandledRejection nếu timeout hoặc abort xảy ra trước khi task hoàn tất
-  taskPromise.catch(() => undefined);
-
-  const racePromises: Array<Promise<T>> = [taskPromise];
-
-  if (timeoutMs > 0) {
-    racePromises.push(
-      new Promise<T>((_resolve, reject) => {
-        timer = setTimeout(() => {
-          reject(new AgodaStepTimeoutError(stepLabel, timeoutMs));
-        }, timeoutMs);
-      }),
-    );
-  }
-
-  if (signal) {
-    racePromises.push(
-      new Promise<T>((_resolve, reject) => {
-        onAbort = () => reject(new Error('__STOPPED__'));
-        signal.addEventListener('abort', onAbort, { once: true });
-      }),
-    );
-  }
-
-  try {
-    return await Promise.race(racePromises);
-  } finally {
-    if (timer) clearTimeout(timer);
-    if (signal && onAbort) {
-      signal.removeEventListener('abort', onAbort);
-    }
-  }
 }
