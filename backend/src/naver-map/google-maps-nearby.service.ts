@@ -8,16 +8,19 @@ import axios from 'axios';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import { Browser, BrowserContext, chromium, Page } from 'playwright';
+import { Browser, BrowserContext, chromium, Page } from 'playwright-core';
 import sharp from 'sharp';
 import { AiHubService } from '../ai-hub/ai-hub.service';
 import { Chrome9222ManagerService } from '../common/chrome-9222-manager.service';
 import {
+  CHROME_CACHE_CAP_ARGS,
   cleanProfileSingletonLocks,
   normalizeCdpUrl,
   resolveAppProfileDir,
+  resolveSystemChromeExecutablePathSafe,
 } from '../common/chrome-profile.util';
 import { runWithConcurrencyPool } from '../common/concurrency.util';
+import { resolveWorkspaceOutputDir } from '../common/workspace-paths.util';
 import { KeepAwakeJigglerService } from '../overnight-mode/keep-awake-jiggler.service';
 import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import {
@@ -279,15 +282,14 @@ export class GoogleMapsNearbyService {
     fs.mkdirSync(profileDir, { recursive: true });
     cleanProfileSingletonLocks(profileDir);
 
+    const executablePath = resolveSystemChromeExecutablePathSafe();
     const launchOpts = {
       headless: true,
       locale: 'en-US',
       viewport: { width: 1440, height: 900 },
       userAgent: CHROME_UA,
       args: [
-        '--disk-cache-size=52428800',
-        '--media-cache-size=10485760',
-        '--disable-gpu-shader-disk-cache',
+        ...CHROME_CACHE_CAP_ARGS,
         '--disable-blink-features=AutomationControlled',
         '--no-sandbox',
         '--disable-dev-shm-usage',
@@ -295,14 +297,16 @@ export class GoogleMapsNearbyService {
       ],
     };
 
-    try {
+    if (executablePath) {
       return await chromium.launchPersistentContext(profileDir, {
         ...launchOpts,
-        channel: 'chrome',
+        executablePath,
       });
-    } catch {
-      return await chromium.launchPersistentContext(profileDir, launchOpts);
     }
+    return await chromium.launchPersistentContext(profileDir, {
+      ...launchOpts,
+      channel: 'chrome',
+    });
   }
 
   private async dismissGoogleConsentIfPresent(page: Page): Promise<void> {
@@ -1077,7 +1081,7 @@ export class GoogleMapsNearbyService {
       await fs.promises.writeFile(filePath, jpegBuf);
 
       const relFromOutput = path
-        .relative(path.resolve(process.cwd(), 'downloads', 'naver-map'), filePath)
+        .relative(path.resolve(resolveWorkspaceOutputDir(false), 'naver-map'), filePath)
         .split(path.sep)
         .join('/');
 

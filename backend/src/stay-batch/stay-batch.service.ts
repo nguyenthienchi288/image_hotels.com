@@ -7,6 +7,7 @@ import {
 import * as fs from 'fs';
 import * as path from 'path';
 import { ActivityLogService } from '../activity-log/activity-log.service';
+import { resolveWorkspaceOutputDir } from '../common/workspace-paths.util';
 import { FolderTranslatorService } from '../image-tools/folder-translator.service';
 import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import { ScraperService } from '../scraper/scraper.service';
@@ -29,7 +30,9 @@ import {
 @Injectable()
 export class StayBatchService {
   private readonly logger = new Logger(StayBatchService.name);
-  readonly downloadsRoot = path.resolve(process.cwd(), 'downloads');
+  get downloadsRoot(): string {
+    return resolveWorkspaceOutputDir(false);
+  }
 
   private currentBatch: StayBatchJobState | null = null;
   private batchHistory = new Map<string, StayBatchJobState>();

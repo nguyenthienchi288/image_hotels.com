@@ -1998,6 +1998,85 @@ export async function runStorageCleanup(
   return res.json();
 }
 
+export async function runUltraSlimCleanup(): Promise<StorageCleanupResult> {
+  const res = await fetch('/api/image-tools/storage-ultra-slim', {
+    method: 'POST',
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không chạy được Chế độ Siêu Nhẹ.'),
+    );
+  }
+  return res.json();
+}
+
+export async function updateWorkspaceOutputDir(
+  workspaceOutputDir: string | null,
+): Promise<{
+  workspaceOutputDir: string;
+  defaultDownloadsDir: string;
+  isExternal: boolean;
+}> {
+  const res = await fetch('/api/image-tools/workspace-output', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workspaceOutputDir }),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(
+        res,
+        'Không lưu được đường dẫn thư mục tải ảnh.',
+      ),
+    );
+  }
+  return res.json();
+}
+
+export async function migrateDownloadsToExternal(targetDir?: string): Promise<{
+  sourceDir: string;
+  targetDir: string;
+  movedFiles: number;
+  movedBytes: number;
+}> {
+  const res = await fetch('/api/image-tools/workspace-output/migrate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(targetDir ? { targetDir } : {}),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(
+        res,
+        'Không di chuyển được ảnh sang thư mục ngoài.',
+      ),
+    );
+  }
+  return res.json();
+}
+
+export async function cleanDownloadsExplicit(): Promise<{
+  freedBytes: number;
+  removedFiles: number;
+  skippedLockedFiles: number;
+  targetDir: string;
+}> {
+  const res = await fetch('/api/image-tools/workspace-output/clean-downloads', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm: true }),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(
+        res,
+        'Không xóa được thư mục ảnh đã tải.',
+      ),
+    );
+  }
+  return res.json();
+}
+
 export async function clearAgodaSorterCache(
   propertyId?: string,
 ): Promise<AgodaCacheClearResponse> {

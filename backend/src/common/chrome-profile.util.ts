@@ -3,13 +3,20 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 /**
- * Chromium CLI flags that cap browser disk & media cache sizes (~150 MB max total)
- * while keeping cookies, logins, and IndexedDB session data 100% intact.
+ * Chromium CLI flags that permanently cap browser disk & media cache sizes (10 MB disk / 5 MB media)
+ * and disable background component/model downloads while keeping cookies, logins, and IndexedDB 100% intact.
  */
 export const CHROME_CACHE_CAP_ARGS: readonly string[] = [
-  '--disk-cache-size=104857600',
-  '--media-cache-size=52428800',
+  '--disk-cache-size=10485760',
+  '--media-cache-size=5242880',
   '--disable-gpu-shader-disk-cache',
+  '--disable-component-update',
+  '--disable-domain-reliability',
+  '--disable-breakpad',
+  '--disable-client-side-phishing-detection',
+  '--disable-sync',
+  '--metrics-recording-only',
+  '--no-pings',
 ];
 
 /**
@@ -92,8 +99,7 @@ export function buildWorkingChromeLaunchArgs(params: {
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-background-mode',
-    '--disk-cache-size=52428800',
-    '--media-cache-size=10485760',
+    ...CHROME_CACHE_CAP_ARGS,
     '--new-window',
     `--window-position=${params.left},${params.top}`,
     `--window-size=${params.width},${params.height}`,
@@ -101,14 +107,29 @@ export function buildWorkingChromeLaunchArgs(params: {
   ].join(' ');
 }
 
-export function findChromeExecutableSafe(): string | null {
+export function resolveSystemChromeExecutablePathSafe(): string | null {
   const candidates = [
+    (process.env.CHROME_PATH || '').trim(),
     'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
     'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
     process.env.LOCALAPPDATA
       ? path.join(
           process.env.LOCALAPPDATA,
-          'Google\\Chrome\\Application\\chrome.exe',
+          'Google',
+          'Chrome',
+          'Application',
+          'chrome.exe',
+        )
+      : '',
+    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    process.env.LOCALAPPDATA
+      ? path.join(
+          process.env.LOCALAPPDATA,
+          'Microsoft',
+          'Edge',
+          'Application',
+          'msedge.exe',
         )
       : '',
   ].filter(Boolean);
@@ -119,12 +140,20 @@ export function findChromeExecutableSafe(): string | null {
   return null;
 }
 
-export function findChromeExecutable(): string {
-  const found = findChromeExecutableSafe();
+export function resolveSystemChromeExecutablePath(): string {
+  const found = resolveSystemChromeExecutablePathSafe();
   if (found) return found;
   throw new BadRequestException(
-    'Không tìm thấy Google Chrome trên máy. Vui lòng cài đặt Google Chrome hoặc mở Chrome với cờ --remote-debugging-port=9222.',
+    'Không tìm thấy Google Chrome hoặc Microsoft Edge trên máy. Vui lòng cài đặt Google Chrome hoặc cấu hình biến môi trường CHROME_PATH.',
   );
+}
+
+export function findChromeExecutableSafe(): string | null {
+  return resolveSystemChromeExecutablePathSafe();
+}
+
+export function findChromeExecutable(): string {
+  return resolveSystemChromeExecutablePath();
 }
 
 export function cleanProfileSingletonLocks(profileDir?: string): string[] {

@@ -1,11 +1,12 @@
 import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
-import { json, urlencoded } from 'express';
+import express, { json, urlencoded } from 'express';
 import * as fs from 'fs';
 import * as path from 'path';
 import sharp from 'sharp';
 import { AppModule } from './app.module';
 import { createRemoteAccessMiddleware } from './automation-core/remote-access.middleware';
+import { resolveWorkspaceOutputDir } from './common/workspace-paths.util';
 
 function loadEnvFiles(): void {
   const candidates = Array.from(
@@ -77,11 +78,17 @@ async function bootstrap() {
   app.use(urlencoded({ limit: '50mb', extended: true }));
   app.use(createRemoteAccessMiddleware());
 
-  const downloadsDir = path.resolve(process.cwd(), 'downloads');
-  fs.mkdirSync(downloadsDir, { recursive: true });
+  const initialDownloadsDir = resolveWorkspaceOutputDir(true);
+  let cachedStaticDir = initialDownloadsDir;
+  let cachedStaticHandler = express.static(initialDownloadsDir);
 
-  app.useStaticAssets(downloadsDir, {
-    prefix: '/downloads/',
+  app.use('/downloads', (req, res, next) => {
+    const activeDir = resolveWorkspaceOutputDir(true);
+    if (activeDir !== cachedStaticDir) {
+      cachedStaticDir = activeDir;
+      cachedStaticHandler = express.static(activeDir);
+    }
+    return cachedStaticHandler(req, res, next);
   });
 
   const port = Number(process.env.PORT) || 3001;

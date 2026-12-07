@@ -1,4 +1,4 @@
-import { Browser, CDPSession, Page } from 'playwright';
+import { Browser, CDPSession, Page } from 'playwright-core';
 import {
   AgodaSectionKind,
   AgodaSorterLogEntry,

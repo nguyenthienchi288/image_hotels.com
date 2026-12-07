@@ -6,12 +6,14 @@ import {
 } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
-import { BrowserContext, chromium, Page } from 'playwright';
+import { BrowserContext, chromium, Page } from 'playwright-core';
 import { ActivityLogService } from '../activity-log/activity-log.service';
 import {
   CHROME_CACHE_CAP_ARGS,
   resolveAppProfileDir,
+  resolveSystemChromeExecutablePathSafe,
 } from '../common/chrome-profile.util';
+import { resolveWorkspaceOutputDir } from '../common/workspace-paths.util';
 import { FolderTranslatorService } from '../image-tools/folder-translator.service';
 import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import { ScraperGateway } from './scraper.gateway';
@@ -50,7 +52,9 @@ import {
 @Injectable()
 export class ScraperService {
   private readonly logger = new Logger(ScraperService.name);
-  readonly downloadsRoot = path.resolve(process.cwd(), 'downloads');
+  get downloadsRoot(): string {
+    return resolveWorkspaceOutputDir(false);
+  }
   private readonly chromeProfileDir = resolveAppProfileDir('chrome-profile');
 
   private currentJob: JobState | null = null;
@@ -332,34 +336,20 @@ export class ScraperService {
     ];
     const slowMo = headless ? 40 : 150;
 
-    try {
-      this.addLog(
-        'info',
-        `Đang mở cửa sổ Google Chrome với profile ./chrome-profile (${headless ? 'headless: true' : 'headless: false'})...`,
-      );
-      return await chromium.launchPersistentContext(this.chromeProfileDir, {
-        headless,
-        channel: 'chrome',
-        viewport: headless ? { width: 1440, height: 900 } : null,
-        ignoreDefaultArgs: ['--enable-automation'],
-        args: launchArgs,
-        slowMo,
-        locale: 'en-US',
-      });
-    } catch (chromeErr) {
-      this.addLog(
-        'warn',
-        `Không khởi chạy được Chrome channel (${chromeErr instanceof Error ? chromeErr.message : 'unknown'}), chuyển sang Chromium tích hợp...`,
-      );
-      return await chromium.launchPersistentContext(this.chromeProfileDir, {
-        headless,
-        viewport: headless ? { width: 1440, height: 900 } : null,
-        ignoreDefaultArgs: ['--enable-automation'],
-        args: launchArgs,
-        slowMo,
-        locale: 'en-US',
-      });
-    }
+    const executablePath = resolveSystemChromeExecutablePathSafe();
+    this.addLog(
+      'info',
+      `Đang mở cửa sổ Google Chrome hệ thống với profile ./chrome-profile (${headless ? 'headless: true' : 'headless: false'})...`,
+    );
+    return await chromium.launchPersistentContext(this.chromeProfileDir, {
+      headless,
+      ...(executablePath ? { executablePath } : { channel: 'chrome' }),
+      viewport: headless ? { width: 1440, height: 900 } : null,
+      ignoreDefaultArgs: ['--enable-automation'],
+      args: launchArgs,
+      slowMo,
+      locale: 'en-US',
+    });
   }
 
   private async waitForOverviewOrManualVerification(

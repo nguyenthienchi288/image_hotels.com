@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { Page } from 'playwright';
+import { Page } from 'playwright-core';
 
 export interface ReplayRequestInput {
   url: string;

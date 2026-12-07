@@ -9,7 +9,7 @@ import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { Browser, Locator, Page } from 'playwright';
+import { Browser, Locator, Page } from 'playwright-core';
 import { ActivityLogService } from '../activity-log/activity-log.service';
 import { Chrome9222ManagerService } from '../common/chrome-9222-manager.service';
 import {

@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
-import { Page } from 'playwright';
+import { Page } from 'playwright-core';
 import sharp from 'sharp';
 import { AutomationTraceRow, SqliteService } from '../database/sqlite.service';
 
@@ -63,7 +63,7 @@ export class FailureTraceRecorderService {
   }
 
   private pruneAndRemoveDiskFiles(): void {
-    const removed = this.sqlite.pruneOldTraces(50);
+    const removed = this.sqlite.pruneOldTraces(10);
     for (const stale of removed) {
       if (stale.screenshotPath) {
         fs.promises.unlink(stale.screenshotPath).catch(() => undefined);

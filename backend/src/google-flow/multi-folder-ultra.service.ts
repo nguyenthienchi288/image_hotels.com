@@ -6,11 +6,12 @@ import {
 } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
-import { Browser, Page } from 'playwright';
+import { Browser, Page } from 'playwright-core';
 import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
 import { AiHubService } from '../ai-hub/ai-hub.service';
 import { Chrome9222ManagerService } from '../common/chrome-9222-manager.service';
+import { resolveWorkspaceOutputDir } from '../common/workspace-paths.util';
 import { KeepAwakeJigglerService } from '../overnight-mode/keep-awake-jiggler.service';
 import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import {
@@ -68,12 +69,9 @@ interface UltraFolderManifestEntry {
 @Injectable()
 export class MultiFolderUltraService {
   private readonly logger = new Logger(MultiFolderUltraService.name);
-  private readonly downloadsRoot = path.resolve(
-    __dirname,
-    '..',
-    '..',
-    'downloads',
-  );
+  private get downloadsRoot(): string {
+    return resolveWorkspaceOutputDir(false);
+  }
 
   private stopRequested = false;
   private state: MultiStationState = this.createIdleState();

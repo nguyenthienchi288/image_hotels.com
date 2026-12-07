@@ -1,5 +1,5 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
-import { Locator, Page } from 'playwright';
+import { Locator, Page } from 'playwright-core';
 import { KeepAwakeJigglerService } from '../../overnight-mode/keep-awake-jiggler.service';
 import { OvernightModeService } from '../../overnight-mode/overnight-mode.service';
 import { SelectorRegistryService } from '../../selectors/selector-registry.service';

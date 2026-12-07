@@ -1,9 +1,13 @@
 import { Injectable, Logger, OnModuleDestroy, Optional } from '@nestjs/common';
 import axios from 'axios';
 import * as net from 'net';
-import { Browser, BrowserContext, chromium, Page } from 'playwright';
+import { Browser, BrowserContext, chromium, Page } from 'playwright-core';
 import sharp from 'sharp';
 import { AiHubService } from '../ai-hub/ai-hub.service';
+import {
+  CHROME_CACHE_CAP_ARGS,
+  resolveSystemChromeExecutablePathSafe,
+} from '../common/chrome-profile.util';
 import {
   extractJsonFromGeminiText,
   GeminiClientService,
@@ -334,33 +338,30 @@ export class PinterestSearchService implements OnModuleDestroy {
     }
 
     this.browserLaunchPromise = (async () => {
+      const executablePath = resolveSystemChromeExecutablePathSafe();
       const launchOpts = {
         headless: true,
         args: [
           '--no-sandbox',
           '--disable-dev-shm-usage',
           '--disable-blink-features=AutomationControlled',
+          ...CHROME_CACHE_CAP_ARGS,
         ],
       };
       try {
-        const b = await chromium.launch({ ...launchOpts, channel: 'chrome' });
+        const b = executablePath
+          ? await chromium.launch({ ...launchOpts, executablePath })
+          : await chromium.launch({ ...launchOpts, channel: 'chrome' });
         this.sharedBrowser = b;
         this.scheduleBrowserIdleClose();
         return b;
-      } catch {
-        try {
-          const b = await chromium.launch(launchOpts);
-          this.sharedBrowser = b;
-          this.scheduleBrowserIdleClose();
-          return b;
-        } catch (err) {
-          this.logger.warn(
-            `Không khởi tạo được Chromium cho Pinterest: ${
-              err instanceof Error ? err.message : String(err)
-            }`,
-          );
-          return null;
-        }
+      } catch (err) {
+        this.logger.warn(
+          `Không khởi tạo được Chrome hệ thống cho Pinterest: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+        return null;
       } finally {
         this.browserLaunchPromise = null;
       }

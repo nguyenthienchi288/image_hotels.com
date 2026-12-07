@@ -13,7 +13,7 @@ import {
   CDPSession,
   Page,
   Request as PwRequest,
-} from 'playwright';
+} from 'playwright-core';
 import { ActivityLogService } from '../activity-log/activity-log.service';
 import { AiHubService } from '../ai-hub/ai-hub.service';
 import { Chrome9222ManagerService } from '../common/chrome-9222-manager.service';

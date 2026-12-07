@@ -8,12 +8,13 @@ import axios from 'axios';
 import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
-import { Browser, CDPSession, Page } from 'playwright';
+import { Browser, CDPSession, Page } from 'playwright-core';
 import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
 import { AiHubService } from '../ai-hub/ai-hub.service';
 import { Chrome9222ManagerService } from '../common/chrome-9222-manager.service';
 import { pLimit, runWithConcurrencyPool } from '../common/concurrency.util';
+import { resolveWorkspaceOutputDir } from '../common/workspace-paths.util';
 import { GeminiClientService } from '../image-tools/gemini-client.service';
 import { KeepAwakeJigglerService } from '../overnight-mode/keep-awake-jiggler.service';
 import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
@@ -2022,7 +2023,7 @@ export class BeddingAuditorService {
   }
 
   openExportFolder(rawFolderPath?: string): { opened: boolean; path: string } {
-    const downloadsRoot = path.resolve(process.cwd(), 'downloads');
+    const downloadsRoot = resolveWorkspaceOutputDir(false);
     const target = (rawFolderPath || this.state.lastExportDir || '').trim();
     if (!target) {
       throw new BadRequestException('Chưa có thư mục ảnh đã xuất để mở.');

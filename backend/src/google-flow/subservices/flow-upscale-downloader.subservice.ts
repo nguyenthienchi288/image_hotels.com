@@ -1,7 +1,7 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
-import { Locator, Page } from 'playwright';
+import { Locator, Page } from 'playwright-core';
 import { SelectorRegistryService } from '../../selectors/selector-registry.service';
 import { FlowNavigationSubservice } from './flow-navigation.subservice';
 import { FlowHostCallbacks } from './flow-subservice.types';

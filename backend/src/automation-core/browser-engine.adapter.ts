@@ -1,6 +1,10 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
-import { Browser, BrowserContext, chromium, Page } from 'playwright';
+import { Browser, BrowserContext, chromium, Page } from 'playwright-core';
 import { Chrome9222ManagerService } from '../common/chrome-9222-manager.service';
+import {
+  CHROME_CACHE_CAP_ARGS,
+  resolveSystemChromeExecutablePathSafe,
+} from '../common/chrome-profile.util';
 
 export interface BrowserLaunchOptions {
   mode: 'cdp_attach' | 'isolated_headless';
@@ -73,10 +77,17 @@ export class PlaywrightAdapter implements BrowserEngineAdapter {
   async connectOrLaunch(
     opts: BrowserLaunchOptions,
   ): Promise<BrowserEngineSession> {
+    const executablePath = resolveSystemChromeExecutablePathSafe();
+    const launchArgs = [
+      '--no-sandbox',
+      '--disable-dev-shm-usage',
+      ...CHROME_CACHE_CAP_ARGS,
+    ];
     if (opts.userDataDir) {
       const ctx = await chromium.launchPersistentContext(opts.userDataDir, {
         headless: true,
-        args: ['--no-sandbox', '--disable-dev-shm-usage'],
+        ...(executablePath ? { executablePath } : { channel: 'chrome' }),
+        args: launchArgs,
       });
       const page = ctx.pages()[0] || (await ctx.newPage());
       return {
@@ -91,7 +102,8 @@ export class PlaywrightAdapter implements BrowserEngineAdapter {
 
     const browser = await chromium.launch({
       headless: true,
-      args: ['--no-sandbox', '--disable-dev-shm-usage'],
+      ...(executablePath ? { executablePath } : { channel: 'chrome' }),
+      args: launchArgs,
     });
     const ctx = await browser.newContext();
     const page = await ctx.newPage();

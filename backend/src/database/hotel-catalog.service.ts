@@ -2,6 +2,7 @@ import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as readline from 'readline';
+import * as zlib from 'node:zlib';
 import { resolveWorkspaceRootDir, SqliteService } from './sqlite.service';
 
 export interface HotelDirectoryItem {
@@ -52,8 +53,11 @@ export class HotelCatalogService implements OnModuleInit {
     const root = resolveWorkspaceRootDir();
     const candidates = [
       path.join(root, 'hotels.txt'),
+      path.join(root, 'hotels.txt.gz'),
       path.resolve(process.cwd(), 'hotels.txt'),
+      path.resolve(process.cwd(), 'hotels.txt.gz'),
       path.resolve(process.cwd(), '..', 'hotels.txt'),
+      path.resolve(process.cwd(), '..', 'hotels.txt.gz'),
     ];
     for (const p of candidates) {
       if (fs.existsSync(p)) return p;
@@ -146,11 +150,18 @@ export class HotelCatalogService implements OnModuleInit {
       sourceHint: string;
     }> = [];
 
-    const stream = fs.createReadStream(filePath, {
-      encoding: 'utf8',
+    const rawStream = fs.createReadStream(filePath, {
       highWaterMark: 64 * 1024,
     });
-    const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+    const inputStream: NodeJS.ReadableStream = filePath
+      .toLowerCase()
+      .endsWith('.gz')
+      ? rawStream.pipe(zlib.createGunzip())
+      : rawStream;
+    const rl = readline.createInterface({
+      input: inputStream,
+      crlfDelay: Infinity,
+    });
 
     for await (const line of rl) {
       const candidates = this.extractCandidatesFromLine(line);

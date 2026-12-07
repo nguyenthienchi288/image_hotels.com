@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
 import { AsyncJobService } from '../queue/async-job.service';
+import { resolveWorkspaceOutputDir } from '../common/workspace-paths.util';
 import { ImageWorkerPoolService } from '../workers/image-worker-pool.service';
 import { MediaOptimizeRequestDto, MediaOptimizeResult } from './media-hub.types';
 
@@ -13,8 +14,7 @@ export function resolveMediaTargetDir(
 ): string {
   const customPath = (localFolderPath || '').trim();
   const folder = (hotelFolder || '').trim();
-  const downloadsRoot = path.resolve(process.cwd(), 'downloads');
-  fs.mkdirSync(downloadsRoot, { recursive: true });
+  const downloadsRoot = resolveWorkspaceOutputDir(true);
 
   if (customPath) {
     const resolved = path.resolve(customPath);

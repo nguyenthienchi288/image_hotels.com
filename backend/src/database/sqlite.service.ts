@@ -547,6 +547,37 @@ export class SqliteService implements OnModuleDestroy {
     return Number(row?.cnt || 0);
   }
 
+  private measureDbGroupBytes(): number {
+    let total = 0;
+    for (const p of [this.dbPath, `${this.dbPath}-wal`, `${this.dbPath}-shm`]) {
+      try {
+        if (fs.existsSync(p)) {
+          total += fs.statSync(p).size;
+        }
+      } catch {
+        // ignore stat error
+      }
+    }
+    return total;
+  }
+
+  compactDatabase(): {
+    beforeBytes: number;
+    afterBytes: number;
+    freedBytes: number;
+  } {
+    const beforeBytes = this.measureDbGroupBytes();
+    this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    this.db.exec('VACUUM;');
+    this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    const afterBytes = this.measureDbGroupBytes();
+    return {
+      beforeBytes,
+      afterBytes,
+      freedBytes: Math.max(0, beforeBytes - afterBytes),
+    };
+  }
+
   getStats() {
     let dbSizeBytes = 0;
     try {

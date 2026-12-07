@@ -1,6 +1,6 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import axios from 'axios';
-import { CDPSession, Page } from 'playwright';
+import { CDPSession, Page } from 'playwright-core';
 import sharp from 'sharp';
 import { SelectorRegistryService } from '../../selectors/selector-registry.service';
 import {

@@ -1,6 +1,6 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import axios from 'axios';
-import { Frame, Page } from 'playwright';
+import { Frame, Page } from 'playwright-core';
 import { KeepAwakeJigglerService } from '../../overnight-mode/keep-awake-jiggler.service';
 import { SelectorRegistryService } from '../../selectors/selector-registry.service';
 import {

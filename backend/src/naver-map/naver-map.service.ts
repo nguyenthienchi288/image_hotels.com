@@ -9,7 +9,7 @@ import axios from 'axios';
 import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
-import { Browser, Frame, Page, Response as PwResponse } from 'playwright';
+import { Browser, Frame, Page, Response as PwResponse } from 'playwright-core';
 import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
 import { AiHubService } from '../ai-hub/ai-hub.service';
@@ -24,6 +24,7 @@ import {
   CHROME_CACHE_CAP_ARGS,
   resolveAppProfileDir,
 } from '../common/chrome-profile.util';
+import { resolveWorkspaceOutputDir } from '../common/workspace-paths.util';
 import { GoogleMapsNearbyService } from './google-maps-nearby.service';
 import { AsyncJobService } from '../queue/async-job.service';
 import { FailureTraceRecorderService } from '../automation-core/failure-trace-recorder.service';
@@ -113,19 +114,24 @@ const EMPTY_JOB = (): NaverMapJobState => ({
 @Injectable()
 export class NaverMapService {
   private readonly logger = new Logger(NaverMapService.name);
-  readonly downloadsRoot = path.resolve(process.cwd(), 'downloads');
-  readonly naverOutputRoot = path.resolve(this.downloadsRoot, 'naver-map');
+  get downloadsRoot(): string {
+    return resolveWorkspaceOutputDir(false);
+  }
+  get naverOutputRoot(): string {
+    return path.resolve(this.downloadsRoot, 'naver-map');
+  }
   private readonly workingProfileDir = resolveAppProfileDir(
     'google-flow-chrome-profile',
   );
-  private readonly translationCachePath = path.resolve(
-    this.downloadsRoot,
-    'naver-map-translation-cache.json',
-  );
-  private readonly latestSessionPath = path.resolve(
-    this.naverOutputRoot,
-    'latest-session.json',
-  );
+  private get translationCachePath(): string {
+    return path.resolve(
+      this.downloadsRoot,
+      'naver-map-translation-cache.json',
+    );
+  }
+  private get latestSessionPath(): string {
+    return path.resolve(this.naverOutputRoot, 'latest-session.json');
+  }
 
   private translationCache: Record<string, string> = {};
   private jobs = new Map<string, NaverMapJobState>();

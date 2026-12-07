@@ -1,32 +1,24 @@
 import { Injectable, Logger } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
+import { resolveWorkspaceOutputDir } from '../common/workspace-paths.util';
 import { FlowFallbackRecord } from './google-flow.types';
 
 @Injectable()
 export class FlowFallbackStoreService {
   private readonly logger = new Logger(FlowFallbackStoreService.name);
-  private readonly downloadsDir: string;
-  private readonly jsonFilePath: string;
-  private readonly txtFilePath: string;
+  private get downloadsDir(): string {
+    return resolveWorkspaceOutputDir(true);
+  }
+  private get jsonFilePath(): string {
+    return path.join(this.downloadsDir, 'flow_fallback_files.json');
+  }
+  private get txtFilePath(): string {
+    return path.join(this.downloadsDir, 'danh_sach_anh_fallback.txt');
+  }
   private records: FlowFallbackRecord[] = [];
 
   constructor() {
-    const cwd = process.cwd();
-    const isBackendCwd = path.basename(cwd).toLowerCase() === 'backend';
-    const hasBackendChild = fs.existsSync(path.join(cwd, 'backend'));
-    this.downloadsDir = isBackendCwd
-      ? path.resolve(cwd, 'downloads')
-      : hasBackendChild
-        ? path.resolve(cwd, 'backend', 'downloads')
-        : path.resolve(cwd, 'downloads');
-
-    fs.mkdirSync(this.downloadsDir, { recursive: true });
-    this.jsonFilePath = path.join(this.downloadsDir, 'flow_fallback_files.json');
-    this.txtFilePath = path.join(
-      this.downloadsDir,
-      'danh_sach_anh_fallback.txt',
-    );
     this.loadFromDisk();
   }
 

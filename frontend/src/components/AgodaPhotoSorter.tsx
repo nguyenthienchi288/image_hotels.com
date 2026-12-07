@@ -1813,7 +1813,7 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-            {visiblePhotos.slice(0, visiblePhotoCount).map((photo) => {
+            {visiblePhotos.slice(0, visiblePhotoCount).map((photo, photoIdx) => {
               const roomMeta =
                 ROOM_TIER_META[photo.roomTier || 'room_4_bathroom_other'];
               const meta = isRoomSection ? roomMeta : TIER_META[photo.tier];
@@ -1825,7 +1825,7 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
 
               return (
                 <div
-                  key={photo.id}
+                  key={`${photo.canonicalUrlKey || photo.id}_${photoIdx}`}
                   draggable={!isBusy}
                   onDragStart={() => setDraggedPhotoId(photo.id)}
                   onDragOver={(e) => {

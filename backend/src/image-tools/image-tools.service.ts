@@ -12,6 +12,7 @@ import {
   runInBatches,
   runWithConcurrencyPool,
 } from '../common/concurrency.util';
+import { resolveWorkspaceOutputDir } from '../common/workspace-paths.util';
 import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 
 export interface DownloadedHotelSummary {
@@ -54,7 +55,9 @@ export interface ApplyRenameLocalResult {
 
 @Injectable()
 export class ImageToolsService {
-  readonly downloadsRoot = path.resolve(process.cwd(), 'downloads');
+  get downloadsRoot(): string {
+    return resolveWorkspaceOutputDir(false);
+  }
 
   private readonly imageExtensions = new Set([
     '.jpg',

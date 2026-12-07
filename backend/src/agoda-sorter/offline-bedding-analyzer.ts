@@ -165,9 +165,12 @@ export class OfflineBeddingAnalyzer {
 
     this.pipePromise = (async () => {
       try {
+        const cacheDir = resolveLocalModelsCacheDir();
+        if (!fs.existsSync(cacheDir)) {
+          return null;
+        }
         const transformers = await dynamicImport('@huggingface/transformers');
         const { env, pipeline, RawImage } = transformers;
-        const cacheDir = resolveLocalModelsCacheDir();
         env.cacheDir = cacheDir;
         env.allowLocalModels = true;
         env.allowRemoteModels = false;

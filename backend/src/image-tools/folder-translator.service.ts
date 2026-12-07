@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { AiHubService } from '../ai-hub/ai-hub.service';
 import { AiWorkflowKey } from '../ai-hub/ai-hub.types';
+import { resolveBackendDataDir } from '../database/sqlite.service';
 import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import { GeminiClientService } from './gemini-client.service';
 
@@ -130,8 +131,7 @@ const PRESERVED_UPPER_WORDS = new Map<string, string>([
 export class FolderTranslatorService {
   private readonly logger = new Logger(FolderTranslatorService.name);
   private readonly cacheFilePath = path.resolve(
-    process.cwd(),
-    'downloads',
+    resolveBackendDataDir(),
     'folder-translation-cache.json',
   );
   private cache: Record<string, string> = {};

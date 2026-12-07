@@ -1,5 +1,5 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
-import { Locator, Page } from 'playwright';
+import { Locator, Page } from 'playwright-core';
 import { SelectorRegistryService } from '../../selectors/selector-registry.service';
 import {
   EditorImageInfo,

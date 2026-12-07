@@ -190,6 +190,60 @@ export class ImageToolsController {
     return this.storageMaintenanceService.cleanupStorage(body?.targets);
   }
 
+  @Post('storage-ultra-slim')
+  async runUltraSlimCleanup() {
+    return this.storageMaintenanceService.runUltraSlimCleanup();
+  }
+
+  @Get('workspace-output')
+  async getWorkspaceOutput() {
+    return this.storageMaintenanceService.getWorkspaceOutputStatus();
+  }
+
+  @Patch('workspace-output')
+  async updateWorkspaceOutput(
+    @Body() body: { workspaceOutputDir?: string | null },
+  ) {
+    try {
+      return this.storageMaintenanceService.updateWorkspaceOutputDir(
+        body?.workspaceOutputDir ?? null,
+      );
+    } catch (err) {
+      throw new BadRequestException(
+        err instanceof Error
+          ? err.message
+          : 'Không cập nhật được đường dẫn thư mục tải ảnh.',
+      );
+    }
+  }
+
+  @Post('workspace-output/migrate')
+  async migrateDownloadsToExternal(
+    @Body() body?: { targetDir?: string },
+  ) {
+    try {
+      return await this.storageMaintenanceService.migrateDownloadsToExternalDir(
+        body?.targetDir,
+      );
+    } catch (err) {
+      throw new BadRequestException(
+        err instanceof Error
+          ? err.message
+          : 'Không di chuyển được thư mục downloads.',
+      );
+    }
+  }
+
+  @Post('workspace-output/clean-downloads')
+  async cleanDownloadsExplicit(@Body() body?: { confirm?: boolean }) {
+    if (body?.confirm !== true) {
+      throw new BadRequestException(
+        'Yêu cầu xác nhận confirm: true trước khi xóa ảnh trong thư mục downloads.',
+      );
+    }
+    return this.storageMaintenanceService.cleanDownloadsFolderExplicit();
+  }
+
   @Get('preview')
   async previewThumbnail(
     @Query('path') imgPath: string,

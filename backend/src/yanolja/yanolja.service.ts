@@ -7,13 +7,15 @@ import {
 import axios from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
-import { BrowserContext, chromium, Page } from 'playwright';
+import { BrowserContext, chromium, Page } from 'playwright-core';
 import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
 import {
   CHROME_CACHE_CAP_ARGS,
   resolveAppProfileDir,
+  resolveSystemChromeExecutablePathSafe,
 } from '../common/chrome-profile.util';
+import { resolveWorkspaceOutputDir } from '../common/workspace-paths.util';
 import { FolderTranslatorService } from '../image-tools/folder-translator.service';
 import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import {
@@ -59,7 +61,9 @@ interface CollectedGroupTemp {
 @Injectable()
 export class YanoljaService {
   private readonly logger = new Logger(YanoljaService.name);
-  readonly downloadsRoot = path.resolve(process.cwd(), 'downloads');
+  get downloadsRoot(): string {
+    return resolveWorkspaceOutputDir(false);
+  }
   private readonly chromeProfileDir = resolveAppProfileDir(
     'yanolja-chrome-profile',
   );
@@ -512,31 +516,15 @@ export class YanoljaService {
       ],
     };
 
-    try {
-      const ctx = await chromium.launchPersistentContext(this.chromeProfileDir, {
-        ...launchOptions,
-        channel: 'chrome',
-      });
-      await ctx.addInitScript(() => {
-        Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-      });
-      return ctx;
-    } catch (err) {
-      this.addLog(
-        'warn',
-        `Không mở được Chrome channel chuẩn (${
-          err instanceof Error ? err.message : String(err)
-        }), chuyển sang Chromium đi kèm...`,
-      );
-      const ctx = await chromium.launchPersistentContext(
-        this.chromeProfileDir,
-        launchOptions,
-      );
-      await ctx.addInitScript(() => {
-        Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-      });
-      return ctx;
-    }
+    const executablePath = resolveSystemChromeExecutablePathSafe();
+    const ctx = await chromium.launchPersistentContext(this.chromeProfileDir, {
+      ...launchOptions,
+      ...(executablePath ? { executablePath } : { channel: 'chrome' }),
+    });
+    await ctx.addInitScript(() => {
+      Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+    });
+    return ctx;
   }
 
   private async detectBotChallenge(page: Page): Promise<boolean> {

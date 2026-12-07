@@ -1624,7 +1624,10 @@ export interface AgodaCacheClearResponse {
 export type StorageCleanupTarget =
   | 'chrome_cache'
   | 'temp_files'
-  | 'agoda_cache';
+  | 'agoda_cache'
+  | 'models_cache'
+  | 'backups'
+  | 'sqlite_vacuum';
 
 export interface StorageCategoryStat {
   id: string;
@@ -1636,11 +1639,25 @@ export interface StorageCategoryStat {
   sizeBytes: number;
 }
 
+export interface DownloadsSubfolderStat {
+  name: string;
+  fileCount: number;
+  sizeBytes: number;
+}
+
+export interface WorkspaceOutputStatus {
+  workspaceOutputDir: string;
+  defaultDownloadsDir: string;
+  isExternal: boolean;
+  downloadsSubfolders: DownloadsSubfolderStat[];
+}
+
 export interface StorageStatsResponse {
   totalCleanableBytes: number;
   totalCleanableFiles: number;
   totalProjectDataBytes: number;
   categories: StorageCategoryStat[];
+  workspaceOutput: WorkspaceOutputStatus;
 }
 
 export interface StorageCleanupResult {

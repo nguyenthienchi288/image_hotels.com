@@ -10,6 +10,7 @@ import * as path from 'path';
 import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
 import { AiHubService } from '../ai-hub/ai-hub.service';
+import { resolveWorkspaceOutputDir } from '../common/workspace-paths.util';
 import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import {
   GeminiClientService,
@@ -105,12 +106,9 @@ interface QueuedStudioTask {
 @Injectable()
 export class NanoBananaApiService {
   private readonly logger = new Logger(NanoBananaApiService.name);
-  private readonly downloadsRoot = path.resolve(
-    __dirname,
-    '..',
-    '..',
-    'downloads',
-  );
+  private get downloadsRoot(): string {
+    return resolveWorkspaceOutputDir(false);
+  }
 
   private readonly keyCaches = new Map<string, ImageModelKeyCache>();
   private slotCooldownUntil: Record<BananaSlot, number> = {
