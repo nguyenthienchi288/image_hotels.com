@@ -101,7 +101,7 @@ export class AiHubController {
       strict: false,
     });
     const port9222 = chrome9222Svc
-      ? await chrome9222Svc.getStatus('http://127.0.0.1:9222').catch((err) => ({
+      ? await chrome9222Svc.getStatus().catch((err) => ({
           ok: false,
           alive: false,
           connected: false,
@@ -109,8 +109,8 @@ export class AiHubController {
           isHeadless: false,
           isGhostProcess: false,
           ghostPid: null,
-          cdpUrl: 'http://127.0.0.1:9222',
-          port: 9222,
+          cdpUrl: chrome9222Svc.getActiveCdpUrl(),
+          port: chrome9222Svc.getActiveDebugPort(),
           pid: null,
           listeningPid: null,
           hwnd: null,
@@ -122,7 +122,7 @@ export class AiHubController {
           pages: [],
           reason: 'not_running' as const,
           detailReason: 'NOT_LISTENING',
-          message: 'Khong kiem tra duoc Chrome 9222',
+          message: 'Không kiểm tra được cổng Chrome làm việc',
           errorDetail: err instanceof Error ? err.message : String(err),
         }))
       : {
@@ -146,7 +146,7 @@ export class AiHubController {
           pages: [],
           reason: 'not_running' as const,
           detailReason: 'NOT_LISTENING',
-          message: 'Chrome9222ManagerService unavailable',
+          message: 'Dịch vụ quản lý Chrome làm việc chưa khả dụng',
         };
 
     const overnightEnabled = overnightSvc

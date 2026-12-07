@@ -29,27 +29,41 @@ export class PuppeteerCdpAdapter implements BrowserEngineAdapter {
   async connectOrLaunch(
     opts: BrowserLaunchOptions,
   ): Promise<BrowserEngineSession> {
-    const cdpUrl = opts.cdpUrl || 'http://127.0.0.1:9222';
-    if (this.chrome9222) {
-      await this.chrome9222.getStatus(cdpUrl).catch(() => null);
-    }
-    const browser = await chromium.connectOverCDP(cdpUrl);
-    const contexts = browser.contexts();
-    const pages = contexts.flatMap((c) => c.pages());
-    const matched =
-      (opts.urlHint && pages.find((p) => opts.urlHint!.test(p.url()))) ||
-      pages[0] ||
-      (await (contexts[0] || (await browser.newContext())).newPage());
+    let browser: Browser;
+    let closeFn: () => Promise<void>;
 
-    return {
-      mode: 'cdp_attach',
-      browser,
-      page: matched,
-      close: async () => {
-        // Keep shared Chrome 9222 running; disconnect CDP client only
+    if (this.chrome9222) {
+      const conn = await this.chrome9222.connectCdpBrowser({
+        cdpUrl: opts.cdpUrl,
+      });
+      browser = conn.browser;
+      closeFn = conn.disconnect;
+    } else {
+      const cdpUrl = opts.cdpUrl || 'http://127.0.0.1:9222';
+      browser = await chromium.connectOverCDP(cdpUrl, { timeout: 30000 });
+      closeFn = async () => {
         await browser.close().catch(() => undefined);
-      },
-    };
+      };
+    }
+
+    try {
+      const contexts = browser.contexts();
+      const pages = contexts.flatMap((c) => c.pages());
+      const matched =
+        (opts.urlHint && pages.find((p) => opts.urlHint!.test(p.url()))) ||
+        pages[0] ||
+        (await (contexts[0] || (await browser.newContext())).newPage());
+
+      return {
+        mode: 'cdp_attach',
+        browser,
+        page: matched,
+        close: closeFn,
+      };
+    } catch (err) {
+      await closeFn();
+      throw err;
+    }
   }
 }
 

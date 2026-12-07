@@ -167,6 +167,8 @@ export interface AgodaCdpStatus {
   bounds?: Chrome9222Rect | null;
   activeUrl?: string;
   tabsCount?: number;
+  port?: number;
+  latencyMs?: number;
   cdpUrl: string;
   allTabsCount: number;
   agodaTabs: AgodaTabInfo[];

@@ -8,7 +8,7 @@ import axios from 'axios';
 import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
-import { Browser, CDPSession, chromium, Page } from 'playwright';
+import { Browser, CDPSession, Page } from 'playwright';
 import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
 import { AiHubService } from '../ai-hub/ai-hub.service';
@@ -208,15 +208,14 @@ export class BeddingAuditorService {
           ? this.state.completedAt - this.state.startedAt
           : undefined;
       this.state.step = 'Đã dừng tiến trình Kiểm tra Ga Giường theo yêu cầu.';
-      this.addLog('warn', '⏹️ Người dùng đã yêu cầu dừng Kiểm tra Ga Giường.');
+      this.addLog('warn', 'Người dùng đã yêu cầu dừng Kiểm tra Ga Giường.');
       this.emitState();
     }
     return this.getState();
   }
 
   private normalizeCdpUrl(raw?: string): string {
-    const clean = (raw || '').trim();
-    return clean || 'http://127.0.0.1:9222';
+    return this.chrome9222.resolveEffectiveCdpUrl(raw);
   }
 
   private isAgodaExtranetUrl(url: string): boolean {
@@ -239,136 +238,150 @@ export class BeddingAuditorService {
     targetTabId?: string;
   }): Promise<{ browser: Browser; page: Page; cdpSession: CDPSession | null }> {
     const cleanCdp = this.normalizeCdpUrl(params.cdpUrl);
-    await this.chrome9222.assertRealChrome9222Ready(cleanCdp);
-    let browser: Browser;
-    try {
-      browser = await chromium.connectOverCDP(cleanCdp, { timeout: 6000 });
-    } catch (err) {
-      throw new BadRequestException(
-        `Không kết nối được Chrome Port 9222 (${cleanCdp}). Hãy bấm "Mở Chrome làm việc" trước. (${
-          err instanceof Error ? err.message : String(err)
-        })`,
-      );
-    }
-
-    const context = browser.contexts()[0];
-    if (!context) {
-      await browser.close().catch(() => undefined);
-      throw new BadRequestException(
-        'Chrome đang chạy không có cửa sổ trình duyệt nào hoạt động.',
-      );
-    }
-
-    const pages = browser.contexts().flatMap((ctx) => ctx.pages());
     const desiredUrl = (params.agodaUrl || '').trim();
-    const desiredPropId = extractAgodaPropertyId(desiredUrl);
+    const launchTarget = this.isAgodaExtranetUrl(desiredUrl)
+      ? desiredUrl
+      : 'https://portal.agoda.com/';
 
-    let chosenPage: Page | undefined;
+    const healthyStatus = await this.chrome9222.ensureHealthyBrowser(
+      launchTarget,
+      {
+        cdpUrl: cleanCdp,
+        preferredUrlMatcher: (u) => this.isAgodaExtranetUrl(u),
+        onLog: (level, msg) => this.addLog(level, msg),
+      },
+    );
 
-    if (desiredPropId) {
-      chosenPage = pages.find(
-        (p) =>
-          !p.isClosed() &&
-          this.isAgodaExtranetUrl(p.url()) &&
-          extractAgodaPropertyId(p.url()) === desiredPropId,
-      );
-    }
+    const conn = await this.chrome9222.connectCdpBrowser({
+      cdpUrl: healthyStatus.cdpUrl,
+      autoHeal: false,
+      timeoutMs: 30000,
+    });
+    const browser = conn.browser;
+    let cdpSession: CDPSession | null = null;
 
-    if (!chosenPage && params.targetTabId) {
-      for (const p of pages) {
-        if (p.isClosed() || !this.isAgodaExtranetUrl(p.url())) continue;
-        try {
-          const cdp = await p.context().newCDPSession(p);
-          const info = (await cdp.send('Target.getTargetInfo')) as {
-            targetInfo?: { targetId?: string };
-          };
-          await cdp.detach().catch(() => undefined);
-          if (info?.targetInfo?.targetId === params.targetTabId) {
-            const tabPropId = extractAgodaPropertyId(p.url());
-            if (!desiredPropId || tabPropId === desiredPropId || !tabPropId) {
-              chosenPage = p;
+    try {
+      const context = browser.contexts()[0];
+      if (!context) {
+        throw new BadRequestException(
+          'Chrome làm việc đang chạy nhưng không có cửa sổ trình duyệt nào hoạt động.',
+        );
+      }
+
+      const pages = browser.contexts().flatMap((ctx) => ctx.pages());
+      const desiredPropId = extractAgodaPropertyId(desiredUrl);
+
+      let chosenPage: Page | undefined;
+
+      if (desiredPropId) {
+        chosenPage = pages.find(
+          (p) =>
+            !p.isClosed() &&
+            this.isAgodaExtranetUrl(p.url()) &&
+            extractAgodaPropertyId(p.url()) === desiredPropId,
+        );
+      }
+
+      if (!chosenPage && params.targetTabId) {
+        for (const p of pages) {
+          if (p.isClosed() || !this.isAgodaExtranetUrl(p.url())) continue;
+          try {
+            const cdp = await p.context().newCDPSession(p);
+            const info = (await cdp.send('Target.getTargetInfo')) as {
+              targetInfo?: { targetId?: string };
+            };
+            await cdp.detach().catch(() => undefined);
+            if (info?.targetInfo?.targetId === params.targetTabId) {
+              const tabPropId = extractAgodaPropertyId(p.url());
+              if (!desiredPropId || tabPropId === desiredPropId || !tabPropId) {
+                chosenPage = p;
+              }
+              break;
             }
-            break;
+          } catch {
+            // Bỏ qua nếu không lấy được targetId
           }
-        } catch {
-          // ignore
         }
       }
-    }
 
-    if (!chosenPage) {
-      chosenPage =
-        pages.find((p) => !p.isClosed() && this.isAgodaPhotosUrl(p.url())) ||
-        pages.find((p) => !p.isClosed() && this.isAgodaExtranetUrl(p.url()));
-    }
-
-    const waitRendered = async (page: Page, targetPropId: string) => {
-      const deadline = Date.now() + 7000;
-      while (Date.now() < deadline) {
-        this.checkStop();
-        if (page.isClosed()) return;
-        if (await this.isAgodaLoginRequired(page)) return;
-        const curPropId = extractAgodaPropertyId(page.url());
-        const propOk = !targetPropId || curPropId === targetPropId;
-        const hasImgs = await page
-          .evaluate(() =>
-            Array.from(document.querySelectorAll('img')).some((im) => {
-              const r = im.getBoundingClientRect();
-              return r.width >= 70 && r.height >= 50;
-            }),
-          )
-          .catch(() => false);
-        if (propOk && hasImgs) return;
-        await this.interruptibleSleep(180);
+      if (!chosenPage) {
+        chosenPage =
+          pages.find((p) => !p.isClosed() && this.isAgodaPhotosUrl(p.url())) ||
+          pages.find((p) => !p.isClosed() && this.isAgodaExtranetUrl(p.url()));
       }
-    };
 
-    let cdpSession: CDPSession | null = null;
-    if (!chosenPage) {
-      if (!desiredUrl || !this.isAgodaExtranetUrl(desiredUrl)) {
-        await browser.close().catch(() => undefined);
-        throw new BadRequestException(
-          'Chưa thấy tab portal.agoda.com nào trên Chrome Port 9222. Vui lòng nhập link trang ảnh Agoda để tự mở tab mới.',
-        );
-      }
-      chosenPage = await context.newPage();
-      cdpSession = await this.applyAgodaCdpBoost(chosenPage);
-      await chosenPage.bringToFront().catch(() => undefined);
-      await chosenPage.goto(desiredUrl, {
-        waitUntil: 'domcontentloaded',
-        timeout: 25000,
-      });
-      await waitRendered(chosenPage, desiredPropId);
-    } else {
-      cdpSession = await this.applyAgodaCdpBoost(chosenPage);
-      const curProp = extractAgodaPropertyId(chosenPage.url());
-      const curClean = chosenPage.url().replace(/\/+$/, '');
-      const desClean = desiredUrl.replace(/\/+$/, '');
-      const needGoto = Boolean(
-        desiredUrl &&
-          this.isAgodaExtranetUrl(desiredUrl) &&
-          ((desiredPropId && curProp !== desiredPropId) ||
-            (!desiredPropId && curClean !== desClean)),
-      );
-      await chosenPage.bringToFront().catch(() => undefined);
-      if (needGoto) {
-        this.addLog(
-          'info',
-          `🔄 Điều hướng sang Khách sạn #${desiredPropId || 'mới'}: ${desiredUrl}...`,
-        );
+      const waitRendered = async (page: Page, targetPropId: string) => {
+        const deadline = Date.now() + 7000;
+        while (Date.now() < deadline) {
+          this.checkStop();
+          if (page.isClosed()) return;
+          if (await this.isAgodaLoginRequired(page)) return;
+          const curPropId = extractAgodaPropertyId(page.url());
+          const propOk = !targetPropId || curPropId === targetPropId;
+          const hasImgs = await page
+            .evaluate(() =>
+              Array.from(document.querySelectorAll('img')).some((im) => {
+                const r = im.getBoundingClientRect();
+                return r.width >= 70 && r.height >= 50;
+              }),
+            )
+            .catch(() => false);
+          if (propOk && hasImgs) return;
+          await this.interruptibleSleep(180);
+        }
+      };
+
+      if (!chosenPage) {
+        if (!desiredUrl || !this.isAgodaExtranetUrl(desiredUrl)) {
+          throw new BadRequestException(
+            'Chưa thấy tab portal.agoda.com nào trên Chrome làm việc. Vui lòng nhập link trang ảnh Agoda để tự mở tab mới.',
+          );
+        }
+        chosenPage = await context.newPage();
+        cdpSession = await this.applyAgodaCdpBoost(chosenPage);
+        await chosenPage.bringToFront().catch(() => undefined);
         await chosenPage.goto(desiredUrl, {
           waitUntil: 'domcontentloaded',
           timeout: 25000,
         });
         await waitRendered(chosenPage, desiredPropId);
       } else {
-        await waitRendered(chosenPage, desiredPropId);
+        cdpSession = await this.applyAgodaCdpBoost(chosenPage);
+        const curProp = extractAgodaPropertyId(chosenPage.url());
+        const curClean = chosenPage.url().replace(/\/+$/, '');
+        const desClean = desiredUrl.replace(/\/+$/, '');
+        const needGoto = Boolean(
+          desiredUrl &&
+            this.isAgodaExtranetUrl(desiredUrl) &&
+            ((desiredPropId && curProp !== desiredPropId) ||
+              (!desiredPropId && curClean !== desClean)),
+        );
+        await chosenPage.bringToFront().catch(() => undefined);
+        if (needGoto) {
+          this.addLog(
+            'info',
+            `Điều hướng sang Khách sạn #${desiredPropId || 'mới'}: ${desiredUrl}...`,
+          );
+          await chosenPage.goto(desiredUrl, {
+            waitUntil: 'domcontentloaded',
+            timeout: 25000,
+          });
+          await waitRendered(chosenPage, desiredPropId);
+        } else {
+          await waitRendered(chosenPage, desiredPropId);
+        }
       }
-    }
 
-    await chosenPage.bringToFront().catch(() => undefined);
-    await this.interruptibleSleep(180);
-    return { browser, page: chosenPage, cdpSession };
+      await chosenPage.bringToFront().catch(() => undefined);
+      await this.interruptibleSleep(180);
+      return { browser, page: chosenPage, cdpSession };
+    } catch (err) {
+      if (cdpSession) {
+        await cdpSession.detach().catch(() => undefined);
+      }
+      await conn.disconnect();
+      throw err;
+    }
   }
 
   private async isAgodaLoginRequired(page: Page): Promise<boolean> {
@@ -546,7 +559,7 @@ export class BeddingAuditorService {
         );
         this.state.modelsUsed = Array.from(modelSet);
         this.recomputeSummaryMetrics();
-        this.state.step = `📴 [Offline 0 Token] Đã soi ${donePhotos}/${items.length} ảnh (Nhăn: ${this.state.failCount} • Gợn: ${this.state.warnCount})...`;
+        this.state.step = `[Offline 0 Token] Đã soi ${donePhotos}/${items.length} ảnh (Nhăn: ${this.state.failCount} • Gợn: ${this.state.warnCount})...`;
         this.emitState();
       });
       return;
@@ -686,7 +699,7 @@ export class BeddingAuditorService {
                   onCongestion: ({ model, status, reason }) => {
                     this.addLog(
                       'warn',
-                      `🔌 [Vòng 1 • Lô ${batch.batchIndex + 1}/${totalBatches}] Slot ${model} (${status ?? reason}) → chuyển Key/Model khỏe...`,
+                      `[Vòng 1 • Lô ${batch.batchIndex + 1}/${totalBatches}] Slot ${model} (${status ?? reason}) — chuyển Key/Model khỏe...`,
                     );
                   },
                 },
@@ -702,7 +715,7 @@ export class BeddingAuditorService {
                 onCongestion: ({ model, status, reason }) => {
                   this.addLog(
                     'warn',
-                    `🔌 [Vòng 1 • Lô ${batch.batchIndex + 1}/${totalBatches}] Slot ${model} (${status ?? reason}) → chuyển Key/Model khỏe...`,
+                    `[Vòng 1 • Lô ${batch.batchIndex + 1}/${totalBatches}] Slot ${model} (${status ?? reason}) — chuyển Key/Model khỏe...`,
                   );
                 },
               });
@@ -752,7 +765,7 @@ export class BeddingAuditorService {
           const msg = err instanceof Error ? err.message : String(err);
           this.addLog(
             'warn',
-            `🛟 [Vòng 1 • Lô ${batch.batchIndex + 1}/${totalBatches}] Gemini nghẽn (${msg}) → kích hoạt Cứu hộ Offline 0 Token cho ${validEntries.length} ảnh.`,
+            `[Vòng 1 • Lô ${batch.batchIndex + 1}/${totalBatches}] Gemini nghẽn (${msg}) — kích hoạt Cứu hộ Offline 0 Token cho ${validEntries.length} ảnh.`,
           );
           for (const entry of validEntries) {
             const target = items[entry.globalIdx];
@@ -796,8 +809,8 @@ export class BeddingAuditorService {
       this.recomputeSummaryMetrics();
       this.state.step =
         auditMode === 'hybrid_saver'
-          ? `⚡ [Hybrid • Lô ${doneBatches}/${totalBatches}] Đã soi ${donePhotos}/${items.length} (Lọc ${hybridFilteredNonBed} ảnh không giường 0 token • Nghi ngờ: ${this.state.failCount + this.state.warnCount})...`
-          : `🔬 [Vòng 1 • Lô ${doneBatches}/${totalBatches}] Đã soi ${donePhotos}/${items.length} ảnh (Nghi ngờ: ${this.state.failCount + this.state.warnCount})...`;
+          ? `[Hybrid • Lô ${doneBatches}/${totalBatches}] Đã soi ${donePhotos}/${items.length} (Lọc ${hybridFilteredNonBed} ảnh không giường 0 token • Nghi ngờ: ${this.state.failCount + this.state.warnCount})...`
+          : `[Vòng 1 • Lô ${doneBatches}/${totalBatches}] Đã soi ${donePhotos}/${items.length} ảnh (Nghi ngờ: ${this.state.failCount + this.state.warnCount})...`;
       this.emitState();
     });
 
@@ -818,7 +831,7 @@ export class BeddingAuditorService {
     if (suspectIndices.length > 0) {
       this.addLog(
         'info',
-        `🔎 [Xác minh Vòng 2] Kiểm chứng lại ${suspectIndices.length} ảnh nghi ngờ ở độ phân giải ${isOvernight ? '1024px' : '960px'} (ưu tiên Flash đầy đủ Tier 2) để loại bỏ lỗi nhận nhầm ánh đèn vàng / độ phồng gối...`,
+        `[Xác minh Vòng 2] Kiểm chứng lại ${suspectIndices.length} ảnh nghi ngờ ở độ phân giải ${isOvernight ? '1024px' : '960px'} (ưu tiên Flash đầy đủ Tier 2) để loại bỏ lỗi nhận nhầm ánh đèn vàng / độ phồng gối...`,
       );
 
       const PASS2_BATCH_SIZE = 2;
@@ -934,7 +947,7 @@ export class BeddingAuditorService {
                     onCongestion: ({ model, status, reason }) => {
                       this.addLog(
                         'warn',
-                        `🔌 [Vòng 2 • Lô ${batch.batchIndex + 1}/${pass2Batches.length}] Slot ${model} (${status ?? reason}) → chuyển Key/Model khỏe...`,
+                        `[Vòng 2 • Lô ${batch.batchIndex + 1}/${pass2Batches.length}] Slot ${model} (${status ?? reason}) — chuyển Key/Model khỏe...`,
                       );
                     },
                   },
@@ -951,7 +964,7 @@ export class BeddingAuditorService {
                   onCongestion: ({ model, status, reason }) => {
                     this.addLog(
                       'warn',
-                      `🔌 [Vòng 2 • Lô ${batch.batchIndex + 1}/${pass2Batches.length}] Slot ${model} (${status ?? reason}) → chuyển Key/Model khỏe...`,
+                      `[Vòng 2 • Lô ${batch.batchIndex + 1}/${pass2Batches.length}] Slot ${model} (${status ?? reason}) — chuyển Key/Model khỏe...`,
                     );
                   },
                 });
@@ -990,7 +1003,7 @@ export class BeddingAuditorService {
             if (this.stopRequested) throw new Error('__STOPPED__');
             this.addLog(
               'warn',
-              `⚠️ [Vòng 2 • Lô ${batch.batchIndex + 1}/${pass2Batches.length}] giữ nguyên kết quả Vòng 1 (${
+              `[Vòng 2 • Lô ${batch.batchIndex + 1}/${pass2Batches.length}] giữ nguyên kết quả Vòng 1 (${
                 err instanceof Error ? err.message : String(err)
               }).`,
             );
@@ -1006,13 +1019,13 @@ export class BeddingAuditorService {
         this.state.loadBalanceBanner =
           this.geminiClient.getMatrixTelemetry('vision').summaryBanner;
         this.recomputeSummaryMetrics();
-        this.state.step = `🔎 [Xác minh Vòng 2] ${verifiedCount}/${suspectIndices.length} ảnh (đã minh oan ${clearedFalsePositives} ảnh phẳng đẹp)...`;
+        this.state.step = `[Xác minh Vòng 2] ${verifiedCount}/${suspectIndices.length} ảnh (đã minh oan ${clearedFalsePositives} ảnh phẳng đẹp)...`;
         this.emitState();
       });
 
       this.addLog(
         'info',
-        `🛡️ Hoàn tất Xác minh Vòng 2 trên ${suspectIndices.length} ảnh nghi ngờ: đã nâng chuẩn ${clearedFalsePositives} ảnh phẳng đẹp (bóng đèn/độ phồng gối), giữ lại ${this.state.failCount} Nhăn rõ & ${this.state.warnCount} Gợn sóng.`,
+        `Hoàn tất Xác minh Vòng 2 trên ${suspectIndices.length} ảnh nghi ngờ: đã nâng chuẩn ${clearedFalsePositives} ảnh phẳng đẹp (bóng đèn/độ phồng gối), giữ lại ${this.state.failCount} Nhăn rõ & ${this.state.warnCount} Gợn sóng.`,
       );
     }
   }
@@ -1056,7 +1069,7 @@ export class BeddingAuditorService {
       propertyId: initialPropId,
       loadBalanceBanner,
       offlineFallbackCount: 0,
-      step: '🔌 Đang kết nối Chrome Port 9222 và quét toàn bộ khối Ảnh phòng...',
+      step: 'Đang kết nối Chrome làm việc và quét toàn bộ khối Ảnh phòng...',
       progressPct: 4,
       startedAt: Date.now(),
     };
@@ -1065,15 +1078,15 @@ export class BeddingAuditorService {
         ? 'Offline 0 Token'
         : auditMode === 'hybrid_saver'
           ? 'Hybrid Tiết kiệm'
-          : 'Ma trận 6 Keys × 8 Models';
+          : 'Ma trận 6 Keys x 8 Models';
     this.addLog(
       'info',
-      `🛏️ Bắt đầu Kiểm tra Ga Giường Nhăn [${modeLabel}]${initialPropId ? ` cho KS #${initialPropId}` : ''}...`,
+      `Bắt đầu Kiểm tra Ga Giường Nhăn [${modeLabel}]${initialPropId ? ` cho KS #${initialPropId}` : ''}...`,
     );
     if (downgradedBySwitch) {
       this.addLog(
         'warn',
-        '📴 Công tắc Gemini API cho Agoda đang TẮT → tự động chuyển sang 100% Offline (SigLIP + Sharp DoG 0 Token).',
+        'Công tắc Gemini API cho Agoda đang TẮT — tự động chuyển sang 100% Offline (SigLIP + Sharp DoG 0 Token).',
       );
     }
     this.emitState();
@@ -1105,10 +1118,12 @@ export class BeddingAuditorService {
         extractAgodaPropertyId(this.state.agodaUrl) || this.state.propertyId;
 
       if (await this.isAgodaLoginRequired(session.page)) {
+        await session.page.bringToFront().catch(() => undefined);
+        this.chrome9222.focusWindowByPort(this.chrome9222.getActiveDebugPort());
         this.state.status = 'login_required';
         this.state.step =
-          'Vui lòng đăng nhập portal.agoda.com trên Chrome rồi bấm Quét lại.';
-        this.addLog('warn', '🔐 Trang Agoda yêu cầu đăng nhập.');
+          'Đã mở cửa sổ Chrome làm việc. Vui lòng đăng nhập tài khoản Agoda Extranet trên cửa sổ vừa hiện ra rồi bấm Quét lại.';
+        this.addLog('warn', this.state.step);
         this.emitState();
         return;
       }
@@ -1117,7 +1132,7 @@ export class BeddingAuditorService {
       this.state.hotelTitle = hotelTitle;
       this.state.progressPct = 10;
       this.state.step =
-        '📜 Đang cuộn từng bước 450px thu thập toàn bộ Ảnh phòng & Hạng phòng (bỏ qua Ảnh cơ sở lưu trú)...';
+        'Đang cuộn từng bước 450px thu thập toàn bộ Ảnh phòng và Hạng phòng (bỏ qua Ảnh cơ sở lưu trú)...';
       this.emitState();
 
       const { roomSections, items } = await this.scanRoomSectionsForAudit(
@@ -1148,7 +1163,7 @@ export class BeddingAuditorService {
           'Không tìm thấy ảnh nào trong mục Ảnh phòng / Hạng phòng bên dưới.';
         this.addLog(
           'warn',
-          '⚠️ Không phát hiện ảnh trong mục Ảnh phòng trên trang Agoda này.',
+          'Không phát hiện ảnh trong mục Ảnh phòng trên trang Agoda này.',
         );
         this.emitState();
         return;
@@ -1158,8 +1173,8 @@ export class BeddingAuditorService {
       this.state.progressPct = 15;
       this.state.step =
         auditMode === 'offline_only'
-          ? `📴 Đã gom ${items.length} ảnh từ ${roomSections.length} khối phòng. Đang chạy phân tích Offline 0 Token (640px)...`
-          : `🔬 Đã gom ${items.length} ảnh từ ${roomSections.length} khối phòng. Đang tải 640px & soi ga giường qua Ma trận 6 Keys...`;
+          ? `Đã gom ${items.length} ảnh từ ${roomSections.length} khối phòng. Đang chạy phân tích Offline 0 Token (640px)...`
+          : `Đã gom ${items.length} ảnh từ ${roomSections.length} khối phòng. Đang tải 640px và soi ga giường qua Ma trận 6 Keys...`;
       this.emitState();
 
       const signal =
@@ -1180,7 +1195,7 @@ export class BeddingAuditorService {
       this.state.elapsedMs = this.state.completedAt - this.state.startedAt;
       const elapsedSec = (this.state.elapsedMs / 1000).toFixed(1);
 
-      this.state.step = `✅ Hoàn tất trong ${elapsedSec}s! Nhăn rõ: ${this.state.failCount} | Gợn sóng: ${this.state.warnCount} | Đạt chuẩn phẳng: ${this.state.passCount} | Không gian khác: ${this.state.notBedroomCount}.`;
+      this.state.step = `Hoàn tất trong ${elapsedSec}s! Nhăn rõ: ${this.state.failCount} | Gợn sóng: ${this.state.warnCount} | Đạt chuẩn phẳng: ${this.state.passCount} | Không gian khác: ${this.state.notBedroomCount}.`;
       this.addLog('success', this.state.step);
 
       this.activityLog?.record({
@@ -1229,7 +1244,7 @@ export class BeddingAuditorService {
           ? this.state.completedAt - this.state.startedAt
           : undefined;
       this.state.step = `Lỗi kiểm tra ga giường: ${msg}`;
-      this.addLog('error', `❌ ${msg}`);
+      this.addLog('error', msg);
       this.emitState();
     } finally {
       if (session) {
@@ -1270,7 +1285,7 @@ export class BeddingAuditorService {
     this.recomputeSummaryMetrics();
     this.addLog(
       'info',
-      `✅ Duyệt tay Đạt chuẩn phẳng: ${target.roomBaseName} • Ảnh #${target.indexInRoom}`,
+      `Duyệt tay Đạt chuẩn phẳng: ${target.roomBaseName} • Ảnh #${target.indexInRoom}`,
     );
     this.emitState();
     return this.getState();
@@ -1370,7 +1385,7 @@ export class BeddingAuditorService {
     const prevStatus = this.state.status;
     this.stopRequested = false;
     this.state.status = 'selecting';
-    this.state.step = `☑️ [An toàn] Đang định vị & tích đúng ${targetKeys.size} ảnh lỗi trên Chrome Agoda...`;
+    this.state.step = `[An toàn] Đang định vị và tích đúng ${targetKeys.size} ảnh lỗi trên Chrome Agoda...`;
     this.emitState();
 
     let session: {
@@ -1387,8 +1402,10 @@ export class BeddingAuditorService {
       });
 
       if (await this.isAgodaLoginRequired(session.page)) {
+        await session.page.bringToFront().catch(() => undefined);
+        this.chrome9222.focusWindowByPort(this.chrome9222.getActiveDebugPort());
         throw new BadRequestException(
-          'Phiên Agoda Extranet đã hết hạn đăng nhập. Vui lòng đăng nhập lại trên Chrome.',
+          'Đã mở cửa sổ Chrome làm việc. Vui lòng đăng nhập tài khoản Agoda Extranet trên cửa sổ vừa hiện ra rồi bấm Quét lại.',
         );
       }
 
@@ -1808,7 +1825,7 @@ export class BeddingAuditorService {
         await this.clearAgodaBottomSelectionBar(session.page);
         await session.page.bringToFront().catch(() => undefined);
 
-        const warnMsg = `⚠️ Phát hiện Agoda tích chọn ${actualSelected} ảnh (vượt quá giới hạn ${targetKeys.size} ảnh mục tiêu) — Hệ thống đã TỰ ĐỘNG HỦY CHỌN VỀ 0 để bảo vệ an toàn dữ liệu!`;
+        const warnMsg = `Phát hiện Agoda tích chọn ${actualSelected} ảnh (vượt quá giới hạn ${targetKeys.size} ảnh mục tiêu) — Hệ thống đã tự động hủy chọn về 0 để bảo vệ an toàn dữ liệu.`;
         this.state.status = prevStatus === 'selecting' ? 'ready' : prevStatus;
         this.state.lastSelectedOnAgodaCount = 0;
         this.state.step = warnMsg;
@@ -1837,8 +1854,8 @@ export class BeddingAuditorService {
 
       const ok = actualSelected === targetKeys.size;
       const msg = ok
-        ? `✅ Đã tích chọn chính xác ${actualSelected}/${targetKeys.size} ảnh lỗi trên Agoda Extranet. Chrome đã được đưa lên trước để bạn kiểm tra.`
-        : `☑️ Đã tích chọn ${actualSelected}/${targetKeys.size} ảnh trên Agoda${
+        ? `Đã tích chọn chính xác ${actualSelected}/${targetKeys.size} ảnh lỗi trên Agoda Extranet. Chrome đã được đưa lên trước để bạn kiểm tra.`
+        : `Đã tích chọn ${actualSelected}/${targetKeys.size} ảnh trên Agoda${
             notFoundCount > 0 ? ` (không thấy ${notFoundCount} ảnh trên DOM)` : ''
           }.`;
 
@@ -1892,7 +1909,7 @@ export class BeddingAuditorService {
     const prevStatus = this.state.status;
     this.stopRequested = false;
     this.state.status = 'exporting';
-    this.state.step = `📥 Đang tải ${targets.length} ảnh ga nhăn chất lượng cao để xuất sang Bước 3...`;
+    this.state.step = `Đang tải ${targets.length} ảnh ga nhăn chất lượng cao để xuất sang Bước 3...`;
     this.emitState();
 
     const safeProp =
@@ -1980,8 +1997,8 @@ export class BeddingAuditorService {
       this.state.status = prevStatus === 'exporting' ? 'ready' : prevStatus;
       this.state.lastExportDir = outputDir;
       this.state.lastExportCount = exportedCount;
-      this.state.step = `📥 ${message}`;
-      this.addLog('success', `📥 ${message}`);
+      this.state.step = message;
+      this.addLog('success', message);
       this.emitState();
 
       return {

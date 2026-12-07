@@ -35,10 +35,12 @@ import {
   getGeminiConfig,
   launchAgodaWorkingChrome,
   rankAgodaSection,
+  restartAgodaWorkingChrome,
   startAgodaApplyOrder,
   startAgodaScanAndRank,
   stopAgodaSorterJob,
 } from '../services/api';
+import { BENTO_UI_MASTER_CONFIG } from '../config/bentoUiMasterConfig';
 import {
   AgodaCdpStatus,
   AgodaPhotoItem,
@@ -325,6 +327,7 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
   const [selectedTabId, setSelectedTabId] = useState('');
   const [checkingCdp, setCheckingCdp] = useState(false);
   const [launchingChrome, setLaunchingChrome] = useState(false);
+  const [restartingChrome, setRestartingChrome] = useState(false);
 
   const [agodaUrl, setAgodaUrl] = useState(() => {
     try {
@@ -617,13 +620,13 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
   const handleCheckCdp = async () => {
     setCheckingCdp(true);
     try {
-      const next = await checkAgodaSorterCdp(cdpUrl, selectedTabId);
+      const next = await checkAgodaSorterCdp(cdp.cdpUrl || cdpUrl, selectedTabId);
       setCdp(next);
       if (next.selectedTab) setSelectedTabId(next.selectedTab.id);
     } catch (err) {
       onNotify(
         'error',
-        err instanceof Error ? err.message : 'Lỗi kiểm tra Chrome Port 9222.',
+        err instanceof Error ? err.message : 'Lỗi kiểm tra cổng Chrome làm việc.',
       );
     } finally {
       setCheckingCdp(false);
@@ -635,34 +638,78 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
     try {
       const targetUrl = agodaUrl.trim() || 'https://portal.agoda.com/';
       const next = await launchAgodaWorkingChrome(
-        cdpUrl,
+        cdp.cdpUrl || cdpUrl,
         agodaUrl.trim() || undefined,
         targetUrl,
       );
       setCdp(next);
       if (next.selectedTab) setSelectedTabId(next.selectedTab.id);
       const hwndVal = next.hwnd || next.mainWindowHandle;
+      const activePort = next.port || 9222;
       if (next.ok !== false && next.connected && hwndVal && next.pid) {
         onNotify(
           'success',
-          `Chrome Port 9222 thật đã sẵn sàng (PID=${next.pid}, HWND=${hwndVal})! Đăng nhập Agoda Extranet 1 lần nếu cần.`,
+          `Chrome cổng ${activePort} đã sẵn sàng (PID=${next.pid}, HWND=${hwndVal}). Đăng nhập Agoda Extranet 1 lần nếu cần.`,
         );
       } else {
         onNotify(
           next.isGhostProcess || next.reason === 'hidden_or_headless_process'
             ? 'error'
             : 'warning',
-          next.message || 'Không phát hiện cửa sổ Chrome thật trên cổng 9222.',
+          stripEmojis(next.message || '') ||
+            `Không phát hiện cửa sổ Chrome thật trên cổng ${activePort}.`,
         );
       }
     } catch (err) {
-      await checkAgodaSorterCdp(cdpUrl, selectedTabId).then(setCdp).catch(() => undefined);
+      await checkAgodaSorterCdp(cdp.cdpUrl || cdpUrl, selectedTabId)
+        .then(setCdp)
+        .catch(() => undefined);
       onNotify(
         'error',
         err instanceof Error ? err.message : 'Không mở được Chrome làm việc.',
       );
     } finally {
       setLaunchingChrome(false);
+    }
+  };
+
+  const handleRestartChrome = async () => {
+    setRestartingChrome(true);
+    try {
+      const targetUrl = agodaUrl.trim() || 'https://portal.agoda.com/';
+      const next = await restartAgodaWorkingChrome(
+        cdp.cdpUrl || cdpUrl,
+        agodaUrl.trim() || undefined,
+        targetUrl,
+      );
+      setCdp(next);
+      if (next.selectedTab) setSelectedTabId(next.selectedTab.id);
+      const hwndVal = next.hwnd || next.mainWindowHandle;
+      const activePort = next.port || 9222;
+      if (next.ok !== false && next.connected && hwndVal && next.pid) {
+        onNotify(
+          'success',
+          `Đã khởi động lại Chrome làm việc cổng ${activePort} (PID=${next.pid}, HWND=${hwndVal}).`,
+        );
+      } else {
+        onNotify(
+          'warning',
+          stripEmojis(next.message || '') ||
+            `Chưa xác minh được cửa sổ Chrome sau khi khởi động lại trên cổng ${activePort}.`,
+        );
+      }
+    } catch (err) {
+      await checkAgodaSorterCdp(cdp.cdpUrl || cdpUrl, selectedTabId)
+        .then(setCdp)
+        .catch(() => undefined);
+      onNotify(
+        'error',
+        err instanceof Error
+          ? err.message
+          : 'Không khởi động lại được Chrome làm việc.',
+      );
+    } finally {
+      setRestartingChrome(false);
     }
   };
 
@@ -1121,9 +1168,10 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
             <div className="flex items-start gap-2.5 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-[15px] text-amber-950">
               <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
               <div>
-                <p className="font-bold">Cần đăng nhập Agoda Extranet trên Chrome Port 9222</p>
+                <p className="font-bold">Cần đăng nhập Agoda Extranet trên cửa sổ Chrome làm việc</p>
                 <p className="mt-0.5 text-[14px] text-amber-900">
-                  Vui lòng đăng nhập tài khoản Agoda 1 lần ngay trong cửa sổ Chrome làm việc, mở trang <b>Quản lý Ảnh &rarr; Mọi ảnh</b> rồi bấm lại nút <b>1. Quét &amp; Phân tích thứ tự bằng AI</b>.
+                  {sorterState.step ||
+                    'Đã mở cửa sổ Chrome làm việc. Vui lòng đăng nhập tài khoản Agoda Extranet trên cửa sổ vừa hiện ra rồi bấm Quét lại.'}
                 </p>
               </div>
             </div>
@@ -1155,52 +1203,67 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
             </div>
 
             <div className="space-y-2">
-              <span
-                className={`inline-flex w-full items-center gap-2 rounded-2xl border px-3.5 py-2.5 text-[14px] font-semibold ${
+              <div
+                className={`flex w-full items-start gap-2.5 rounded-2xl border px-3.5 py-2.5 text-[13.5px] font-semibold leading-snug ${
                   cdp.connected && (cdp.hwnd || cdp.mainWindowHandle)
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                     : cdp.isGhostProcess ||
                         cdp.reason === 'hidden_or_headless_process'
-                      ? 'border-rose-200 bg-rose-50 text-rose-700'
-                      : 'border-amber-200 bg-amber-50 text-amber-800'
+                      ? 'border-rose-200 bg-rose-50 text-rose-800'
+                      : 'border-amber-200 bg-amber-50 text-amber-900'
                 }`}
               >
-                <Chrome className="h-4 w-4 shrink-0" />
-                <span className="truncate">
+                <Chrome className="mt-0.5 h-4 w-4 shrink-0" />
+                <span className="min-w-0 flex-1 whitespace-normal break-words">
                   {cdp.connected && (cdp.hwnd || cdp.mainWindowHandle)
-                    ? `CDP 9222 OK (${cdp.agodaTabs.length} tab Agoda)`
-                    : cdp.isGhostProcess ||
-                        cdp.reason === 'hidden_or_headless_process'
-                      ? stripEmojis(cdp.message || '')
-                      : 'Chưa nối Chrome 9222'}
+                    ? `Chrome cổng ${cdp.port || 9222} sẵn sàng (${cdp.agodaTabs.length} tab Agoda)`
+                    : stripEmojis(cdp.message || '') ||
+                      BENTO_UI_MASTER_CONFIG.modules.agoda.chromeNotConnected}
                 </span>
-              </span>
+              </div>
+
+              <button
+                type="button"
+                disabled={launchingChrome || restartingChrome || isBusy}
+                onClick={handleLaunchChrome}
+                className="bento-btn-dark h-11 w-full px-3 text-[14px] cursor-pointer disabled:opacity-50"
+              >
+                {launchingChrome ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Chrome className="h-4 w-4" />
+                )}
+                {BENTO_UI_MASTER_CONFIG.modules.agoda.openChromeLabel}
+              </button>
 
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  disabled={launchingChrome || isBusy}
-                  onClick={handleLaunchChrome}
-                  className="bento-btn-dark h-11 px-3 text-[14px] cursor-pointer disabled:opacity-50"
+                  disabled={checkingCdp || restartingChrome || isBusy}
+                  onClick={handleCheckCdp}
+                  className="bento-btn-secondary h-11 px-3 text-[13.5px] cursor-pointer disabled:opacity-50"
                 >
-                  {launchingChrome ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Chrome className="h-4 w-4" />
-                  )}
-                  Mở Chrome
+                  <RefreshCw
+                    className={`h-4 w-4 shrink-0 ${checkingCdp ? 'animate-spin' : ''}`}
+                  />
+                  <span>{BENTO_UI_MASTER_CONFIG.modules.agoda.checkChromeLabel}</span>
                 </button>
 
                 <button
                   type="button"
-                  disabled={checkingCdp || isBusy}
-                  onClick={handleCheckCdp}
-                  className="bento-btn-secondary h-11 px-3 text-[14px] cursor-pointer"
+                  disabled={restartingChrome || launchingChrome || isBusy}
+                  onClick={handleRestartChrome}
+                  title="Thu hồi phiên Chrome làm việc hiện tại và khởi động lại sạch sẽ"
+                  className="bento-btn-secondary h-11 px-2.5 text-[13px] cursor-pointer disabled:opacity-50"
                 >
-                  <RefreshCw
-                    className={`h-4 w-4 ${checkingCdp ? 'animate-spin' : ''}`}
-                  />
-                  Kiểm tra
+                  {restartingChrome ? (
+                    <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                  ) : (
+                    <RotateCcw className="h-4 w-4 shrink-0" />
+                  )}
+                  <span className="whitespace-nowrap">
+                    {BENTO_UI_MASTER_CONFIG.modules.agoda.restartChromeLabel}
+                  </span>
                 </button>
               </div>
             </div>
@@ -1927,8 +1990,10 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
           onGeminiApiKeyChange={setGeminiApiKey}
           launchingChrome={launchingChrome}
           checkingCdp={checkingCdp}
+          restartingChrome={restartingChrome}
           onLaunchChrome={handleLaunchChrome}
           onCheckCdp={handleCheckCdp}
+          onRestartChrome={handleRestartChrome}
           onCaptureActiveAgodaTab={handleCaptureActiveAgodaTab}
           onNotify={onNotify}
           onGoToGoogleFlow={onGoToGoogleFlow}

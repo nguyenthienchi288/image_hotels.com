@@ -81,6 +81,10 @@ export const BENTO_UI_MASTER_CONFIG = {
       captureTabLabel: 'Lấy link đang mở',
       analyzeCta: 'Quét & Phân tích thứ tự',
       propertyLabel: 'Mã chỗ nghỉ (Property ID)',
+      openChromeLabel: 'Mở Chrome',
+      checkChromeLabel: 'Kiểm tra',
+      restartChromeLabel: 'Khởi động lại Chrome',
+      chromeNotConnected: 'Chưa kết nối Chrome làm việc',
     },
     mediaHub: {
       title: 'Kho Media & Xuất bản OTA',

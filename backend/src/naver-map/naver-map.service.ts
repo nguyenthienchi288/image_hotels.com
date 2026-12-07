@@ -9,7 +9,7 @@ import axios from 'axios';
 import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
-import { Browser, chromium, Frame, Page, Response as PwResponse } from 'playwright';
+import { Browser, Frame, Page, Response as PwResponse } from 'playwright';
 import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
 import { AiHubService } from '../ai-hub/ai-hub.service';
@@ -232,8 +232,7 @@ export class NaverMapService {
   }
 
   private normalizeCdpUrl(raw?: string): string {
-    const clean = (raw || 'http://127.0.0.1:9222').trim().replace(/\/+$/, '');
-    return clean || 'http://127.0.0.1:9222';
+    return this.chrome9222.resolveEffectiveCdpUrl(raw);
   }
 
   private formatTime(): string {
@@ -575,12 +574,11 @@ export class NaverMapService {
         isHeadless: false,
         bounds: null,
         tabsCount: 0,
-        cdpUrl,
+        cdpUrl: v.cdpUrl,
         allTabsCount: 0,
         naverTabs: [],
         googleTabs: [],
-        message:
-          'Chưa phát hiện cổng Chrome 9222 (sẽ tự khởi chạy khi bấm Mở hoặc Bắt đầu)',
+        message: `Chưa phát hiện cửa sổ Chrome trên cổng ${v.port} (sẽ tự khởi chạy khi bấm Mở hoặc Bắt đầu).`,
       };
       this.cdpState = status;
       this.gateway.emitCdp(status);
@@ -602,14 +600,14 @@ export class NaverMapService {
         bounds: v.bounds,
         activeUrl: v.activeUrl,
         tabsCount: v.tabsCount,
-        cdpUrl,
+        cdpUrl: v.cdpUrl,
         allTabsCount: v.allTabsCount,
         naverTabs,
         googleTabs,
         message:
           v.errorDetail ||
           v.message ||
-          'Cổng Chrome 9222 đang bị tiến trình ẩn/HeadlessChrome chiếm dụng. Hãy bấm Mở để dọn và mở lại cửa sổ thật.',
+          `Cổng Chrome ${v.port} đang bị tiến trình ẩn hoặc không phản hồi CDP. Hãy bấm Mở để dọn và mở lại cửa sổ thật.`,
       };
       this.cdpState = status;
       this.gateway.emitCdp(status);
@@ -631,14 +629,14 @@ export class NaverMapService {
       bounds: v.bounds,
       activeUrl: v.activeUrl,
       tabsCount: v.allTabsCount,
-      cdpUrl,
+      cdpUrl: v.cdpUrl,
       allTabsCount: v.allTabsCount,
       naverTabs,
       googleTabs,
       message:
         mapTabsCount > 0
-          ? `Đã kết nối Chrome 9222 thật (PID=${v.pid}, HWND=${v.hwnd} • ${googleTabs.length} tab Google Maps • ${naverTabs.length} tab Naver Map)`
-          : `Đã kết nối Chrome 9222 thật (PID=${v.pid}, HWND=${v.hwnd} • ${v.allTabsCount} tab đang mở)`,
+          ? `Đã kết nối Chrome cổng ${v.port} thật (PID=${v.pid}, HWND=${v.hwnd}, ${googleTabs.length} tab Google Maps, ${naverTabs.length} tab Naver Map)`
+          : `Đã kết nối Chrome cổng ${v.port} thật (PID=${v.pid}, HWND=${v.hwnd}, ${v.allTabsCount} tab đang mở)`,
     };
     this.cdpState = status;
     this.gateway.emitCdp(status);
@@ -655,7 +653,7 @@ export class NaverMapService {
       (mapProvider === 'google'
         ? 'https://www.google.com/maps?hl=en'
         : 'https://map.naver.com');
-    await this.chrome9222.openOrFocusChrome9222(startUrl, {
+    const launched = await this.chrome9222.openOrFocusChrome9222(startUrl, {
       cdpUrl,
       preferredUrlMatcher: (u) =>
         mapProvider === 'google'
@@ -664,7 +662,9 @@ export class NaverMapService {
       onLog: (level, msg) => this.addLog(level, msg),
     });
 
-    return this.checkCdpStatus(cdpUrl);
+    return this.checkCdpStatus(
+      launched.cdpUrl || this.chrome9222.getActiveCdpUrl(),
+    );
   }
 
   async openNaverMapOnChrome(
@@ -680,49 +680,47 @@ export class NaverMapService {
     cdpUrl: string,
     requireExistingNaverTab: boolean,
   ): Promise<{ browser: Browser; page: Page }> {
-    await this.ensureChrome9222Running(cdpUrl);
+    const ensured = await this.ensureChrome9222Running(cdpUrl);
+    const conn = await this.chrome9222.connectCdpBrowser({
+      cdpUrl: ensured.cdpUrl,
+      autoHeal: false,
+      timeoutMs: 30000,
+    });
+    const browser = conn.browser;
 
-    let browser: Browser;
     try {
-      browser = await chromium.connectOverCDP(cdpUrl, { timeout: 6000 });
+      const contexts = browser.contexts();
+      const pages = contexts.flatMap((c) => c.pages());
+      const naverPages = pages.filter((p) => this.isNaverMapUrl(p.url()));
+
+      if (naverPages.length > 0) {
+        const activeNaver =
+          naverPages.find((p) => /\/p\/(search|entry)/i.test(p.url())) ||
+          naverPages[0];
+        await activeNaver.bringToFront().catch(() => undefined);
+        return { browser, page: activeNaver };
+      }
+
+      if (requireExistingNaverTab) {
+        throw new BadRequestException(
+          'Chế độ 2 yêu cầu đang mở sẵn tab https://map.naver.com trên Chrome làm việc (hoặc dán trực tiếp link danh mục Naver Map).',
+        );
+      }
+
+      const ctx = contexts[0];
+      if (!ctx) {
+        throw new BadRequestException(
+          'Chrome làm việc chưa có browser context hợp lệ.',
+        );
+      }
+
+      const page = await ctx.newPage();
+      await page.bringToFront().catch(() => undefined);
+      return { browser, page };
     } catch (err) {
-      throw new BadRequestException(
-        `Không kết nối được Chrome CDP (${cdpUrl}): ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
+      await conn.disconnect();
+      throw err;
     }
-
-    const contexts = browser.contexts();
-    const pages = contexts.flatMap((c) => c.pages());
-    const naverPages = pages.filter((p) => this.isNaverMapUrl(p.url()));
-
-    if (naverPages.length > 0) {
-      const activeNaver =
-        naverPages.find((p) => /\/p\/(search|entry)/i.test(p.url())) ||
-        naverPages[0];
-      await activeNaver.bringToFront().catch(() => undefined);
-      return { browser, page: activeNaver };
-    }
-
-    if (requireExistingNaverTab) {
-      await browser.close().catch(() => undefined);
-      throw new BadRequestException(
-        'Chế độ 2 yêu cầu đang mở sẵn tab https://map.naver.com trên Chrome 9222 (hoặc dán trực tiếp link danh mục Naver Map).',
-      );
-    }
-
-    const ctx = contexts[0];
-    if (!ctx) {
-      await browser.close().catch(() => undefined);
-      throw new BadRequestException(
-        'Chrome 9222 chưa có browser context hợp lệ.',
-      );
-    }
-
-    const page = await ctx.newPage();
-    await page.bringToFront().catch(() => undefined);
-    return { browser, page };
   }
 
   // ==================== RESOLVE BUILDING ORIGIN & COORDS ====================
@@ -961,7 +959,12 @@ export class NaverMapService {
 
       if (cdp.connected) {
         try {
-          browser = await chromium.connectOverCDP(cdpUrl, { timeout: 5000 });
+          const conn = await this.chrome9222.connectCdpBrowser({
+            cdpUrl: cdp.cdpUrl,
+            autoHeal: false,
+            timeoutMs: 30000,
+          });
+          browser = conn.browser;
           const pages = browser.contexts().flatMap((c) => c.pages());
           mapPage = pages.find((p) => this.isNaverMapUrl(p.url()));
           if (!mapPage && browser.contexts()[0]) {
@@ -978,7 +981,7 @@ export class NaverMapService {
             origin = await this.resolveBuildingCoordinates(refInput, mapPage);
           }
         } catch {
-          // ignore cdp helper error
+          // Bỏ qua lỗi kết nối phụ trợ CDP
         }
       }
 

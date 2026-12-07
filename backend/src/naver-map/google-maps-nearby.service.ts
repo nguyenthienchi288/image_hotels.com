@@ -1431,12 +1431,28 @@ export class GoogleMapsNearbyService {
         mapPage = await isolatedCtx.newPage();
         detailPage = await isolatedCtx.newPage();
       } else {
-        const cleanCdp = normalizeCdpUrl(params.cdpUrl);
-        await this.chrome9222.assertRealChrome9222Ready(cleanCdp);
-        cdpBrowser = await chromium.connectOverCDP(cleanCdp, { timeout: 6000 });
+        const cleanCdp = this.chrome9222.resolveEffectiveCdpUrl(params.cdpUrl);
+        const healthyStatus = await this.chrome9222.ensureHealthyBrowser(
+          params.rawDirectUrl && this.isGoogleMapsUrl(params.rawDirectUrl)
+            ? this.ensureHlEnUrl(params.rawDirectUrl)
+            : 'https://www.google.com/maps?hl=en',
+          {
+            cdpUrl: cleanCdp,
+            preferredUrlMatcher: (u) => this.isGoogleMapsUrl(u),
+            onLog: (lvl, msg) => callbacks.addLog(lvl, msg),
+          },
+        );
+        const conn = await this.chrome9222.connectCdpBrowser({
+          cdpUrl: healthyStatus.cdpUrl,
+          autoHeal: false,
+          timeoutMs: 30000,
+        });
+        cdpBrowser = conn.browser;
         const ctx = cdpBrowser.contexts()[0];
         if (!ctx) {
-          throw new BadRequestException('Chrome Port 9222 không có context hợp lệ.');
+          throw new BadRequestException(
+            `Chrome cổng ${healthyStatus.port} không có context hợp lệ.`,
+          );
         }
         const pages = cdpBrowser.contexts().flatMap((c) => c.pages());
         if (params.rawDirectUrl && this.isGoogleMapsUrl(params.rawDirectUrl)) {
@@ -1452,7 +1468,7 @@ export class GoogleMapsNearbyService {
             pages.find((p) => !p.isClosed() && this.isGoogleMapsUrl(p.url())) || null;
           if (!mapPage) {
             throw new BadRequestException(
-              'Không thấy tab google.com/maps nào đang mở trên Chrome 9222 (hoặc hãy dán link danh mục Google Maps).',
+              `Không thấy tab google.com/maps nào đang mở trên Chrome cổng ${healthyStatus.port} (hoặc hãy dán link danh mục Google Maps).`,
             );
           }
         }

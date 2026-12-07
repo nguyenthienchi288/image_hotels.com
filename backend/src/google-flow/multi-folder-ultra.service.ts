@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
-import { Browser, Page, chromium } from 'playwright';
+import { Browser, Page } from 'playwright';
 import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
 import { AiHubService } from '../ai-hub/ai-hub.service';
@@ -197,8 +197,7 @@ export class MultiFolderUltraService {
   }
 
   private normalizeCdpUrl(raw?: string): string {
-    const clean = (raw || 'http://127.0.0.1:9222').trim().replace(/\/+$/, '');
-    return clean || 'http://127.0.0.1:9222';
+    return this.chrome9222.resolveEffectiveCdpUrl(raw);
   }
 
   private isFlowUrl(url: string): boolean {
@@ -299,55 +298,61 @@ export class MultiFolderUltraService {
     targetTabId?: string,
   ): Promise<{ browser: Browser; page: Page }> {
     const cleanUrl = this.normalizeCdpUrl(cdpUrl);
-    await this.chrome9222.assertRealChrome9222Ready(cleanUrl);
-    let browser: Browser;
+    const healthyStatus = await this.chrome9222.ensureHealthyBrowser(
+      'https://flow.google.com',
+      {
+        cdpUrl: cleanUrl,
+        preferredUrlMatcher: (u) => this.isFlowUrl(u),
+      },
+    );
+    const conn = await this.chrome9222.connectCdpBrowser({
+      cdpUrl: healthyStatus.cdpUrl,
+      autoHeal: false,
+      timeoutMs: 30000,
+    });
+    const browser = conn.browser;
+
     try {
-      browser = await chromium.connectOverCDP(cleanUrl, { timeout: 6000 });
-    } catch (err) {
-      throw new BadRequestException(
-        `Không kết nối được Chrome CDP (${cleanUrl}). Hãy mở Chrome làm việc ở Port 9222. (${
-          err instanceof Error ? err.message : String(err)
-        })`,
-      );
-    }
+      const pages = browser.contexts().flatMap((ctx) => ctx.pages());
+      let chosenPage: Page | undefined;
 
-    const pages = browser.contexts().flatMap((ctx) => ctx.pages());
-    let chosenPage: Page | undefined;
-
-    if (targetTabId) {
-      for (const p of pages) {
-        if (!this.isFlowUrl(p.url())) continue;
-        try {
-          const cdp = await p.context().newCDPSession(p);
-          const info = (await (cdp as any).send('Target.getTargetInfo')) as {
-            targetInfo?: { targetId?: string };
-          };
-          await cdp.detach().catch(() => undefined);
-          if (info?.targetInfo?.targetId === targetTabId) {
-            chosenPage = p;
-            break;
+      if (targetTabId) {
+        for (const p of pages) {
+          if (!this.isFlowUrl(p.url())) continue;
+          try {
+            const cdp = await p.context().newCDPSession(p);
+            const info = (await (cdp as any).send('Target.getTargetInfo')) as {
+              targetInfo?: { targetId?: string };
+            };
+            await cdp.detach().catch(() => undefined);
+            if (info?.targetInfo?.targetId === targetTabId) {
+              chosenPage = p;
+              break;
+            }
+          } catch {
+            // Bỏ qua nếu không lấy được targetId
           }
-        } catch {
-          // ignore
         }
       }
-    }
 
-    if (!chosenPage) {
-      chosenPage = pages.find((p) => this.isFlowUrl(p.url()));
-    }
+      if (!chosenPage) {
+        chosenPage = pages.find((p) => this.isFlowUrl(p.url()));
+      }
 
-    if (!chosenPage) {
-      await browser.close().catch(() => undefined);
-      throw new BadRequestException(
-        'Không tìm thấy tab Google Flow đang mở trên Chrome Port 9222.',
-      );
+      if (!chosenPage) {
+        throw new BadRequestException(
+          `Không tìm thấy tab Google Flow đang mở trên Chrome cổng ${healthyStatus.port}.`,
+        );
+      }
+      return { browser, page: chosenPage };
+    } catch (err) {
+      await conn.disconnect();
+      throw err;
     }
-    return { browser, page: chosenPage };
   }
 
   /**
-   * Reads the currently open Flow tab URL on Chrome Port 9222 for 1-click capture.
+   * Reads the currently open Flow tab URL on Chrome working port for 1-click capture.
    */
   async getActiveUrl(
     cdpUrl?: string,
@@ -358,7 +363,10 @@ export class MultiFolderUltraService {
       return {
         connected: false,
         url: '',
-        title: v.errorDetail || v.message || 'Chrome 9222 chua san sang hoac dang chay an.',
+        title:
+          v.errorDetail ||
+          v.message ||
+          'Chrome làm việc chưa sẵn sàng hoặc đang chạy ẩn.',
         isCollection: false,
         isEdit: false,
       };

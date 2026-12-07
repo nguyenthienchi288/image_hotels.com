@@ -9,7 +9,7 @@ import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { Browser, chromium, Locator, Page } from 'playwright';
+import { Browser, Locator, Page } from 'playwright';
 import { ActivityLogService } from '../activity-log/activity-log.service';
 import { Chrome9222ManagerService } from '../common/chrome-9222-manager.service';
 import {
@@ -320,8 +320,7 @@ export class GoogleFlowService {
   }
 
   private normalizeCdpUrl(raw?: string): string {
-    const clean = (raw || 'http://127.0.0.1:9222').trim().replace(/\/+$/, '');
-    return clean || 'http://127.0.0.1:9222';
+    return this.chrome9222.resolveEffectiveCdpUrl(raw);
   }
 
   private isFlowUrl(url: string): boolean {
@@ -380,10 +379,10 @@ export class GoogleFlowService {
         isHeadless: false,
         bounds: null,
         tabsCount: 0,
-        cdpUrl,
+        cdpUrl: v.cdpUrl,
         flowTabs: [],
         allTabsCount: 0,
-        message: 'Chưa phát hiện cổng kết nối Chrome (9222)',
+        message: `Chưa phát hiện cửa sổ Chrome làm việc trên cổng ${v.port}.`,
       };
       this.cdpState = res;
       this.gateway.emitCdp(res);
@@ -426,14 +425,14 @@ export class GoogleFlowService {
         bounds: v.bounds,
         activeUrl: v.activeUrl,
         tabsCount: v.tabsCount,
-        cdpUrl,
+        cdpUrl: v.cdpUrl,
         flowTabs,
         allTabsCount: v.allTabsCount,
         selectedTab,
         message:
           v.errorDetail ||
           v.message ||
-          'Cổng Chrome 9222 đang bị tiến trình ẩn hoặc HeadlessChrome chiếm dụng (không có cửa sổ hiển thị). Hãy bấm "Mở Chrome làm việc" để dọn và mở lại cửa sổ thật.',
+          `Cổng Chrome ${v.port} đang bị tiến trình ẩn hoặc không phản hồi CDP. Hệ thống sẽ tự động thu hồi khi chạy hoặc bấm "Mở Chrome".`,
       };
       this.cdpState = res;
       this.gateway.emitCdp(res);
@@ -454,13 +453,13 @@ export class GoogleFlowService {
       bounds: v.bounds,
       activeUrl: v.activeUrl,
       tabsCount: v.allTabsCount,
-      cdpUrl,
+      cdpUrl: v.cdpUrl,
       flowTabs,
       allTabsCount: v.allTabsCount,
       selectedTab,
       message: selectedTab
-        ? `Đã gắn vào Chrome thật (PID=${v.pid}, HWND=${v.hwnd} • ${flowTabs.length} tab Google Flow)`
-        : `Chrome đang mở (PID=${v.pid}, HWND=${v.hwnd} • ${v.allTabsCount} tab) nhưng chưa thấy tab flow.google.com`,
+        ? `Đã gắn vào Chrome cổng ${v.port} thật (PID=${v.pid}, HWND=${v.hwnd}, ${flowTabs.length} tab Google Flow)`
+        : `Chrome cổng ${v.port} đang mở (PID=${v.pid}, HWND=${v.hwnd}, ${v.allTabsCount} tab) nhưng chưa thấy tab flow.google.com`,
     };
     this.cdpState = res;
     this.gateway.emitCdp(res);
@@ -470,16 +469,20 @@ export class GoogleFlowService {
   async launchWorkingChrome(
     rawCdpUrl?: string,
     customTargetUrl?: string,
+    forceRestart = false,
   ): Promise<CdpStatusResponse> {
     const cdpUrl = this.normalizeCdpUrl(rawCdpUrl);
     const startUrl = (customTargetUrl || '').trim() || 'https://flow.google.com';
-    await this.chrome9222.openOrFocusChrome9222(startUrl, {
+    const launched = await this.chrome9222.openOrFocusChrome9222(startUrl, {
       cdpUrl,
+      forceRestart,
       preferredUrlMatcher: (u) => this.isFlowUrl(u),
       onLog: (level, msg) => this.addLog('system', level, msg),
     });
 
-    return this.checkCdpStatus(cdpUrl);
+    return this.checkCdpStatus(
+      launched.cdpUrl || this.chrome9222.getActiveCdpUrl(),
+    );
   }
 
   private async connectToFlowPage(
@@ -487,60 +490,67 @@ export class GoogleFlowService {
     targetTabId?: string,
   ): Promise<{ browser: Browser; page: Page }> {
     const cleanUrl = this.normalizeCdpUrl(cdpUrl);
-    await this.chrome9222.assertRealChrome9222Ready(cleanUrl);
-    let browser: Browser;
+    const healthyStatus = await this.chrome9222.ensureHealthyBrowser(
+      'https://flow.google.com',
+      {
+        cdpUrl: cleanUrl,
+        preferredUrlMatcher: (u) => this.isFlowUrl(u),
+        onLog: (level, msg) => this.addLog('system', level, msg),
+      },
+    );
+
+    const conn = await this.chrome9222.connectCdpBrowser({
+      cdpUrl: healthyStatus.cdpUrl,
+      autoHeal: false,
+      timeoutMs: 30000,
+    });
+    const browser = conn.browser;
+
     try {
-      browser = await chromium.connectOverCDP(cleanUrl, { timeout: 6000 });
-    } catch (err) {
-      throw new BadRequestException(
-        `Không kết nối được Chrome qua CDP (${cleanUrl}). Hãy bấm "Mở Cửa Sổ Chrome Làm Việc" hoặc mở Chrome với --remote-debugging-port=9222. (${
-          err instanceof Error ? err.message : String(err)
-        })`,
-      );
-    }
+      const pages = browser.contexts().flatMap((ctx) => ctx.pages());
+      if (pages.length === 0) {
+        throw new BadRequestException(
+          'Không tìm thấy tab nào trong Chrome đang mở.',
+        );
+      }
 
-    const pages = browser.contexts().flatMap((ctx) => ctx.pages());
-    if (pages.length === 0) {
-      await browser.close().catch(() => undefined);
-      throw new BadRequestException(
-        'Không tìm thấy tab nào trong Chrome đang mở.',
-      );
-    }
+      let chosenPage: Page | undefined;
 
-    let chosenPage: Page | undefined;
-
-    if (targetTabId) {
-      for (const p of pages) {
-        if (!this.isFlowUrl(p.url())) continue;
-    try {
-          const cdp = await p.context().newCDPSession(p);
-          const info = (await (cdp as any).send('Target.getTargetInfo')) as {
-            targetInfo?: { targetId?: string };
-          };
-          await cdp.detach().catch(() => undefined);
-          if (info?.targetInfo?.targetId === targetTabId) {
-            chosenPage = p;
-            break;
+      if (targetTabId) {
+        for (const p of pages) {
+          if (!this.isFlowUrl(p.url())) continue;
+          try {
+            const cdp = await p.context().newCDPSession(p);
+            const info = (await (cdp as any).send('Target.getTargetInfo')) as {
+              targetInfo?: { targetId?: string };
+            };
+            await cdp.detach().catch(() => undefined);
+            if (info?.targetInfo?.targetId === targetTabId) {
+              chosenPage = p;
+              break;
+            }
+          } catch {
+            // Bỏ qua nếu không đọc được targetInfo
           }
-        } catch {
-          // Bỏ qua nếu không đọc được targetInfo
         }
       }
-    }
 
-    if (!chosenPage) {
-      chosenPage = pages.find((p) => this.isFlowUrl(p.url()));
-    }
+      if (!chosenPage) {
+        chosenPage = pages.find((p) => this.isFlowUrl(p.url()));
+      }
 
-    if (!chosenPage) {
-      await browser.close().catch(() => undefined);
-      throw new BadRequestException(
-        'Không tìm thấy tab nào đang mở flow.google.com trong cửa sổ Chrome hiện tại. Vui lòng mở sẵn thư mục dự án Google Flow trên Chrome.',
-      );
-    }
+      if (!chosenPage) {
+        throw new BadRequestException(
+          'Không tìm thấy tab nào đang mở flow.google.com trong cửa sổ Chrome làm việc. Vui lòng mở sẵn thư mục dự án Google Flow trên Chrome.',
+        );
+      }
 
-    await chosenPage.bringToFront();
-    return { browser, page: chosenPage };
+      await chosenPage.bringToFront();
+      return { browser, page: chosenPage };
+    } catch (err) {
+      await conn.disconnect();
+      throw err;
+    }
   }
 
   // ==================== ĐIỀU KHIỂN TASK 1 & TASK 2 ====================
@@ -2276,8 +2286,8 @@ export class GoogleFlowService {
       }
     }
     await this.chrome9222.bringChrome9222ToFront({
-      cdpUrl,
-      port: this.chrome9222.extractCdpPort(cdpUrl),
+      cdpUrl: this.chrome9222.getActiveCdpUrl(),
+      port: this.chrome9222.getActiveDebugPort(),
       targetUrl: url,
       profileDir: this.workingProfileDir,
       preferredUrlMatcher: (u) => u.includes(url) || this.isFlowUrl(u),

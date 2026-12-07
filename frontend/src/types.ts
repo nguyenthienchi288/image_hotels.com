@@ -615,6 +615,8 @@ export interface CdpStatusResponse {
   bounds?: ChromeWindowBounds | null;
   activeUrl?: string;
   tabsCount?: number;
+  port?: number;
+  latencyMs?: number;
   cdpUrl: string;
   flowTabs: FlowTabInfo[];
   allTabsCount: number;
@@ -888,6 +890,8 @@ export interface NaverMapCdpStatus {
   bounds?: ChromeWindowBounds | null;
   activeUrl?: string;
   tabsCount?: number;
+  port?: number;
+  latencyMs?: number;
   cdpUrl: string;
   allTabsCount: number;
   naverTabs: NaverMapCdpTab[];
@@ -1472,6 +1476,8 @@ export interface AgodaCdpStatus {
   bounds?: ChromeWindowBounds | null;
   activeUrl?: string;
   tabsCount?: number;
+  port?: number;
+  latencyMs?: number;
   cdpUrl: string;
   allTabsCount: number;
   agodaTabs: AgodaTabInfo[];

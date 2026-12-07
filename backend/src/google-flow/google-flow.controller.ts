@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Post, Query } from '@nestjs/common';
 import { GoogleFlowService } from './google-flow.service';
 import {
   FlowTask1Config,
@@ -25,12 +25,14 @@ export class GoogleFlowController {
   }
 
   @Post('launch-chrome')
+  @HttpCode(200)
   async launchChrome(
-    @Body() body: { cdpUrl?: string; targetUrl?: string },
+    @Body() body: { cdpUrl?: string; targetUrl?: string; forceRestart?: boolean },
   ) {
     return this.googleFlowService.launchWorkingChrome(
       body?.cdpUrl,
       body?.targetUrl,
+      Boolean(body?.forceRestart),
     );
   }
 

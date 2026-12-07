@@ -4,13 +4,15 @@ import {
   InternalServerErrorException,
   Logger,
 } from '@nestjs/common';
-import axios from 'axios';
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
+import * as http from 'node:http';
+import * as net from 'node:net';
 import * as os from 'os';
 import * as path from 'path';
 import { chromium, type Browser, type Page } from 'playwright';
 import {
+  buildWorkingChromeLaunchArgs,
   Chrome9222Reason,
   Chrome9222TabSummary,
   cleanProfileSingletonLocks,
@@ -42,6 +44,8 @@ export type Chrome9222GhostReason =
 export interface Chrome9222OsState {
   listening: boolean;
   pid: number | null;
+  processName: string;
+  isAutomationProfile: boolean;
   treePids: number[];
   profilePids: number[];
   commandLine: string;
@@ -58,6 +62,19 @@ export interface Chrome9222OsState {
   inspectedDesktop: string;
 }
 
+export interface CdpProbeResult {
+  ok: boolean;
+  host: '127.0.0.1' | '::1' | null;
+  port: number;
+  cdpUrl: string;
+  webSocketDebuggerUrl: string | null;
+  browserVersion?: string;
+  userAgent?: string;
+  pages: Chrome9222TabSummary[];
+  latencyMs: number;
+  error?: string;
+}
+
 export interface Chrome9222Status {
   ok: boolean;
   connected: boolean;
@@ -72,6 +89,10 @@ export interface Chrome9222Status {
   port: number;
   pid: number | null;
   listeningPid: number | null;
+  processName?: string;
+  isAutomationProfile?: boolean;
+  webSocketDebuggerUrl?: string | null;
+  latencyMs?: number;
   hwnd: number | null;
   visibleHwnd: number | null;
   mainWindowHandle: number | null;
@@ -88,11 +109,15 @@ export interface Chrome9222Status {
 
 export interface OpenChrome9222Result {
   ok: true;
+  port: number;
+  cdpUrl: string;
   pid: number;
   hwnd: number;
   bounds: Chrome9222Rect;
   activeUrl: string;
   tabsCount: number;
+  webSocketDebuggerUrl?: string | null;
+  latencyMs?: number;
   status: Chrome9222Status;
   message: string;
 }
@@ -100,6 +125,7 @@ export interface OpenChrome9222Result {
 interface RawPsInspectOutput {
   listening: boolean;
   ownerPid: number | null;
+  processName?: string;
   treePids: number[];
   profilePids: number[];
   commandLine: string;
@@ -118,6 +144,7 @@ const TARGET_WINDOW_LEFT = 70;
 const TARGET_WINDOW_TOP = 50;
 const TARGET_WINDOW_WIDTH = 1280;
 const TARGET_WINDOW_HEIGHT = 790;
+const FALLBACK_DEBUG_PORTS = [9225, 9226, 9227, 9228, 9229, 9230] as const;
 
 const WIN32_INSPECT_PORT_9222_PS = `
 param([int]$Port, [string]$ProfileDir)
@@ -141,11 +168,13 @@ if ($ownerPid -le 0) {
 }
 
 $commandLine = ''
+$processName = ''
 $allChrome = Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" -ErrorAction SilentlyContinue
 if ($ownerPid -gt 0) {
   $ownerProc = Get-CimInstance Win32_Process -Filter "ProcessId = $ownerPid" -ErrorAction SilentlyContinue
-  if ($ownerProc -and $ownerProc.CommandLine) {
-    $commandLine = [string]$ownerProc.CommandLine
+  if ($ownerProc) {
+    if ($ownerProc.CommandLine) { $commandLine = [string]$ownerProc.CommandLine }
+    if ($ownerProc.Name) { $processName = [string]$ownerProc.Name }
   }
 }
 
@@ -259,7 +288,6 @@ public static class Chrome9222OsInspector
         }
 
         var pidSet = new HashSet<int>(targetPids);
-        // DESKTOP_READOBJECTS (0x0001) | DESKTOP_ENUMERATE (0x0040)
         IntPtr hDefault = OpenDesktop("Default", 0, false, 0x0041);
         if (hDefault != IntPtr.Zero)
         {
@@ -288,7 +316,7 @@ public static class Chrome9222OsInspector
                 if (txtLen <= 0) return true;
 
                 int exStyle = GetWindowLong(hWnd, -20);
-                if ((exStyle & 0x80) != 0) return true; // WS_EX_TOOLWINDOW
+                if ((exStyle & 0x80) != 0) return true;
 
                 int cloaked = 0;
                 int hr = DwmGetWindowAttribute(hWnd, 14, out cloaked, 4);
@@ -357,6 +385,7 @@ if ($hit.Hwnd -gt 0) {
 $outObj = @{
   listening = ($ownerPid -gt 0)
   ownerPid = if ($ownerPid -gt 0) { $ownerPid } else { $null }
+  processName = $processName
   treePids = @($treePids)
   profilePids = @($profilePids)
   commandLine = $commandLine
@@ -442,12 +471,11 @@ public static class Win32DefaultDesktopLauncher
         var si = new STARTUPINFO();
         si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
         si.lpDesktop = "WinSta0\\\\Default";
-        si.dwFlags = 0x00000001; // STARTF_USESHOWWINDOW
-        si.wShowWindow = 1;      // SW_SHOWNORMAL
+        si.dwFlags = 0x00000001;
+        si.wShowWindow = 1;
 
         var cmdLine = new StringBuilder("\\"" + exePath + "\\" " + argsLine);
         PROCESS_INFORMATION pi;
-        // 0x00000200 = CREATE_NEW_PROCESS_GROUP
         bool ok = CreateProcessW(
             exePath,
             cmdLine,
@@ -599,7 +627,7 @@ function runPsScript<T>(scriptBody: string, args: string[] = []): T | null {
     try {
       fs.unlinkSync(tmpFile);
     } catch {
-      // ignore temp cleanup failure
+      // Bỏ qua lỗi xóa file tạm
     }
   }
 }
@@ -608,13 +636,35 @@ function runPsScript<T>(scriptBody: string, args: string[] = []): T | null {
 export class Chrome9222ManagerService {
   private readonly logger = new Logger(Chrome9222ManagerService.name);
   private launchInFlight: Promise<OpenChrome9222Result> | null = null;
+  private activeDebugPort = 9222;
 
   getWorkingProfileDir(): string {
     return resolveAppProfileDir('google-flow-chrome-profile');
   }
 
+  getActiveDebugPort(): number {
+    return this.activeDebugPort;
+  }
+
+  getActiveCdpUrl(): string {
+    return `http://127.0.0.1:${this.activeDebugPort}`;
+  }
+
+  resolveEffectiveCdpUrl(raw?: string): string {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) {
+      return this.getActiveCdpUrl();
+    }
+    const normalized = normalizeCdpUrl(trimmed);
+    const requestedPort = extractCdpPort(normalized);
+    if (requestedPort === 9222 && this.activeDebugPort !== 9222) {
+      return this.getActiveCdpUrl();
+    }
+    return normalized;
+  }
+
   normalizeCdpUrl(raw?: string): string {
-    return normalizeCdpUrl(raw);
+    return this.resolveEffectiveCdpUrl(raw);
   }
 
   extractCdpPort(cdpUrl: string): number {
@@ -641,14 +691,236 @@ export class Chrome9222ManagerService {
     );
   }
 
+  isAutomationProfileProcess(
+    commandLine: string,
+    processName = '',
+    profileDir = this.getWorkingProfileDir(),
+  ): boolean {
+    if (!commandLine) return false;
+    if (processName && !/chrome|chromium/i.test(processName)) {
+      return false;
+    }
+    const cmdNorm = commandLine.replace(/\\/g, '/').toLowerCase();
+    const profileNorm = profileDir
+      .replace(/\\/g, '/')
+      .replace(/\/+$/, '')
+      .toLowerCase();
+    const backendDirNorm = path
+      .dirname(profileDir)
+      .replace(/\\/g, '/')
+      .replace(/\/+$/, '')
+      .toLowerCase();
+
+    if (cmdNorm.includes('google-flow-chrome-profile')) {
+      return true;
+    }
+    if (profileNorm && cmdNorm.includes(profileNorm)) {
+      return true;
+    }
+    if (
+      backendDirNorm &&
+      cmdNorm.includes('--user-data-dir') &&
+      cmdNorm.includes(backendDirNorm)
+    ) {
+      return true;
+    }
+    if (/(?:^|\s)--headless(?:=[^\s]+)?(?=\s|$)/i.test(commandLine)) {
+      return true;
+    }
+    return false;
+  }
+
+  private httpGetJsonNoProxy<T>(
+    host: '127.0.0.1' | '::1',
+    port: number,
+    urlPath: string,
+    timeoutMs: number,
+  ): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      let settled = false;
+      const done = (err?: Error, val?: T) => {
+        if (settled) return;
+        settled = true;
+        if (err) reject(err);
+        else resolve(val as T);
+      };
+
+      const req = http.request(
+        {
+          host,
+          port,
+          path: urlPath,
+          method: 'GET',
+          agent: false,
+          headers: {
+            Host: `127.0.0.1:${port}`,
+            Connection: 'close',
+          },
+          timeout: timeoutMs,
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (chunk: Buffer | string) => {
+            chunks.push(
+              typeof chunk === 'string' ? Buffer.from(chunk) : chunk,
+            );
+          });
+          res.on('end', () => {
+            const rawText = Buffer.concat(chunks).toString('utf8');
+            if ((res.statusCode || 0) < 200 || (res.statusCode || 0) >= 300) {
+              done(
+                new Error(
+                  `CDP ${urlPath} trả về mã HTTP ${res.statusCode || 0}`,
+                ),
+              );
+              return;
+            }
+            try {
+              done(undefined, JSON.parse(rawText) as T);
+            } catch (parseErr) {
+              done(
+                new Error(
+                  `Phản hồi CDP ${urlPath} không phải JSON hợp lệ: ${
+                    parseErr instanceof Error
+                      ? parseErr.message
+                      : String(parseErr)
+                  }`,
+                ),
+              );
+            }
+          });
+        },
+      );
+
+      req.on('timeout', () => {
+        req.destroy(new Error(`Hết thời gian chờ CDP ${host}:${port}${urlPath}`));
+      });
+      req.on('error', (err) => {
+        done(err instanceof Error ? err : new Error(String(err)));
+      });
+      req.end();
+    });
+  }
+
+  async probeCdpEndpoint(
+    port = this.activeDebugPort,
+    timeoutMs = 3500,
+  ): Promise<CdpProbeResult> {
+    const startedAt = Date.now();
+    const hosts: Array<'127.0.0.1' | '::1'> = ['127.0.0.1', '::1'];
+    let lastError = 'Không kết nối được cổng CDP.';
+
+    for (const host of hosts) {
+      try {
+        const version = await this.httpGetJsonNoProxy<{
+          Browser?: string;
+          ['User-Agent']?: string;
+          webSocketDebuggerUrl?: string;
+        }>(host, port, '/json/version', timeoutMs);
+
+        let wsUrl = (version?.webSocketDebuggerUrl || '').trim();
+        if (host === '::1' && wsUrl) {
+          wsUrl = wsUrl.replace(
+            /^ws:\/\/127\.0\.0\.1:/i,
+            'ws://[::1]:',
+          );
+        }
+
+        let pages: Chrome9222TabSummary[] = [];
+        try {
+          const list = await this.httpGetJsonNoProxy<Chrome9222TabSummary[]>(
+            host,
+            port,
+            '/json/list',
+            Math.max(1500, timeoutMs),
+          );
+          if (Array.isArray(list)) {
+            pages = list.filter((t) => t.type === 'page');
+          }
+        } catch {
+          // /json/version đã phản hồi; giữ pages rỗng nếu /json/list chưa sẵn sàng
+        }
+
+        const cdpUrl =
+          host === '::1'
+            ? `http://[::1]:${port}`
+            : `http://127.0.0.1:${port}`;
+        return {
+          ok: Boolean(wsUrl),
+          host,
+          port,
+          cdpUrl,
+          webSocketDebuggerUrl: wsUrl || null,
+          browserVersion: version?.Browser,
+          userAgent: version?.['User-Agent'],
+          pages,
+          latencyMs: Date.now() - startedAt,
+          error: wsUrl ? undefined : 'Thiếu webSocketDebuggerUrl trong /json/version.',
+        };
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    return {
+      ok: false,
+      host: null,
+      port,
+      cdpUrl: `http://127.0.0.1:${port}`,
+      webSocketDebuggerUrl: null,
+      pages: [],
+      latencyMs: Date.now() - startedAt,
+      error: lastError,
+    };
+  }
+
+  async probeCdpWithRetry(
+    port = this.activeDebugPort,
+    timeoutMs = 3500,
+  ): Promise<CdpProbeResult> {
+    const first = await this.probeCdpEndpoint(port, timeoutMs);
+    if (first.ok) return first;
+    await new Promise((r) => setTimeout(r, 600));
+    return this.probeCdpEndpoint(port, timeoutMs);
+  }
+
+  private async isTcpPortFreeOnLocalhost(port: number): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      const server = net.createServer();
+      server.unref();
+      server.once('error', () => {
+        resolve(false);
+      });
+      server.listen(port, '127.0.0.1', () => {
+        server.close(() => resolve(true));
+      });
+    });
+  }
+
+  private async findCleanFallbackPort(
+    profileDir = this.getWorkingProfileDir(),
+  ): Promise<number> {
+    for (const candidate of FALLBACK_DEBUG_PORTS) {
+      const osCheck = this.inspectPort9222OsState(candidate, profileDir);
+      if (osCheck.listening) continue;
+      const free = await this.isTcpPortFreeOnLocalhost(candidate);
+      if (free) return candidate;
+    }
+    throw new InternalServerErrorException(
+      'Không tìm thấy cổng dự phòng trống (9225-9230) để khởi chạy Chrome làm việc.',
+    );
+  }
+
   inspectPort9222OsState(
-    port = 9222,
+    port = this.activeDebugPort,
     profileDir = this.getWorkingProfileDir(),
   ): Chrome9222OsState {
     if (process.platform !== 'win32') {
       return {
         listening: false,
         pid: null,
+        processName: '',
+        isAutomationProfile: false,
         treePids: [],
         profilePids: [],
         commandLine: '',
@@ -675,6 +947,8 @@ export class Chrome9222ManagerService {
       return {
         listening: false,
         pid: null,
+        processName: raw?.processName || '',
+        isAutomationProfile: false,
         treePids: raw?.treePids || [],
         profilePids: raw?.profilePids || [],
         commandLine: raw?.commandLine || '',
@@ -693,9 +967,17 @@ export class Chrome9222ManagerService {
     }
 
     const commandLine = raw.commandLine || '';
+    const processName = raw.processName || '';
+    const isAutomationProfile = this.isAutomationProfileProcess(
+      commandLine,
+      processName,
+      profileDir,
+    );
     const hasHeadlessFlag = this.hasHeadlessCliFlag(commandLine);
     const bounds = raw.bounds || null;
-    const isWindowVisible = Boolean(raw.hwnd && raw.hwnd > 0 && raw.isWindowVisible);
+    const isWindowVisible = Boolean(
+      raw.hwnd && raw.hwnd > 0 && raw.isWindowVisible,
+    );
     const boundsOnPrimaryScreen = this.isBoundsOnPrimaryMonitor(
       bounds,
       Boolean(raw.isIconic),
@@ -723,6 +1005,8 @@ export class Chrome9222ManagerService {
     return {
       listening: true,
       pid: raw.ownerPid,
+      processName,
+      isAutomationProfile,
       treePids: Array.isArray(raw.treePids) ? raw.treePids : [],
       profilePids: Array.isArray(raw.profilePids) ? raw.profilePids : [],
       commandLine,
@@ -741,40 +1025,16 @@ export class Chrome9222ManagerService {
   }
 
   async getStatus(rawCdpUrl?: string): Promise<Chrome9222Status> {
-    const cdpUrl = this.normalizeCdpUrl(rawCdpUrl);
+    const cdpUrl = this.resolveEffectiveCdpUrl(rawCdpUrl);
     const port = this.extractCdpPort(cdpUrl);
     const profileDir = this.getWorkingProfileDir();
 
     const osState = this.inspectPort9222OsState(port, profileDir);
+    const probe = await this.probeCdpEndpoint(port, 3500);
+    const cdpReachable = probe.ok;
+    const pages = probe.pages;
 
-    let versionData: { Browser?: string; ['User-Agent']?: string } | null = null;
-    let pages: Chrome9222TabSummary[] = [];
-    let cdpReachable = false;
-
-    try {
-      const [verRes, listRes] = await Promise.all([
-        axios
-          .get<{ Browser?: string; ['User-Agent']?: string }>(
-            `${cdpUrl}/json/version`,
-            { timeout: 1800 },
-          )
-          .catch(() => null),
-        axios.get<Chrome9222TabSummary[]>(`${cdpUrl}/json/list`, {
-          timeout: 2000,
-        }),
-      ]);
-      if (listRes && Array.isArray(listRes.data)) {
-        cdpReachable = true;
-        pages = listRes.data.filter((t) => t.type === 'page');
-      }
-      if (verRes?.data) {
-        versionData = verRes.data;
-      }
-    } catch {
-      cdpReachable = false;
-    }
-
-    const browserStr = `${versionData?.Browser || ''} ${versionData?.['User-Agent'] || ''}`;
+    const browserStr = `${probe.browserVersion || ''} ${probe.userAgent || ''}`;
     const isHeadlessHeader = /HeadlessChrome/i.test(browserStr);
     const isHeadless =
       isHeadlessHeader || osState.ghostReason === 'HEADLESS_CLI_FLAG';
@@ -795,6 +1055,10 @@ export class Chrome9222ManagerService {
         port,
         pid: null,
         listeningPid: null,
+        processName: '',
+        isAutomationProfile: false,
+        webSocketDebuggerUrl: null,
+        latencyMs: probe.latencyMs,
         hwnd: null,
         visibleHwnd: null,
         mainWindowHandle: null,
@@ -803,7 +1067,7 @@ export class Chrome9222ManagerService {
         tabsCount: 0,
         pages: [],
         desktopInfo: osState.inspectedDesktop,
-        message: 'Chua phat hien cua so Chrome 9222 dang chay.',
+        message: `Chưa phát hiện cửa sổ Chrome làm việc trên cổng ${port}.`,
       };
     }
 
@@ -820,6 +1084,7 @@ export class Chrome9222ManagerService {
       !isHeadless &&
       hasPrimaryWindow &&
       cdpReachable &&
+      Boolean(probe.webSocketDebuggerUrl) &&
       pages.length > 0;
 
     if (!isReady) {
@@ -839,16 +1104,16 @@ export class Chrome9222ManagerService {
       const isGhost = osState.isGhostOrHeadless || isHeadlessHeader;
       const errorDetail =
         detailReason === 'HEADLESS_CLI_FLAG'
-          ? `Cong ${port} dang bi chiem boi tien trinh headless (PID=${effectivePid || '?'}).`
+          ? `Cổng ${port} đang bị chiếm bởi tiến trình chạy ẩn (PID=${effectivePid || '?'}).`
           : detailReason === 'NO_VISIBLE_HWND'
-            ? `Tien trinh Chrome cong ${port} (PID=${effectivePid || '?'}, desktop=${osState.callerDesktop}) dang chay an va KHONG co cua so tren man hinh Default (HWND=0).`
+            ? `Tiến trình Chrome cổng ${port} (PID=${effectivePid || '?'}, desktop=${osState.callerDesktop}) đang chạy ẩn và không có cửa sổ hiển thị trên màn hình chính (HWND=0).`
             : detailReason === 'NON_INTERACTIVE_DESKTOP'
-              ? `Khong the truy cap desktop Default de xac minh cua so Chrome PID=${effectivePid || '?'}.`
+              ? `Không thể truy cập màn hình chính Default để xác minh cửa sổ Chrome (PID=${effectivePid || '?'}).`
               : detailReason === 'BOUNDS_OFFSCREEN_OR_TOO_SMALL'
-                ? `Cua so Chrome PID=${effectivePid || '?'} HWND=${effectiveHwnd || 0} dang thu nho hoac nam ngoai man hinh chinh.`
+                ? `Cửa sổ Chrome (PID=${effectivePid || '?'}, HWND=${effectiveHwnd || 0}) đang thu nhỏ hoặc nằm ngoài màn hình chính.`
                 : detailReason === 'CDP_UNREACHABLE'
-                  ? `Cong ${port} dang lang nghe (PID=${effectivePid || '?'}) nhung khong phan hoi CDP.`
-                  : `Chrome cong ${port} (PID=${effectivePid || '?'}) chua co tab trinh duyet nao.`;
+                  ? `Cổng ${port} đang lắng nghe (PID=${effectivePid || '?'}) nhưng không phản hồi CDP.`
+                  : `Chrome cổng ${port} (PID=${effectivePid || '?'}) chưa có tab trình duyệt nào.`;
 
       return {
         ok: false,
@@ -860,10 +1125,14 @@ export class Chrome9222ManagerService {
         ghostPid: isGhost ? effectivePid : null,
         reason: 'hidden_or_headless_process',
         detailReason,
-        cdpUrl,
+        cdpUrl: probe.ok ? probe.cdpUrl : cdpUrl,
         port,
         pid: effectivePid,
         listeningPid: effectivePid,
+        processName: osState.processName,
+        isAutomationProfile: osState.isAutomationProfile,
+        webSocketDebuggerUrl: probe.webSocketDebuggerUrl,
+        latencyMs: probe.latencyMs,
         hwnd: effectiveHwnd,
         visibleHwnd: hasPrimaryWindow ? effectiveHwnd : null,
         mainWindowHandle: hasPrimaryWindow ? effectiveHwnd : null,
@@ -872,10 +1141,10 @@ export class Chrome9222ManagerService {
         tabsCount: pages.length,
         activeUrl: pages[0]?.url || '',
         pages,
-        browserVersion: versionData?.Browser,
+        browserVersion: probe.browserVersion,
         desktopInfo: osState.inspectedDesktop,
         errorDetail,
-        message: `${errorDetail} Hay bam "Mo Chrome lam viec" de don tien trinh an va mo cua so that.`,
+        message: `${errorDetail} Hệ thống sẽ tự động thu hồi hoặc chuyển cổng sạch khi chạy công cụ, hoặc bấm "Mở Chrome".`,
       };
     }
 
@@ -890,10 +1159,14 @@ export class Chrome9222ManagerService {
       ghostPid: null,
       reason: 'ready',
       detailReason: 'NONE',
-      cdpUrl,
+      cdpUrl: probe.cdpUrl,
       port,
       pid: effectivePid,
       listeningPid: effectivePid,
+      processName: osState.processName,
+      isAutomationProfile: osState.isAutomationProfile,
+      webSocketDebuggerUrl: probe.webSocketDebuggerUrl,
+      latencyMs: probe.latencyMs,
       hwnd: effectiveHwnd,
       visibleHwnd: effectiveHwnd,
       mainWindowHandle: effectiveHwnd,
@@ -902,34 +1175,30 @@ export class Chrome9222ManagerService {
       tabsCount: pages.length,
       activeUrl,
       pages,
-      browserVersion: versionData?.Browser,
+      browserVersion: probe.browserVersion,
       desktopInfo: osState.inspectedDesktop,
-      message: `Da ket noi Chrome 9222 that (PID=${effectivePid}, HWND=${effectiveHwnd}, ${pages.length} tab).`,
+      message: `Đã kết nối Chrome cổng ${port} thật (PID=${effectivePid}, HWND=${effectiveHwnd}, ${pages.length} tab).`,
     };
   }
 
   async purgeGhost9222Process(
-    port = 9222,
+    port = this.activeDebugPort,
     profileDir = this.getWorkingProfileDir(),
   ): Promise<{ killedPids: number[]; removedLocks: string[] }> {
     const killedPids: number[] = [];
     if (process.platform === 'win32') {
       const osState = this.inspectPort9222OsState(port, profileDir);
-      const targets = Array.from(
-        new Set([
-          ...(osState.pid ? [osState.pid] : []),
-          ...osState.treePids,
-          ...osState.profilePids,
-        ]),
-      ).filter((n) => Number.isFinite(n) && n > 0);
+      const treeSet = new Set(osState.treePids);
 
-      for (const targetPid of targets) {
+      // Bước 1: Nếu chủ cổng thuộc profile tự động hóa, diệt gọn cả cây tiến trình bằng /T trước
+      if (osState.isAutomationProfile && osState.pid && osState.pid > 0) {
         try {
-          execFileSync('taskkill.exe', ['/F', '/T', '/PID', String(targetPid)], {
-            stdio: 'ignore',
-            timeout: 5000,
-          });
-          killedPids.push(targetPid);
+          execFileSync(
+            'taskkill.exe',
+            ['/F', '/T', '/PID', String(osState.pid)],
+            { stdio: 'ignore', timeout: 5000 },
+          );
+          killedPids.push(osState.pid);
         } catch {
           try {
             execFileSync(
@@ -938,23 +1207,50 @@ export class Chrome9222ManagerService {
                 '-NoProfile',
                 '-NonInteractive',
                 '-Command',
-                `Stop-Process -Id ${targetPid} -Force -ErrorAction SilentlyContinue`,
+                `Stop-Process -Id ${osState.pid} -Force -ErrorAction SilentlyContinue`,
               ],
               { stdio: 'ignore', timeout: 4000 },
             );
-            killedPids.push(targetPid);
+            killedPids.push(osState.pid);
           } catch {
-            // already terminated
+            // Tiến trình đã kết thúc trước đó
           }
+        }
+      }
+
+      // Bước 2: Chỉ dọn thêm các PID thuộc profile tự động hóa không nằm trong cây vừa diệt
+      const extraProfilePids = Array.from(new Set(osState.profilePids)).filter(
+        (n) =>
+          Number.isFinite(n) &&
+          n > 0 &&
+          n !== osState.pid &&
+          !(osState.isAutomationProfile && treeSet.has(n)),
+      );
+      if (extraProfilePids.length > 0) {
+        try {
+          execFileSync(
+            'powershell.exe',
+            [
+              '-NoProfile',
+              '-NonInteractive',
+              '-Command',
+              `Stop-Process -Id @(${extraProfilePids.join(',')}) -Force -ErrorAction SilentlyContinue`,
+            ],
+            { stdio: 'ignore', timeout: 5000 },
+          );
+          killedPids.push(...extraProfilePids);
+        } catch {
+          // Tiến trình đã kết thúc trước đó
         }
       }
     }
 
-    // Wait >= 600ms and confirm port 9222 is completely released
-    for (let i = 0; i < 8; i++) {
+    // Chờ tối thiểu 800ms cho cổng giải phóng hoàn toàn rồi xác nhận lại
+    await new Promise((r) => setTimeout(r, 800));
+    for (let i = 0; i < 6; i++) {
+      const free = await this.isTcpPortFreeOnLocalhost(port);
+      if (free) break;
       await new Promise((r) => setTimeout(r, 300));
-      const post = this.inspectPort9222OsState(port, profileDir);
-      if (!post.listening && i >= 1) break;
     }
 
     const removedLocks = cleanProfileSingletonLocks(profileDir);
@@ -986,7 +1282,7 @@ export class Chrome9222ManagerService {
       fs.writeFileSync(prefsPath, JSON.stringify(parsed), 'utf8');
     } catch (err) {
       this.logger.warn(
-        `Bo qua cap nhat window_placement trong Preferences: ${
+        `Bỏ qua cập nhật vị trí cửa sổ trong Preferences: ${
           err instanceof Error ? err.message : String(err)
         }`,
       );
@@ -999,7 +1295,7 @@ export class Chrome9222ManagerService {
   ): { method: string; pid: number; win32Err: number } {
     if (process.platform !== 'win32') {
       throw new InternalServerErrorException(
-        'Chrome9222ManagerService WinSta0 Default launcher chi ho tro Windows.',
+        'Trình khởi chạy Chrome WinSta0 Default chỉ hỗ trợ hệ điều hành Windows.',
       );
     }
     const payloadB64 = Buffer.from(
@@ -1014,7 +1310,7 @@ export class Chrome9222ManagerService {
     }>(WIN32_LAUNCH_ON_DEFAULT_DESKTOP_PS, [payloadB64]);
     if (!res?.ok) {
       throw new InternalServerErrorException(
-        'Khong the khoi chay cua so Chrome tren man hinh chinh WinSta0 Default.',
+        'Không thể khởi chạy cửa sổ Chrome làm việc trên màn hình chính WinSta0 Default.',
       );
     }
     return {
@@ -1024,120 +1320,139 @@ export class Chrome9222ManagerService {
     };
   }
 
+  focusWindowByPort(
+    port = this.activeDebugPort,
+    profileDir = this.getWorkingProfileDir(),
+  ): boolean {
+    if (process.platform !== 'win32') return false;
+    const osState = this.inspectPort9222OsState(port, profileDir);
+    if (!osState.hwnd || osState.hwnd <= 0) return false;
+    const res = runPsScript<{ ok?: boolean }>(WIN32_BRING_CHROME_TO_FRONT_PS, [
+      String(osState.hwnd),
+      String(TARGET_WINDOW_LEFT),
+      String(TARGET_WINDOW_TOP),
+      String(TARGET_WINDOW_WIDTH),
+      String(TARGET_WINDOW_HEIGHT),
+    ]);
+    return Boolean(res?.ok);
+  }
+
   async bringChrome9222ToFront(params: {
     cdpUrl: string;
     port: number;
     targetUrl: string;
     profileDir: string;
+    webSocketDebuggerUrl?: string | null;
     preferredUrlMatcher?: (url: string) => boolean;
   }): Promise<{ activeUrl: string }> {
     let activeUrl = params.targetUrl;
     let browser: Browser | null = null;
     try {
-      browser = await chromium.connectOverCDP(params.cdpUrl, { timeout: 6000 });
-      const ctx = browser.contexts()[0];
-      const pages = browser.contexts().flatMap((c) => c.pages());
-
-      let targetHostname = '';
-      try {
-        targetHostname = new URL(params.targetUrl).hostname.toLowerCase();
-      } catch {
-        targetHostname = '';
+      let wsEndpoint = (params.webSocketDebuggerUrl || '').trim();
+      if (!wsEndpoint) {
+        const probe = await this.probeCdpEndpoint(params.port, 3500);
+        wsEndpoint = probe.webSocketDebuggerUrl || '';
       }
+      if (wsEndpoint) {
+        browser = await chromium.connectOverCDP(wsEndpoint, { timeout: 10000 });
+        const ctx = browser.contexts()[0];
+        const pages = browser.contexts().flatMap((c) => c.pages());
 
-      let targetPage: Page | undefined =
-        (params.preferredUrlMatcher &&
-          pages.find((p) => !p.isClosed() && params.preferredUrlMatcher!(p.url()))) ||
-        (targetHostname
-          ? pages.find((p) => !p.isClosed() && p.url().toLowerCase().includes(targetHostname))
-          : undefined);
+        let targetHostname = '';
+        try {
+          targetHostname = new URL(params.targetUrl).hostname.toLowerCase();
+        } catch {
+          targetHostname = '';
+        }
 
-      if (!targetPage && ctx) {
-        const blankPage = pages.find(
-          (p) =>
-            !p.isClosed() &&
-            (/^(?:about:blank|chrome:\/\/newtab\/?)/i.test(p.url()) || p.url() === ''),
-        );
-        if (blankPage) {
-          await blankPage
-            .goto(params.targetUrl, {
-              waitUntil: 'domcontentloaded',
-              timeout: 25000,
-            })
-            .catch(() => undefined);
-          targetPage = blankPage;
-        } else {
-          const created = await ctx.newPage().catch(() => null);
-          if (created) {
-            await created
+        let targetPage: Page | undefined =
+          (params.preferredUrlMatcher &&
+            pages.find((p) => !p.isClosed() && params.preferredUrlMatcher!(p.url()))) ||
+          (targetHostname
+            ? pages.find(
+                (p) =>
+                  !p.isClosed() &&
+                  p.url().toLowerCase().includes(targetHostname),
+              )
+            : undefined);
+
+        if (!targetPage && ctx) {
+          const blankPage = pages.find(
+            (p) =>
+              !p.isClosed() &&
+              (/^(?:about:blank|chrome:\/\/newtab\/?)/i.test(p.url()) ||
+                p.url() === ''),
+          );
+          if (blankPage) {
+            await blankPage
               .goto(params.targetUrl, {
                 waitUntil: 'domcontentloaded',
                 timeout: 25000,
               })
               .catch(() => undefined);
-            targetPage = created;
+            targetPage = blankPage;
+          } else {
+            const created = await ctx.newPage().catch(() => null);
+            if (created) {
+              await created
+                .goto(params.targetUrl, {
+                  waitUntil: 'domcontentloaded',
+                  timeout: 25000,
+                })
+                .catch(() => undefined);
+              targetPage = created;
+            }
           }
         }
-      }
 
-      if (!targetPage) {
-        targetPage = pages.find((p) => !p.isClosed());
-      }
-
-      if (targetPage && ctx) {
-        activeUrl = targetPage.url() || params.targetUrl;
-        await targetPage.bringToFront().catch(() => undefined);
-        try {
-          const cdp = await ctx.newCDPSession(targetPage);
-          const win = (await cdp.send('Browser.getWindowForTarget')) as {
-            windowId?: number;
-          };
-          if (typeof win?.windowId === 'number') {
-            await cdp
-              .send('Browser.setWindowBounds', {
-                windowId: win.windowId,
-                bounds: { windowState: 'normal' },
-              })
-              .catch(() => undefined);
-            await cdp
-              .send('Browser.setWindowBounds', {
-                windowId: win.windowId,
-                bounds: {
-                  left: TARGET_WINDOW_LEFT,
-                  top: TARGET_WINDOW_TOP,
-                  width: TARGET_WINDOW_WIDTH,
-                  height: TARGET_WINDOW_HEIGHT,
-                },
-              })
-              .catch(() => undefined);
-          }
-          await cdp.detach().catch(() => undefined);
-        } catch {
-          // ignore CDP bounds error
+        if (!targetPage) {
+          targetPage = pages.find((p) => !p.isClosed());
         }
-        await targetPage.bringToFront().catch(() => undefined);
+
+        if (targetPage && ctx) {
+          activeUrl = targetPage.url() || params.targetUrl;
+          await targetPage.bringToFront().catch(() => undefined);
+          try {
+            const cdp = await ctx.newCDPSession(targetPage);
+            const win = (await cdp.send('Browser.getWindowForTarget')) as {
+              windowId?: number;
+            };
+            if (typeof win?.windowId === 'number') {
+              await cdp
+                .send('Browser.setWindowBounds', {
+                  windowId: win.windowId,
+                  bounds: { windowState: 'normal' },
+                })
+                .catch(() => undefined);
+              await cdp
+                .send('Browser.setWindowBounds', {
+                  windowId: win.windowId,
+                  bounds: {
+                    left: TARGET_WINDOW_LEFT,
+                    top: TARGET_WINDOW_TOP,
+                    width: TARGET_WINDOW_WIDTH,
+                    height: TARGET_WINDOW_HEIGHT,
+                  },
+                })
+                .catch(() => undefined);
+            }
+            await cdp.detach().catch(() => undefined);
+          } catch {
+            // Bỏ qua lỗi setWindowBounds qua CDP; bước Win32 bên dưới sẽ xử lý
+          }
+          await targetPage.bringToFront().catch(() => undefined);
+        }
       }
     } catch {
-      // ignore CDP attach error during focus step; OS check runs right after
+      // Bỏ qua lỗi gắn CDP ở bước focus; bước kiểm tra OS sẽ xử lý tiếp
     } finally {
       if (browser) {
+        // Trong Playwright, close() trên browser connectOverCDP chỉ ngắt kết nối WebSocket CDP
         await browser.close().catch(() => undefined);
       }
     }
 
-    if (process.platform === 'win32') {
-      const osState = this.inspectPort9222OsState(params.port, params.profileDir);
-      if (osState.hwnd && osState.hwnd > 0) {
-        runPsScript(WIN32_BRING_CHROME_TO_FRONT_PS, [
-          String(osState.hwnd),
-          String(TARGET_WINDOW_LEFT),
-          String(TARGET_WINDOW_TOP),
-          String(TARGET_WINDOW_WIDTH),
-          String(TARGET_WINDOW_HEIGHT),
-        ]);
-      }
-    }
-
+    this.focusWindowByPort(params.port, params.profileDir);
     return { activeUrl };
   }
 
@@ -1145,6 +1460,7 @@ export class Chrome9222ManagerService {
     targetUrl: string,
     opts?: {
       cdpUrl?: string;
+      forceRestart?: boolean;
       preferredUrlMatcher?: (url: string) => boolean;
       onLog?: (level: 'info' | 'warn' | 'success' | 'error', msg: string) => void;
     },
@@ -1165,101 +1481,161 @@ export class Chrome9222ManagerService {
     targetUrl: string,
     opts?: {
       cdpUrl?: string;
+      forceRestart?: boolean;
       preferredUrlMatcher?: (url: string) => boolean;
       onLog?: (level: 'info' | 'warn' | 'success' | 'error', msg: string) => void;
     },
   ): Promise<OpenChrome9222Result> {
-    const cdpUrl = this.normalizeCdpUrl(opts?.cdpUrl);
-    const port = this.extractCdpPort(cdpUrl);
+    let cdpUrl = this.resolveEffectiveCdpUrl(opts?.cdpUrl);
+    let port = this.extractCdpPort(cdpUrl);
     const profileDir = this.getWorkingProfileDir();
     const log = opts?.onLog || (() => undefined);
 
-    const preStatus = await this.getStatus(cdpUrl);
-    if (preStatus.connected && preStatus.pid && preStatus.hwnd) {
-      const { activeUrl } = await this.bringChrome9222ToFront({
-        cdpUrl,
-        port,
-        targetUrl,
-        profileDir,
-        preferredUrlMatcher: opts?.preferredUrlMatcher,
-      });
-      const postExisting = await this.getStatus(cdpUrl);
+    if (!opts?.forceRestart) {
+      const preStatus = await this.getStatus(cdpUrl);
       if (
-        postExisting.ok &&
-        postExisting.connected &&
-        postExisting.pid &&
-        postExisting.hwnd &&
-        postExisting.bounds &&
-        this.isBoundsOnPrimaryMonitor(postExisting.bounds, false)
+        preStatus.ok &&
+        preStatus.connected &&
+        preStatus.pid &&
+        preStatus.hwnd &&
+        preStatus.webSocketDebuggerUrl
       ) {
-        const msg = `Da kich hoat cua so Chrome 9222 hien thi tren man hinh (PID=${postExisting.pid}, HWND=${postExisting.hwnd}, ${postExisting.allTabsCount} tab).`;
-        log('success', msg);
-        return {
-          ok: true,
-          pid: postExisting.pid,
-          hwnd: postExisting.hwnd,
-          bounds: postExisting.bounds,
-          activeUrl: postExisting.activeUrl || activeUrl,
-          tabsCount: postExisting.allTabsCount,
-          status: postExisting,
-          message: msg,
-        };
+        const { activeUrl } = await this.bringChrome9222ToFront({
+          cdpUrl: preStatus.cdpUrl,
+          port: preStatus.port,
+          targetUrl,
+          profileDir,
+          webSocketDebuggerUrl: preStatus.webSocketDebuggerUrl,
+          preferredUrlMatcher: opts?.preferredUrlMatcher,
+        });
+        const postExisting = await this.getStatus(preStatus.cdpUrl);
+        if (
+          postExisting.ok &&
+          postExisting.connected &&
+          postExisting.pid &&
+          postExisting.hwnd &&
+          postExisting.bounds &&
+          this.isBoundsOnPrimaryMonitor(postExisting.bounds, false)
+        ) {
+          const msg = `Đã kích hoạt cửa sổ Chrome cổng ${postExisting.port} hiển thị trên màn hình (PID=${postExisting.pid}, HWND=${postExisting.hwnd}, ${postExisting.allTabsCount} tab).`;
+          log('success', msg);
+          return {
+            ok: true,
+            port: postExisting.port,
+            cdpUrl: postExisting.cdpUrl,
+            pid: postExisting.pid,
+            hwnd: postExisting.hwnd,
+            bounds: postExisting.bounds,
+            activeUrl: postExisting.activeUrl || activeUrl,
+            tabsCount: postExisting.allTabsCount,
+            webSocketDebuggerUrl: postExisting.webSocketDebuggerUrl,
+            latencyMs: postExisting.latencyMs,
+            status: postExisting,
+            message: msg,
+          };
+        }
       }
     }
 
     const osBefore = this.inspectPort9222OsState(port, profileDir);
 
-    if (
-      osBefore.listening &&
-      !osBefore.isGhostOrHeadless &&
-      osBefore.hwnd &&
-      osBefore.hwnd > 0
-    ) {
-      log(
-        'info',
-        `Phat hien cua so Chrome 9222 da ton tai (PID=${osBefore.pid}, HWND=${osBefore.hwnd}), dang keo len man hinh chinh...`,
-      );
-      const { activeUrl } = await this.bringChrome9222ToFront({
-        cdpUrl,
-        port,
-        targetUrl,
-        profileDir,
-        preferredUrlMatcher: opts?.preferredUrlMatcher,
-      });
-      const postRestored = await this.getStatus(cdpUrl);
-      if (
-        postRestored.ok &&
-        postRestored.connected &&
-        postRestored.pid &&
-        postRestored.hwnd &&
-        postRestored.bounds &&
-        this.isBoundsOnPrimaryMonitor(postRestored.bounds, false)
-      ) {
-        const msg = `Da khoi phuc va keo cua so Chrome 9222 len man hinh chinh (PID=${postRestored.pid}, HWND=${postRestored.hwnd}).`;
-        log('success', msg);
-        return {
-          ok: true,
-          pid: postRestored.pid,
-          hwnd: postRestored.hwnd,
-          bounds: postRestored.bounds,
-          activeUrl: postRestored.activeUrl || activeUrl,
-          tabsCount: postRestored.allTabsCount,
-          status: postRestored,
-          message: msg,
-        };
-      }
-    }
-
     if (osBefore.listening) {
-      log(
-        'warn',
-        `Phat hien tien trinh Chrome 9222 an hoac loi (${osBefore.ghostReason}, PID=${osBefore.pid || '?'}). Dang dong rieng cay PID ${osBefore.pid || '?'}...`,
-      );
-      await this.purgeGhost9222Process(port, profileDir);
+      if (opts?.forceRestart) {
+        if (osBefore.isAutomationProfile) {
+          log(
+            'info',
+            `Đang khởi động lại Chrome làm việc trên cổng ${port} (PID=${osBefore.pid})...`,
+          );
+          await this.purgeGhost9222Process(port, profileDir);
+        } else {
+          const fallbackPort = await this.findCleanFallbackPort(profileDir);
+          log(
+            'warn',
+            `Cổng ${port} đang thuộc phần mềm khác hoặc Chrome cá nhân (${osBefore.processName || 'tiến trình ngoài'}, PID=${osBefore.pid}). Hệ thống giữ nguyên tiến trình này và tự động chuyển sang cổng dự phòng sạch ${fallbackPort}.`,
+          );
+          this.activeDebugPort = fallbackPort;
+          port = fallbackPort;
+          cdpUrl = `http://127.0.0.1:${port}`;
+          if (osBefore.profilePids.length > 0) {
+            await this.purgeGhost9222Process(port, profileDir);
+          } else {
+            cleanProfileSingletonLocks(profileDir);
+          }
+        }
+      } else {
+        const retryProbe = await this.probeCdpWithRetry(port, 3500);
+        if (
+          retryProbe.ok &&
+          !osBefore.isGhostOrHeadless &&
+          osBefore.hwnd &&
+          osBefore.hwnd > 0
+        ) {
+          log(
+            'info',
+            `Phát hiện cửa sổ Chrome cổng ${port} đã tồn tại (PID=${osBefore.pid}, HWND=${osBefore.hwnd}), đang kéo lên màn hình chính...`,
+          );
+          const { activeUrl } = await this.bringChrome9222ToFront({
+            cdpUrl: retryProbe.cdpUrl,
+            port,
+            targetUrl,
+            profileDir,
+            webSocketDebuggerUrl: retryProbe.webSocketDebuggerUrl,
+            preferredUrlMatcher: opts?.preferredUrlMatcher,
+          });
+          const postRestored = await this.getStatus(retryProbe.cdpUrl);
+          if (
+            postRestored.ok &&
+            postRestored.connected &&
+            postRestored.pid &&
+            postRestored.hwnd &&
+            postRestored.bounds &&
+            this.isBoundsOnPrimaryMonitor(postRestored.bounds, false)
+          ) {
+            const msg = `Đã khôi phục và kéo cửa sổ Chrome cổng ${postRestored.port} lên màn hình chính (PID=${postRestored.pid}, HWND=${postRestored.hwnd}).`;
+            log('success', msg);
+            return {
+              ok: true,
+              port: postRestored.port,
+              cdpUrl: postRestored.cdpUrl,
+              pid: postRestored.pid,
+              hwnd: postRestored.hwnd,
+              bounds: postRestored.bounds,
+              activeUrl: postRestored.activeUrl || activeUrl,
+              tabsCount: postRestored.allTabsCount,
+              webSocketDebuggerUrl: postRestored.webSocketDebuggerUrl,
+              latencyMs: postRestored.latencyMs,
+              status: postRestored,
+              message: msg,
+            };
+          }
+        }
+
+        if (osBefore.isAutomationProfile) {
+          const healReason = !retryProbe.ok
+            ? `Cổng ${port} bị treo phản hồi CDP (PID=${osBefore.pid || '?'}), hệ thống đang tự động thu hồi và khởi động lại Chrome làm việc...`
+            : `Phát hiện tiến trình Chrome làm việc cổng ${port} chạy ẩn hoặc lỗi (${osBefore.ghostReason}, PID=${osBefore.pid || '?'}). Hệ thống đang tự động thu hồi và khởi động lại...`;
+          log('warn', healReason);
+          await this.purgeGhost9222Process(port, profileDir);
+        } else {
+          const fallbackPort = await this.findCleanFallbackPort(profileDir);
+          log(
+            'warn',
+            `Cổng ${port} đang bị phần mềm khác hoặc Chrome cá nhân chiếm dụng (${osBefore.processName || 'tiến trình ngoài'}, PID=${osBefore.pid || '?'}). Hệ thống giữ nguyên tiến trình đó và tự động chuyển sang cổng dự phòng sạch ${fallbackPort}.`,
+          );
+          this.activeDebugPort = fallbackPort;
+          port = fallbackPort;
+          cdpUrl = `http://127.0.0.1:${port}`;
+          if (osBefore.profilePids.length > 0) {
+            await this.purgeGhost9222Process(port, profileDir);
+          } else {
+            cleanProfileSingletonLocks(profileDir);
+          }
+        }
+      }
     } else if (osBefore.profilePids.length > 0) {
       log(
         'warn',
-        `Phat hien Chrome cu giu profile google-flow-chrome-profile (PID=${osBefore.profilePids.join(', ')}) khong mo cong ${port}. Dang don sach...`,
+        `Phát hiện tiến trình Chrome cũ giữ hồ sơ google-flow-chrome-profile (PID=${osBefore.profilePids.join(', ')}) nhưng chưa mở cổng ${port}. Đang thu hồi để khởi động sạch...`,
       );
       await this.purgeGhost9222Process(port, profileDir);
     } else {
@@ -1272,42 +1648,33 @@ export class Chrome9222ManagerService {
     this.resetProfileWindowPlacement(profileDir);
 
     const safeTargetUrl = (targetUrl || 'about:blank').replace(/"/g, '');
-    const chromeArgs = [
-      `--remote-debugging-port=${port}`,
-      '--remote-allow-origins=*',
-      `--user-data-dir="${profileDir}"`,
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--disable-background-mode',
-      '--disk-cache-size=52428800',
-      '--media-cache-size=10485760',
-      '--new-window',
-      `--window-position=${TARGET_WINDOW_LEFT},${TARGET_WINDOW_TOP}`,
-      `--window-size=${TARGET_WINDOW_WIDTH},${TARGET_WINDOW_HEIGHT}`,
-      `"${safeTargetUrl}"`,
-    ].join(' ');
+    const chromeArgs = buildWorkingChromeLaunchArgs({
+      port,
+      profileDir,
+      targetUrl: safeTargetUrl,
+      left: TARGET_WINDOW_LEFT,
+      top: TARGET_WINDOW_TOP,
+      width: TARGET_WINDOW_WIDTH,
+      height: TARGET_WINDOW_HEIGHT,
+    });
 
     log(
       'info',
-      `Dang khoi chay Chrome 9222 truc tiep tren WinSta0 Default (toa do ${TARGET_WINDOW_LEFT},${TARGET_WINDOW_TOP} kich thuoc ${TARGET_WINDOW_WIDTH}x${TARGET_WINDOW_HEIGHT})...`,
+      `Đang khởi chạy Chrome làm việc cổng ${port} trên màn hình chính (vị trí ${TARGET_WINDOW_LEFT},${TARGET_WINDOW_TOP} kích thước ${TARGET_WINDOW_WIDTH}x${TARGET_WINDOW_HEIGHT})...`,
     );
     const launchMeta = this.launchChromeViaInteractiveShell(chromeExe, chromeArgs);
     log(
       'info',
-      `Lenh khoi chay Chrome da gui qua ${launchMeta.method} (spawnPid=${launchMeta.pid}, win32Err=${launchMeta.win32Err}). Dang doi CDP va HWND tren WinSta0 Default...`,
+      `Đã gửi lệnh khởi chạy Chrome qua ${launchMeta.method} (spawnPid=${launchMeta.pid}, win32Err=${launchMeta.win32Err}). Đang chờ cổng ${port} phản hồi CDP...`,
     );
 
     let focusedOnce = false;
     let activeUrlResolved = safeTargetUrl;
 
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < 18; i++) {
       await new Promise((r) => setTimeout(r, 450));
-      const cdpPages = await axios
-        .get<Chrome9222TabSummary[]>(`${cdpUrl}/json/list`, { timeout: 500 })
-        .then((r) => (Array.isArray(r.data) ? r.data.filter((t) => t.type === 'page') : []))
-        .catch(() => []);
-
-      if (cdpPages.length === 0 && i < 6) {
+      const probeNow = await this.probeCdpEndpoint(port, 1500);
+      if (!probeNow.ok || (probeNow.pages.length === 0 && i < 6)) {
         continue;
       }
 
@@ -1316,15 +1683,16 @@ export class Chrome9222ManagerService {
         if (!focusedOnce) {
           focusedOnce = true;
           const focusRes = await this.bringChrome9222ToFront({
-            cdpUrl,
+            cdpUrl: probeNow.cdpUrl,
             port,
             targetUrl: safeTargetUrl,
             profileDir,
+            webSocketDebuggerUrl: probeNow.webSocketDebuggerUrl,
             preferredUrlMatcher: opts?.preferredUrlMatcher,
           });
           activeUrlResolved = focusRes.activeUrl || safeTargetUrl;
         }
-        const verified = await this.getStatus(cdpUrl);
+        const verified = await this.getStatus(probeNow.cdpUrl);
         if (
           verified.ok &&
           verified.connected &&
@@ -1333,15 +1701,20 @@ export class Chrome9222ManagerService {
           verified.bounds &&
           this.isBoundsOnPrimaryMonitor(verified.bounds, false)
         ) {
-          const msg = `Da mo cua so Chrome 9222 that tren man hinh chinh (PID=${verified.pid}, HWND=${verified.hwnd}, ${verified.allTabsCount} tab).`;
+          this.activeDebugPort = port;
+          const msg = `Đã mở cửa sổ Chrome cổng ${verified.port} trên màn hình chính (PID=${verified.pid}, HWND=${verified.hwnd}, ${verified.allTabsCount} tab, phản hồi ${verified.latencyMs ?? 0}ms).`;
           log('success', msg);
           return {
             ok: true,
+            port: verified.port,
+            cdpUrl: verified.cdpUrl,
             pid: verified.pid,
             hwnd: verified.hwnd,
             bounds: verified.bounds,
             activeUrl: verified.activeUrl || activeUrlResolved,
             tabsCount: verified.allTabsCount,
+            webSocketDebuggerUrl: verified.webSocketDebuggerUrl,
+            latencyMs: verified.latencyMs,
             status: verified,
             message: msg,
           };
@@ -1349,16 +1722,17 @@ export class Chrome9222ManagerService {
       }
     }
 
-    // Strict post-flight check failed -> return detailed HTTP 500, NEVER report false success
     const finalStatus = await this.getStatus(cdpUrl);
     const diagMsg =
-      `Khong the xac minh cua so Chrome 9222 hien thi tren man hinh chinh (PID=${finalStatus.pid || 0}, HWND=${finalStatus.hwnd || 0}, reason=${finalStatus.detailReason}, desktop=${finalStatus.desktopInfo || 'unknown'}). ` +
+      `Không thể xác minh cửa sổ Chrome cổng ${port} hiển thị trên màn hình chính (PID=${finalStatus.pid || 0}, HWND=${finalStatus.hwnd || 0}, lý do=${finalStatus.detailReason}, desktop=${finalStatus.desktopInfo || 'unknown'}). ` +
       (finalStatus.errorDetail || finalStatus.message);
 
     log('error', diagMsg);
     throw new InternalServerErrorException({
       ok: false,
       connected: false,
+      port,
+      cdpUrl,
       pid: finalStatus.pid,
       hwnd: finalStatus.hwnd,
       reason: finalStatus.detailReason,
@@ -1368,13 +1742,128 @@ export class Chrome9222ManagerService {
     });
   }
 
+  async ensureHealthyBrowser(
+    targetUrl?: string,
+    opts?: {
+      cdpUrl?: string;
+      forceRestart?: boolean;
+      preferredUrlMatcher?: (url: string) => boolean;
+      onLog?: (level: 'info' | 'warn' | 'success' | 'error', msg: string) => void;
+    },
+  ): Promise<Chrome9222Status> {
+    const effectiveCdpUrl = this.resolveEffectiveCdpUrl(opts?.cdpUrl);
+    if (!opts?.forceRestart) {
+      const current = await this.getStatus(effectiveCdpUrl);
+      if (
+        current.ok &&
+        current.connected &&
+        current.pid &&
+        current.hwnd &&
+        current.webSocketDebuggerUrl
+      ) {
+        return current;
+      }
+    }
+
+    const launched = await this.openOrFocusChrome9222(
+      (targetUrl || '').trim() || 'about:blank',
+      {
+        cdpUrl: effectiveCdpUrl,
+        forceRestart: opts?.forceRestart,
+        preferredUrlMatcher: opts?.preferredUrlMatcher,
+        onLog: opts?.onLog,
+      },
+    );
+    return launched.status;
+  }
+
+  async connectCdpBrowser(opts?: {
+    cdpUrl?: string;
+    targetUrl?: string;
+    autoHeal?: boolean;
+    forceRestart?: boolean;
+    preferredUrlMatcher?: (url: string) => boolean;
+    onLog?: (level: 'info' | 'warn' | 'success' | 'error', msg: string) => void;
+    timeoutMs?: number;
+  }): Promise<{
+    browser: Browser;
+    status: Chrome9222Status;
+    wsEndpoint: string;
+    disconnect: () => Promise<void>;
+  }> {
+    const effectiveCdpUrl = this.resolveEffectiveCdpUrl(opts?.cdpUrl);
+    const status =
+      opts?.autoHeal === false
+        ? await this.assertRealChrome9222Ready(effectiveCdpUrl)
+        : await this.ensureHealthyBrowser(opts?.targetUrl, {
+            cdpUrl: effectiveCdpUrl,
+            forceRestart: opts?.forceRestart,
+            preferredUrlMatcher: opts?.preferredUrlMatcher,
+            onLog: opts?.onLog,
+          });
+
+    let wsEndpoint = (status.webSocketDebuggerUrl || '').trim();
+    if (!wsEndpoint) {
+      const probe = await this.probeCdpWithRetry(status.port, 3500);
+      wsEndpoint = probe.webSocketDebuggerUrl || '';
+    }
+    if (!wsEndpoint) {
+      throw new BadRequestException(
+        `Không lấy được WebSocket CDP từ Chrome cổng ${status.port}. Vui lòng bấm "Khởi động lại Chrome".`,
+      );
+    }
+
+    let browser: Browser;
+    try {
+      browser = await chromium.connectOverCDP(wsEndpoint, {
+        timeout: opts?.timeoutMs ?? 30000,
+      });
+    } catch (err) {
+      throw new BadRequestException(
+        `Không kết nối được WebSocket CDP tới Chrome cổng ${status.port} (${wsEndpoint}). (${
+          err instanceof Error ? err.message : String(err)
+        })`,
+      );
+    }
+
+    return {
+      browser,
+      status,
+      wsEndpoint,
+      disconnect: async () => {
+        // Trong Playwright, close() trên kết nối CDP chỉ ngắt WebSocket client, không tắt trình duyệt Chrome
+        await browser.close().catch(() => undefined);
+      },
+    };
+  }
+
+  async withCdpBrowser<T>(
+    fn: (browser: Browser, status: Chrome9222Status) => Promise<T>,
+    opts?: {
+      cdpUrl?: string;
+      targetUrl?: string;
+      autoHeal?: boolean;
+      preferredUrlMatcher?: (url: string) => boolean;
+      onLog?: (level: 'info' | 'warn' | 'success' | 'error', msg: string) => void;
+      timeoutMs?: number;
+    },
+  ): Promise<T> {
+    const conn = await this.connectCdpBrowser(opts);
+    try {
+      return await fn(conn.browser, conn.status);
+    } finally {
+      await conn.disconnect();
+    }
+  }
+
   async assertRealChrome9222Ready(rawCdpUrl?: string): Promise<Chrome9222Status> {
-    const status = await this.getStatus(rawCdpUrl);
+    const effective = this.resolveEffectiveCdpUrl(rawCdpUrl);
+    const status = await this.getStatus(effective);
     if (!status.connected || !status.pid || !status.hwnd) {
       throw new BadRequestException(
         status.errorDetail ||
           status.message ||
-          `Chrome Port 9222 chua san sang tren man hinh chinh. Hay bam "Mo Chrome lam viec".`,
+          `Chrome cổng ${status.port} chưa sẵn sàng trên màn hình chính. Vui lòng bấm "Mở Chrome".`,
       );
     }
     return status;

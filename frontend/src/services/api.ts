@@ -1838,15 +1838,34 @@ export async function launchAgodaWorkingChrome(
   cdpUrl?: string,
   agodaUrl?: string,
   targetUrl?: string,
+  forceRestart = false,
 ): Promise<AgodaCdpStatus> {
   const res = await fetch('/api/agoda-sorter/launch-chrome', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cdpUrl, agodaUrl, targetUrl, forceRestart }),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không mở được Chrome làm việc.'),
+    );
+  }
+  return res.json();
+}
+
+export async function restartAgodaWorkingChrome(
+  cdpUrl?: string,
+  agodaUrl?: string,
+  targetUrl?: string,
+): Promise<AgodaCdpStatus> {
+  const res = await fetch('/api/agoda-sorter/restart-chrome', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ cdpUrl, agodaUrl, targetUrl }),
   });
   if (!res.ok) {
     throw new Error(
-      await parseHttpErrorDetail(res, 'Không mở được Chrome Port 9222.'),
+      await parseHttpErrorDetail(res, 'Không khởi động lại được Chrome làm việc.'),
     );
   }
   return res.json();

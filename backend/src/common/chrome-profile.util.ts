@@ -12,6 +12,20 @@ export const CHROME_CACHE_CAP_ARGS: readonly string[] = [
   '--disable-gpu-shader-disk-cache',
 ];
 
+/**
+ * Chromium CLI flags that prevent Windows 11 EcoQoS / Efficiency Mode and occlusion
+ * throttling from freezing background DevTools sessions during 24/7 operation.
+ */
+export const CHROME_ANTI_THROTTLE_ARGS: readonly string[] = [
+  '--remote-debugging-address=127.0.0.1',
+  '--remote-allow-origins=*',
+  '--disable-background-timer-throttling',
+  '--disable-backgrounding-occluded-windows',
+  '--disable-renderer-backgrounding',
+  '--disable-ipc-flooding-protection',
+  '--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,UseEcoQoSForBackgroundProcess',
+];
+
 export type Chrome9222Reason =
   | 'ready'
   | 'not_running'
@@ -60,6 +74,33 @@ export function extractCdpPort(cdpUrl: string): number {
   }
 }
 
+export function buildWorkingChromeLaunchArgs(params: {
+  port: number;
+  profileDir: string;
+  targetUrl: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}): string {
+  const safeTargetUrl = (params.targetUrl || 'about:blank').replace(/"/g, '');
+  const safeProfileDir = params.profileDir.replace(/"/g, '');
+  return [
+    `--remote-debugging-port=${params.port}`,
+    ...CHROME_ANTI_THROTTLE_ARGS,
+    `--user-data-dir="${safeProfileDir}"`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-background-mode',
+    '--disk-cache-size=52428800',
+    '--media-cache-size=10485760',
+    '--new-window',
+    `--window-position=${params.left},${params.top}`,
+    `--window-size=${params.width},${params.height}`,
+    `"${safeTargetUrl}"`,
+  ].join(' ');
+}
+
 export function findChromeExecutableSafe(): string | null {
   const candidates = [
     'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
@@ -82,14 +123,19 @@ export function findChromeExecutable(): string {
   const found = findChromeExecutableSafe();
   if (found) return found;
   throw new BadRequestException(
-    'Khong tim thay Google Chrome tren may. Vui long cai dat Google Chrome hoac tu mo Chrome voi co --remote-debugging-port=9222.',
+    'Không tìm thấy Google Chrome trên máy. Vui lòng cài đặt Google Chrome hoặc mở Chrome với cờ --remote-debugging-port=9222.',
   );
 }
 
 export function cleanProfileSingletonLocks(profileDir?: string): string[] {
   const removed: string[] = [];
   if (!profileDir || !fs.existsSync(profileDir)) return removed;
-  for (const name of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
+  for (const name of [
+    'SingletonLock',
+    'SingletonSocket',
+    'SingletonCookie',
+    'DevToolsActivePort',
+  ]) {
     const target = path.join(profileDir, name);
     try {
       if (fs.existsSync(target)) {
@@ -97,7 +143,7 @@ export function cleanProfileSingletonLocks(profileDir?: string): string[] {
         removed.push(name);
       }
     } catch {
-      // ignore if locked
+      // Bỏ qua nếu file đang bị khóa
     }
   }
   return removed;

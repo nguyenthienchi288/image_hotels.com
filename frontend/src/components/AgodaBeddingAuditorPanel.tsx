@@ -15,6 +15,7 @@ import {
   Pin,
   RefreshCw,
   Rocket,
+  RotateCcw,
   Search,
   Square,
   Terminal,
@@ -56,8 +57,10 @@ interface AgodaBeddingAuditorPanelProps {
   onGeminiApiKeyChange: (nextKey: string) => void;
   launchingChrome: boolean;
   checkingCdp: boolean;
+  restartingChrome?: boolean;
   onLaunchChrome: () => void;
   onCheckCdp: () => void;
+  onRestartChrome?: () => void;
   onCaptureActiveAgodaTab: () => void;
   onNotify: (type: ToastMessage['type'], text: string) => void;
   onGoToGoogleFlow?: (folderPath: string) => void;
@@ -115,8 +118,10 @@ export const AgodaBeddingAuditorPanel: React.FC<
   onGeminiApiKeyChange,
   launchingChrome,
   checkingCdp,
+  restartingChrome,
   onLaunchChrome,
   onCheckCdp,
+  onRestartChrome,
   onCaptureActiveAgodaTab,
   onNotify,
   onGoToGoogleFlow,
@@ -643,47 +648,67 @@ export const AgodaBeddingAuditorPanel: React.FC<
                 tone="emerald"
               />
             </div>
-            <span
-              className={`inline-flex w-full items-center gap-2 rounded-2xl border px-3.5 py-2.5 text-[14px] font-semibold ${
+            <div
+              className={`flex w-full items-start gap-2.5 rounded-2xl border px-3.5 py-2.5 text-[13.5px] font-semibold leading-snug ${
                 cdp.connected
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                  : 'border-amber-200 bg-amber-50 text-amber-800'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  : cdp.isGhostProcess ||
+                      cdp.reason === 'hidden_or_headless_process'
+                    ? 'border-rose-200 bg-rose-50 text-rose-800'
+                    : 'border-amber-200 bg-amber-50 text-amber-900'
               }`}
             >
-              <Chrome className="h-4 w-4 shrink-0" />
-              <span className="truncate">
+              <Chrome className="mt-0.5 h-4 w-4 shrink-0" />
+              <span className="min-w-0 flex-1 whitespace-normal break-words">
                 {cdp.connected
-                  ? `CDP 9222 OK (${cdp.agodaTabs.length} tab Agoda)`
-                  : 'Chưa nối Chrome 9222'}
+                  ? `Chrome cổng ${cdp.port || 9222} sẵn sàng (${cdp.agodaTabs.length} tab Agoda)`
+                  : stripEmojis(cdp.message || '') ||
+                    'Chưa kết nối Chrome làm việc'}
               </span>
-            </span>
+            </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={launchingChrome || restartingChrome || isBusy}
+              onClick={onLaunchChrome}
+              className="bento-btn-dark h-11 w-full px-3 text-[14px] cursor-pointer disabled:opacity-50"
+            >
+              {launchingChrome ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Chrome className="h-4 w-4" />
+              )}
+              Mở Chrome
+            </button>
+
+            <div className={onRestartChrome ? 'grid grid-cols-2 gap-2' : ''}>
               <button
                 type="button"
-                disabled={launchingChrome || isBusy}
-                onClick={onLaunchChrome}
-                className="bento-btn-dark h-11 px-3 text-[14px] cursor-pointer disabled:opacity-50"
-              >
-                {launchingChrome ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Chrome className="h-4 w-4" />
-                )}
-                Mở Chrome
-              </button>
-
-              <button
-                type="button"
-                disabled={checkingCdp || isBusy}
+                disabled={checkingCdp || restartingChrome || isBusy}
                 onClick={onCheckCdp}
-                className="bento-btn-secondary h-11 px-3 text-[14px] cursor-pointer"
+                className="bento-btn-secondary h-11 w-full px-3 text-[13.5px] cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw
-                  className={`h-4 w-4 ${checkingCdp ? 'animate-spin' : ''}`}
+                  className={`h-4 w-4 shrink-0 ${checkingCdp ? 'animate-spin' : ''}`}
                 />
                 Kiểm tra
               </button>
+
+              {onRestartChrome && (
+                <button
+                  type="button"
+                  disabled={restartingChrome || launchingChrome || isBusy}
+                  onClick={onRestartChrome}
+                  className="bento-btn-secondary h-11 w-full px-2.5 text-[13px] cursor-pointer disabled:opacity-50"
+                >
+                  {restartingChrome ? (
+                    <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                  ) : (
+                    <RotateCcw className="h-4 w-4 shrink-0" />
+                  )}
+                  <span className="whitespace-nowrap">Khởi động lại Chrome</span>
+                </button>
+              )}
             </div>
           </div>
         </section>
@@ -694,10 +719,11 @@ export const AgodaBeddingAuditorPanel: React.FC<
           <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
           <div>
             <p className="font-bold">
-              Cần đăng nhập Agoda Extranet trên Chrome Port 9222
+              Cần đăng nhập Agoda Extranet trên cửa sổ Chrome làm việc
             </p>
             <p className="mt-0.5 text-[14px] text-amber-900">
-              Vui lòng đăng nhập portal.agoda.com trên Chrome rồi bấm Quét lại.
+              {auditState.step ||
+                'Đã mở cửa sổ Chrome làm việc. Vui lòng đăng nhập tài khoản Agoda Extranet trên cửa sổ vừa hiện ra rồi bấm Quét lại.'}
             </p>
           </div>
         </div>

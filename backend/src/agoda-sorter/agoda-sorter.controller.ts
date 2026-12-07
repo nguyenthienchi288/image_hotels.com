@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Post, Query, Res } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Post, Query, Res } from '@nestjs/common';
 import { Response } from 'express';
 import { AgodaSorterService } from './agoda-sorter.service';
 import {
@@ -50,10 +50,29 @@ export class AgodaSorterController {
   }
 
   @Post('launch-chrome')
+  @HttpCode(200)
   async launchChrome(
-    @Body() body?: { cdpUrl?: string; agodaUrl?: string; targetUrl?: string },
+    @Body()
+    body?: {
+      cdpUrl?: string;
+      agodaUrl?: string;
+      targetUrl?: string;
+      forceRestart?: boolean;
+    },
   ) {
     return this.agodaSorterService.launchWorkingChrome(
+      body?.cdpUrl,
+      body?.targetUrl || body?.agodaUrl,
+      Boolean(body?.forceRestart),
+    );
+  }
+
+  @Post('restart-chrome')
+  @HttpCode(200)
+  async restartChrome(
+    @Body() body?: { cdpUrl?: string; agodaUrl?: string; targetUrl?: string },
+  ) {
+    return this.agodaSorterService.restartWorkingChrome(
       body?.cdpUrl,
       body?.targetUrl || body?.agodaUrl,
     );
