@@ -1,4 +1,20 @@
-import { Body, Controller, Get, HttpCode, Post, Query } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Optional,
+  Post,
+  Query,
+  Res,
+} from '@nestjs/common';
+import { Response } from 'express';
+import * as fs from 'fs';
+import * as path from 'path';
+import { FolderOpsService } from '../folder-ops/folder-ops.service';
+import { FolderOutputMode } from '../folder-ops/folder-ops.types';
+import { ZipStreamerService } from '../folder-ops/zip-streamer.service';
 import { GoogleFlowService } from './google-flow.service';
 import {
   FlowTask1Config,
@@ -6,10 +22,18 @@ import {
   ReplyResolutionFallbackPayload,
   Task2DownloadMode,
 } from './google-flow.types';
+import { MultiFolderUltraService } from './multi-folder-ultra.service';
+import { NanoBananaApiService } from './nano-banana-api.service';
 
 @Controller('api/google-flow')
 export class GoogleFlowController {
-  constructor(private readonly googleFlowService: GoogleFlowService) {}
+  constructor(
+    private readonly googleFlowService: GoogleFlowService,
+    @Optional() private readonly multiStation?: MultiFolderUltraService,
+    @Optional() private readonly nanoBanana?: NanoBananaApiService,
+    @Optional() private readonly folderOps?: FolderOpsService,
+    @Optional() private readonly zipStreamer?: ZipStreamerService,
+  ) {}
 
   @Get('status')
   getStatus() {
@@ -120,5 +144,88 @@ export class GoogleFlowController {
     },
   ) {
     return this.googleFlowService.startRetry1KUpgrade(body);
+  }
+
+  @Post('dual-output')
+  async dualOutput(
+    @Body()
+    body: {
+      mode: FolderOutputMode;
+      sourceDir?: string;
+      targetRootFolderPath?: string;
+      verify2k?: boolean;
+      require16x9?: boolean;
+      zipFileName?: string;
+    },
+    @Res() res: Response,
+  ) {
+    if (!this.folderOps || !this.zipStreamer) {
+      throw new BadRequestException('Dịch vụ thao tác thư mục chưa sẵn sàng.');
+    }
+
+    const candidates = [
+      body?.sourceDir,
+      this.multiStation?.getState()?.outputRootDir,
+      this.nanoBanana?.getState()?.outputRootDir,
+      body?.targetRootFolderPath,
+    ]
+      .map((s) => (s || '').trim())
+      .filter((s) => Boolean(s) && fs.existsSync(s));
+
+    const sourceDir = candidates[0];
+    if (!sourceDir) {
+      throw new BadRequestException(
+        'Chưa có thư mục ảnh đầu ra từ Google Flow để xuất hoặc cập nhật.',
+      );
+    }
+
+    if (body?.mode === 'zip') {
+      const zipName =
+        body?.zipFileName || `${path.basename(sourceDir)}_2K_Flow.zip`;
+      return this.zipStreamer.streamDirectoryToResponse(res, sourceDir, {
+        zipFileName: zipName,
+      });
+    }
+
+    const targetRoot = (
+      body?.targetRootFolderPath ||
+      this.multiStation?.getState()?.rootDirPath ||
+      this.nanoBanana?.getState()?.rootDirPath ||
+      ''
+    ).trim();
+    if (!targetRoot) {
+      throw new BadRequestException(
+        'Chưa chọn đường dẫn thư mục gốc trên máy để cập nhật ảnh 2K.',
+      );
+    }
+
+    const resolvedSource = this.folderOps.resolveExistingDir(sourceDir);
+    const resolvedTarget = this.folderOps.resolveExistingDir(targetRoot);
+
+    if (resolvedSource.toLowerCase() === resolvedTarget.toLowerCase()) {
+      const result = await this.folderOps.convertFolderToJpgInPlace(
+        resolvedTarget,
+        {
+          quality: 94,
+          keepNonImageFiles: true,
+          toolName: 'Cập nhật ảnh 2K Google Flow trực tiếp',
+        },
+      );
+      return res.json(result);
+    }
+
+    const result = await this.folderOps.mergeSourceDirIntoRootInPlace(
+      resolvedSource,
+      resolvedTarget,
+      {
+        overwriteExisting: true,
+        convertSourceToJpg: true,
+        quality: 94,
+        verifyMinWidth: body?.verify2k ? 1920 : undefined,
+        requireHorizontal16x9: Boolean(body?.require16x9),
+        toolName: 'Ghi cập nhật ảnh 2K Google Flow vào thư mục gốc',
+      },
+    );
+    return res.json(result);
   }
 }

@@ -10,6 +10,8 @@ import { JobExecutionBar } from './common/JobExecutionBar';
 import { NearbyChromeToolbar } from './nearby/NearbyChromeToolbar';
 import { NearbyLightboxModal } from './nearby/NearbyLightboxModal';
 import { NearbyLiveLogsPanel } from './nearby/NearbyLiveLogsPanel';
+import { useActiveFolder } from '../context/ActiveFolderContext';
+import { FolderDualActionBar } from './common/FolderDualActionBar';
 import {
   AlertCircle,
   Archive,
@@ -59,6 +61,8 @@ import {
   checkNaverMapCdp,
   clearNaverMapSession,
   createNaverMapSocket,
+  exportNaverMapDual,
+  exportRootFolderZip,
   getLightThumbUrl,
   finalizeNaverMapImages,
   getNaverMapSession,
@@ -85,6 +89,7 @@ import {
   PinterestSearchModal,
 } from './PinterestSearchModal';
 import {
+  FolderOutputMode,
   NaverMapCdpStatus,
   NaverMapJobState,
   NaverMapLogEntry,
@@ -377,6 +382,12 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
     useState<FinalizeBannerState | null>(null);
   const [copiedFinalizePath, setCopiedFinalizePath] = useState(false);
   const [stickyTopOffset, setStickyTopOffset] = useState<number | null>(null);
+  const { activeRootFolderPath, refreshFolderInfo, refreshSnapshots } =
+    useActiveFolder();
+  const [targetSubfolder, setTargetSubfolder] = useState('08_Surrounding_Views');
+  const [dualBusy, setDualBusy] = useState<FolderOutputMode | null>(null);
+  const [lastDualSnapshotId, setLastDualSnapshotId] = useState<string | null>(null);
+  const [lastDualStatus, setLastDualStatus] = useState<string | null>(null);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const logBoxRef = useRef<HTMLDivElement | null>(null);
@@ -2764,6 +2775,110 @@ export function NaverMapScraper({ onNotify }: NaverMapScraperProps) {
       />
 
       {/* 6. Modal Bản đồ Vị trí & Khoảng cách Trực quan (Leaflet + OSM) */}
+      <section className="bento-card-compact space-y-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <h3 className="text-lg font-extrabold text-slate-900">
+              Xuất bộ ảnh địa điểm xung quanh đã chọn
+            </h3>
+            <p className="text-base text-slate-600">
+              Đóng gói file .ZIP hoặc ghi thẳng vào thư mục con cảnh quan trong thư mục gốc.
+            </p>
+          </div>
+          <label className="block sm:w-72">
+            <span className="mb-1 block text-sm font-bold text-slate-700">
+              Thư mục con đích trong thư mục gốc
+            </span>
+            <input
+              type="text"
+              value={targetSubfolder}
+              onChange={(e) => setTargetSubfolder(e.target.value)}
+              placeholder="08_Surrounding_Views"
+              className="bento-input h-12 font-mono text-sm"
+            />
+          </label>
+        </div>
+
+        <FolderDualActionBar
+          targetRootPath={activeRootFolderPath}
+          actionSummary={`Ghi ${finalizablePlaces.length} địa điểm (${finalizablePhotoCount} ảnh đã chọn) vào thư mục con "${targetSubfolder || '08_Surrounding_Views'}" của thư mục gốc`}
+          zipDisabled={!job.jobId && !activeRootFolderPath}
+          inPlaceDisabled={!job.jobId || finalizablePhotoCount === 0}
+          busyMode={dualBusy}
+          lastSnapshotId={lastDualSnapshotId}
+          lastStatusText={lastDualStatus}
+          onExportZip={async () => {
+            setDualBusy('zip');
+            try {
+              if (job.jobId && finalizablePhotoCount > 0) {
+                const res = await exportNaverMapDual({
+                  mode: 'zip',
+                  jobId: job.jobId,
+                  folderName: finalizeFolderName || 'Surrounding_Views',
+                  places: finalizablePlaces.map((p) => ({
+                    placeId: p.placeId,
+                    nameEn: p.nameEn,
+                    photoIds: p.photos.map((ph) => ph.photoId),
+                  })),
+                });
+                if (res.mode === 'zip') {
+                  const msg = `Đã xuất file ${res.fileName}.`;
+                  setLastDualStatus(msg);
+                  onNotify?.('success', msg);
+                }
+              } else if (activeRootFolderPath) {
+                const name = await exportRootFolderZip({
+                  rootFolderPath: activeRootFolderPath,
+                });
+                setLastDualStatus(`Đã xuất gói ${name}.`);
+              }
+            } catch (err) {
+              onNotify?.(
+                'error',
+                err instanceof Error
+                  ? err.message
+                  : 'Lỗi xuất .ZIP ảnh xung quanh.',
+              );
+            } finally {
+              setDualBusy(null);
+            }
+          }}
+          onApplyInPlace={async () => {
+            if (!activeRootFolderPath || !job.jobId) return;
+            setDualBusy('inplace');
+            try {
+              const res = await exportNaverMapDual({
+                mode: 'inplace',
+                jobId: job.jobId,
+                targetRootFolderPath: activeRootFolderPath,
+                targetSubfolder: targetSubfolder.trim() || '08_Surrounding_Views',
+                places: finalizablePlaces.map((p) => ({
+                  placeId: p.placeId,
+                  nameEn: p.nameEn,
+                  photoIds: p.photos.map((ph) => ph.photoId),
+                })),
+              });
+              if (res.mode === 'inplace') {
+                setLastDualSnapshotId(res.data.snapshotId);
+                setLastDualStatus(res.data.message);
+                onNotify?.('success', res.data.message);
+                await refreshFolderInfo();
+                await refreshSnapshots();
+              }
+            } catch (err) {
+              onNotify?.(
+                'error',
+                err instanceof Error
+                  ? err.message
+                  : 'Lỗi cập nhật ảnh xung quanh vào thư mục gốc.',
+              );
+            } finally {
+              setDualBusy(null);
+            }
+          }}
+        />
+      </section>
+
       {job.buildingOrigin && (
         <NaverMapDistanceModal
           open={mapModal.open}

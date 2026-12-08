@@ -4,22 +4,28 @@ import {
   Controller,
   Get,
   NotFoundException,
+  Optional,
   Param,
   Post,
   Query,
   Res,
 } from '@nestjs/common';
-import archiver from 'archiver';
 import { spawn } from 'child_process';
 import { Response } from 'express';
 import * as fs from 'fs';
 import * as path from 'path';
+import { FolderOpsService } from '../folder-ops/folder-ops.service';
+import { ZipStreamerService } from '../folder-ops/zip-streamer.service';
 import { StayBatchService } from './stay-batch.service';
 import { StartStayBatchDto } from './stay-batch.types';
 
 @Controller('api/stay-batch')
 export class StayBatchController {
-  constructor(private readonly stayBatchService: StayBatchService) {}
+  constructor(
+    private readonly stayBatchService: StayBatchService,
+    @Optional() private readonly zipStreamer?: ZipStreamerService,
+    @Optional() private readonly folderOps?: FolderOpsService,
+  ) {}
 
   @Post('start')
   start(@Body() body: StartStayBatchDto) {
@@ -133,27 +139,44 @@ export class StayBatchController {
     if (!fs.existsSync(sourceDir)) {
       throw new NotFoundException('Thư mục lưu trữ không tồn tại.');
     }
+    if (!this.zipStreamer) {
+      throw new BadRequestException('Dịch vụ xuất .ZIP chưa sẵn sàng.');
+    }
 
-    const asciiFallback = downloadName.replace(/[^\x20-\x7E]/g, '_');
-    const encodedUtf8 = encodeURIComponent(downloadName);
-
-    res.setHeader('Content-Type', 'application/zip');
-    res.setHeader(
-      'Content-Disposition',
-      `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodedUtf8}`,
-    );
-
-    const archive = archiver('zip', { zlib: { level: 6 } });
-    archive.on('error', (err) => {
-      if (!res.headersSent) {
-        res.status(500).json({ message: err.message });
-      } else {
-        res.end();
-      }
+    return this.zipStreamer.streamDirectoryToResponse(res, sourceDir, {
+      zipFileName: downloadName,
+      zipInnerPrefix,
     });
+  }
 
-    archive.pipe(res);
-    archive.directory(sourceDir, zipInnerPrefix);
-    await archive.finalize();
+  @Post('apply-to-root')
+  async applyToRoot(
+    @Body()
+    body: {
+      batchId?: string;
+      targetRootFolderPath: string;
+      overwriteExisting?: boolean;
+    },
+  ) {
+    if (!this.folderOps) {
+      throw new BadRequestException('Dịch vụ thao tác thư mục chưa sẵn sàng.');
+    }
+    const batch = body?.batchId
+      ? this.stayBatchService.getBatchById(body.batchId)
+      : this.stayBatchService.getCurrentBatch();
+    if (!batch || !batch.outputPath || !fs.existsSync(batch.outputPath)) {
+      throw new NotFoundException(
+        'Chưa có phiên tải gộp đa link hoàn tất để ghi vào thư mục gốc.',
+      );
+    }
+
+    return this.folderOps.mergeSourceDirIntoRootInPlace(
+      batch.outputPath,
+      body.targetRootFolderPath,
+      {
+        overwriteExisting: body?.overwriteExisting ?? false,
+        toolName: 'Đồng bộ ảnh Tải gộp đa link vào thư mục gốc',
+      },
+    );
   }
 }

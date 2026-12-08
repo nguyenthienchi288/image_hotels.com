@@ -48,6 +48,7 @@ import {
   createGoogleFlowSocket,
   createPromptTemplate,
   deleteOrResetPromptTemplate,
+  exportGoogleFlowDual,
   getGoogleFlowStatus,
   getPromptTemplates,
   launchWorkingChrome,
@@ -57,6 +58,8 @@ import {
   setTask2DownloadMode,
   updatePromptTemplate,
 } from '../services/api';
+import { useActiveFolder } from '../context/ActiveFolderContext';
+import { FolderDualActionBar } from './common/FolderDualActionBar';
 import {
   AskResolutionFallbackPayload,
   CdpStatusResponse,
@@ -69,6 +72,7 @@ import {
   FlowTask1Config,
   FlowTask2Config,
   FlowTaskState,
+  FolderOutputMode,
   PromptTemplateItem,
   SceneCategoryKey,
   StudioAspectRatio,
@@ -373,6 +377,17 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
     useState<FlowTask2Config['resolution']>('2K');
   const [onlyAiGenerated, setOnlyAiGenerated] = useState(true);
   const [saveDirectory, setSaveDirectory] = useState('');
+  const { activeRootFolderPath, refreshFolderInfo, refreshSnapshots } =
+    useActiveFolder();
+  const [dualBusy, setDualBusy] = useState<FolderOutputMode | null>(null);
+  const [lastSnapshotId, setLastSnapshotId] = useState<string | null>(null);
+  const [lastDualStatus, setLastDualStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (activeRootFolderPath && !saveDirectory) {
+      setSaveDirectory(activeRootFolderPath);
+    }
+  }, [activeRootFolderPath, saveDirectory]);
   const [task2DelayMs, setTask2DelayMs] = useState(800);
   const [maxConcurrent, setMaxConcurrent] = useState(3);
   const [refreshOnUpscaleErrorCount, setRefreshOnUpscaleErrorCount] =
@@ -2042,6 +2057,71 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
         applyToAllFallback={applyToAllFallback}
         onChangeApplyToAll={setApplyToAllFallback}
         onReplyResolutionFallback={handleReplyResolutionFallback}
+      />
+
+      <FolderDualActionBar
+        targetRootPath={activeRootFolderPath || saveDirectory}
+        actionSummary="Đóng gói .ZIP hoặc cập nhật ảnh 2K từ Google Flow trực tiếp vào các thư mục con của thư mục gốc (có hậu kiểm sharp)"
+        zipDisabled={!(saveDirectory.trim() || activeRootFolderPath)}
+        inPlaceDisabled={!(saveDirectory.trim() || activeRootFolderPath)}
+        busyMode={dualBusy}
+        lastSnapshotId={lastSnapshotId}
+        lastStatusText={lastDualStatus}
+        onExportZip={async () => {
+          const src = (saveDirectory || activeRootFolderPath).trim();
+          if (!src) return;
+          setDualBusy('zip');
+          try {
+            const res = await exportGoogleFlowDual({
+              mode: 'zip',
+              sourceDir: src,
+              targetRootFolderPath: activeRootFolderPath || src,
+            });
+            if (res.mode === 'zip') {
+              const msg = `Đã xuất file ${res.fileName}.`;
+              setLastDualStatus(msg);
+              onNotify('success', msg);
+            }
+          } catch (err) {
+            onNotify(
+              'error',
+              err instanceof Error ? err.message : 'Lỗi xuất .ZIP Google Flow.',
+            );
+          } finally {
+            setDualBusy(null);
+          }
+        }}
+        onApplyInPlace={async () => {
+          const src = (saveDirectory || activeRootFolderPath).trim();
+          const target = (activeRootFolderPath || src).trim();
+          if (!src || !target) return;
+          setDualBusy('inplace');
+          try {
+            const res = await exportGoogleFlowDual({
+              mode: 'inplace',
+              sourceDir: src,
+              targetRootFolderPath: target,
+              verify2k: resolution === '2K' || resolution === '4K',
+              require16x9: aspectRatio === '16:9',
+            });
+            if (res.mode === 'inplace') {
+              setLastSnapshotId(res.data.snapshotId);
+              setLastDualStatus(res.data.message);
+              onNotify('success', res.data.message);
+              await refreshFolderInfo();
+              await refreshSnapshots();
+            }
+          } catch (err) {
+            onNotify(
+              'error',
+              err instanceof Error
+                ? err.message
+                : 'Lỗi cập nhật ảnh 2K vào thư mục gốc.',
+            );
+          } finally {
+            setDualBusy(null);
+          }
+        }}
       />
         </>
       )}

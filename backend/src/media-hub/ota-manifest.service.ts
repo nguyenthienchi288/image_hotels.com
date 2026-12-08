@@ -36,13 +36,18 @@ function escapeCsvCell(val: string | number): string {
 
 @Injectable()
 export class OtaManifestService {
-  async generateManifest(
-    dto: OtaManifestRequestDto,
-  ): Promise<OtaManifestResult> {
-    const targetDir = resolveMediaTargetDir(
-      dto.hotelFolder,
-      dto.localFolderPath,
-    );
+  async buildManifestBuffers(
+    targetDir: string,
+    dto: Partial<OtaManifestRequestDto> = {},
+  ): Promise<{
+    jsonBuffer: Buffer;
+    csvBuffer: Buffer;
+    totalImages: number;
+    channels: OtaChannelKey[];
+    previewEntries: OtaManifestChannelEntry[];
+    hotelName: string;
+    propertyId: string;
+  }> {
     const images = await walkMediaImages(targetDir);
     const hotelName = (dto.hotelName || path.basename(targetDir)).trim();
     const propertyId = (dto.propertyId || '').trim();
@@ -137,15 +142,6 @@ export class OtaManifestService {
       channels: channelEntries,
     };
 
-    const outputJsonPath = path.join(targetDir, 'ota-manifest.json');
-    const outputCsvPath = path.join(targetDir, 'ota-manifest.csv');
-
-    await fs.promises.writeFile(
-      outputJsonPath,
-      JSON.stringify(manifestPayload, null, 2),
-      'utf8',
-    );
-
     const csvHeader = [
       'channel',
       'recommendedOrder',
@@ -174,22 +170,42 @@ export class OtaManifestService {
         escapeCsvCell(r.webpUrl || ''),
       ].join(','),
     );
-    await fs.promises.writeFile(
-      outputCsvPath,
-      [csvHeader, ...csvLines].join('\n'),
-      'utf8',
-    );
 
     return {
-      ok: true,
-      hotelName,
-      propertyId,
-      targetDir,
-      outputJsonPath,
-      outputCsvPath,
+      jsonBuffer: Buffer.from(JSON.stringify(manifestPayload, null, 2), 'utf8'),
+      csvBuffer: Buffer.from([csvHeader, ...csvLines].join('\n'), 'utf8'),
       totalImages: baseAssets.length,
       channels: ALL_OTA_CHANNELS,
       previewEntries: allRows.slice(0, 25),
+      hotelName,
+      propertyId,
+    };
+  }
+
+  async generateManifest(
+    dto: OtaManifestRequestDto,
+  ): Promise<OtaManifestResult> {
+    const targetDir = resolveMediaTargetDir(
+      dto.hotelFolder,
+      dto.localFolderPath,
+    );
+    const built = await this.buildManifestBuffers(targetDir, dto);
+    const outputJsonPath = path.join(targetDir, 'ota-manifest.json');
+    const outputCsvPath = path.join(targetDir, 'ota-manifest.csv');
+
+    await fs.promises.writeFile(outputJsonPath, built.jsonBuffer);
+    await fs.promises.writeFile(outputCsvPath, built.csvBuffer);
+
+    return {
+      ok: true,
+      hotelName: built.hotelName,
+      propertyId: built.propertyId,
+      targetDir,
+      outputJsonPath,
+      outputCsvPath,
+      totalImages: built.totalImages,
+      channels: built.channels,
+      previewEntries: built.previewEntries,
     };
   }
 }

@@ -1,4 +1,6 @@
-import { Body, Controller, Get, Optional, Post } from '@nestjs/common';
+import { Body, Controller, Get, Optional, Post, Res } from '@nestjs/common';
+import { Response } from 'express';
+import { FolderOutputMode } from '../folder-ops/folder-ops.types';
 import { SqliteService } from '../database/sqlite.service';
 import { AsyncJobService } from '../queue/async-job.service';
 import { ImageWorkerPoolService } from '../workers/image-worker-pool.service';
@@ -68,5 +70,25 @@ export class MediaHubController {
   @Post('generate-manifest')
   generateManifest(@Body() body: OtaManifestRequestDto) {
     return this.otaManifest.generateManifest(body);
+  }
+
+  @Post('dual-output')
+  async dualOutput(
+    @Body()
+    body: MediaOptimizeRequestDto & {
+      mode: FolderOutputMode;
+      includeManifest?: boolean;
+      hotelName?: string;
+      propertyId?: string;
+      publicBaseUrl?: string;
+      zipFileName?: string;
+    },
+    @Res() res: Response,
+  ) {
+    if (body?.mode === 'zip') {
+      return this.optimizer.executeDualOutput(body, res);
+    }
+    const result = await this.optimizer.executeDualOutput(body);
+    return res.json(result);
   }
 }

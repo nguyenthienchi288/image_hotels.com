@@ -2327,3 +2327,79 @@ export interface MediaHubStatusResponse {
   latestUploadJob: AsyncJobSnapshot | null;
   databaseTables: Record<string, number> | null;
 }
+
+export type FolderOutputMode = 'zip' | 'inplace';
+
+export interface FolderSubfolderSummary {
+  name: string;
+  relativePath: string;
+  imageCount: number;
+}
+
+export interface FolderInspectResult {
+  path: string;
+  name: string;
+  subfolderCount: number;
+  imageCount: number;
+  nonJpgImageCount: number;
+  totalSizeBytes: number;
+  subfolders: FolderSubfolderSummary[];
+  isInsideDownloads: boolean;
+}
+
+export interface NativeFolderPickResponse {
+  cancelled: boolean;
+  path: string;
+  name: string;
+  inspect?: FolderInspectResult;
+  message?: string;
+}
+
+export interface ResolveDroppedFolderResult {
+  resolved: boolean;
+  path?: string;
+  name?: string;
+  inspect?: FolderInspectResult;
+  matchedBy?: 'exact_signature';
+  message: string;
+}
+
+export interface InPlaceSnapshotMeta {
+  snapshotId: string;
+  rootFolderPath: string;
+  rootFolderName: string;
+  toolName: string;
+  createdAt: number;
+  fileCount: number;
+  totalSizeBytes: number;
+  linkMode: 'hardlink' | 'copy' | 'mixed';
+}
+
+export interface ApplyInPlaceResponse {
+  ok: boolean;
+  action?: string;
+  mode?: 'inplace';
+  rootFolderPath?: string;
+  outputPath?: string;
+  outputDir?: string;
+  rootFolder?: string;
+  snapshotId: string;
+  processedCount?: number;
+  totalProcessed?: number;
+  deletedCount?: number;
+  deletedJunkCount?: number;
+  skippedCount?: number;
+  removedEmptyDirs?: number;
+  newRootFolderName?: string;
+  message: string;
+  details?: Record<string, unknown>;
+}
+
+export interface RollbackSnapshotResponse {
+  ok: boolean;
+  snapshotId: string;
+  rootFolderPath: string;
+  restoredFiles: number;
+  removedExtraFiles: number;
+  message: string;
+}

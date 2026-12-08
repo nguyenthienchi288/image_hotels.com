@@ -9,8 +9,16 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { getLightThumbUrl, getZipUrl, openLocalFolder } from '../services/api';
-import { DownloadedImage, JobState } from '../types';
+import {
+  applyScraperToRoot,
+  exportRootFolderZip,
+  getLightThumbUrl,
+  getZipUrl,
+  openLocalFolder,
+} from '../services/api';
+import { useActiveFolder } from '../context/ActiveFolderContext';
+import { DownloadedImage, FolderOutputMode, JobState } from '../types';
+import { FolderDualActionBar } from './common/FolderDualActionBar';
 import { ListPaginationBar } from './ListPaginationBar';
 
 interface GalleryPreviewProps {
@@ -34,6 +42,11 @@ export const GalleryPreview: React.FC<GalleryPreviewProps> = ({
   const [visibleCount, setVisibleCount] = useState(60);
   const [lightboxImg, setLightboxImg] = useState<DownloadedImage | null>(null);
   const [openNotice, setOpenNotice] = useState<string | null>(null);
+  const { activeRootFolderPath, refreshFolderInfo, refreshSnapshots } =
+    useActiveFolder();
+  const [dualBusy, setDualBusy] = useState<FolderOutputMode | null>(null);
+  const [lastSnapshotId, setLastSnapshotId] = useState<string | null>(null);
+  const [lastDualStatus, setLastDualStatus] = useState<string | null>(null);
 
   useEffect(() => {
     setVisibleCount(60);
@@ -45,10 +58,34 @@ export const GalleryPreview: React.FC<GalleryPreviewProps> = ({
     }
   }, [job.tabs.length, activeTabIdx]);
 
-  if (!job.tabs || job.tabs.length === 0) return null;
-
-  const activeTab = job.tabs[activeTabIdx] || job.tabs[0];
+  const activeTab = job.tabs?.[activeTabIdx] || job.tabs?.[0];
   const hasAnyDownloaded = job.downloadedImages > 0;
+
+  if (!job.tabs || job.tabs.length === 0) {
+    return (
+      <FolderDualActionBar
+        actionSummary="Xuất .ZIP thư mục gốc đang chọn hoặc chạy tải Hotels.com để đồng bộ trực tiếp"
+        zipDisabled={!activeRootFolderPath}
+        inPlaceDisabled={true}
+        busyMode={dualBusy}
+        lastSnapshotId={lastSnapshotId}
+        lastStatusText={lastDualStatus}
+        onExportZip={async () => {
+          if (!activeRootFolderPath) return;
+          setDualBusy('zip');
+          try {
+            const name = await exportRootFolderZip({
+              rootFolderPath: activeRootFolderPath,
+            });
+            setLastDualStatus(`Đã xuất ${name}.`);
+          } finally {
+            setDualBusy(null);
+          }
+        }}
+        onApplyInPlace={async () => undefined}
+      />
+    );
+  }
 
   const handleOpenFolder = async () => {
     try {
@@ -246,6 +283,64 @@ export const GalleryPreview: React.FC<GalleryPreviewProps> = ({
           Chưa có ảnh nào được tải xong trong tab này...
         </div>
       )}
+
+      <div className="mt-6">
+        <FolderDualActionBar
+          actionSummary={
+            hasAnyDownloaded
+              ? `Ghi đồng bộ ${job.downloadedImages} ảnh Hotels.com vào thư mục gốc`
+              : 'Chưa có ảnh mới tải từ Hotels.com'
+          }
+          zipDisabled={!hasAnyDownloaded && !activeRootFolderPath}
+          inPlaceDisabled={!hasAnyDownloaded || !job.jobId}
+          busyMode={dualBusy}
+          lastSnapshotId={lastSnapshotId}
+          lastStatusText={lastDualStatus}
+          onExportZip={async () => {
+            setDualBusy('zip');
+            try {
+              if (hasAnyDownloaded) {
+                const a = document.createElement('a');
+                a.href = resolveZipUrl();
+                a.download = `${job.hotelFolder || 'hotels_photos'}.zip`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                setLastDualStatus('Đã bắt đầu tải file .ZIP.');
+              } else if (activeRootFolderPath) {
+                const name = await exportRootFolderZip({
+                  rootFolderPath: activeRootFolderPath,
+                });
+                setLastDualStatus(`Đã xuất ${name}.`);
+              }
+            } finally {
+              setDualBusy(null);
+            }
+          }}
+          onApplyInPlace={async () => {
+            if (!activeRootFolderPath || !job.jobId) return;
+            setDualBusy('inplace');
+            try {
+              const res = await applyScraperToRoot({
+                jobId: job.jobId,
+                targetRootFolderPath: activeRootFolderPath,
+              });
+              setLastSnapshotId(res.snapshotId);
+              setLastDualStatus(res.message);
+              await refreshFolderInfo();
+              await refreshSnapshots();
+            } catch (err) {
+              setOpenNotice(
+                err instanceof Error
+                  ? err.message
+                  : 'Không đồng bộ được vào thư mục gốc.',
+              );
+            } finally {
+              setDualBusy(null);
+            }
+          }}
+        />
+      </div>
 
       {/* Lightbox Modal */}
       {lightboxImg && (

@@ -1,4 +1,5 @@
 import type { WorkspaceStep } from '../types';
+import { FOLDER_DUAL_ACTION_UI_CONFIG } from './folderDualActionUiConfig';
 
 export interface BentoNavItem {
   id: WorkspaceStep;
@@ -19,6 +20,7 @@ export const BENTO_UI_MASTER_CONFIG = {
     hideEmptyFlowFallbackList: true,
     showTechnicalInternalPaths: false,
     showCompactHeaderStatusDot: true,
+    ...FOLDER_DUAL_ACTION_UI_CONFIG.visibilityFlags,
   },
 
   mainNav: [

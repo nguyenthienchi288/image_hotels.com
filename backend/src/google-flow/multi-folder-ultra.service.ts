@@ -12,6 +12,8 @@ import { ActivityLogService } from '../activity-log/activity-log.service';
 import { AiHubService } from '../ai-hub/ai-hub.service';
 import { Chrome9222ManagerService } from '../common/chrome-9222-manager.service';
 import { resolveWorkspaceOutputDir } from '../common/workspace-paths.util';
+import { FolderOpsService } from '../folder-ops/folder-ops.service';
+import { InPlaceBackupService } from '../folder-ops/inplace-backup.service';
 import { KeepAwakeJigglerService } from '../overnight-mode/keep-awake-jiggler.service';
 import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import {
@@ -85,6 +87,8 @@ export class MultiFolderUltraService {
     @Optional() private readonly aiHub?: AiHubService,
     @Optional() private readonly overnightMode?: OvernightModeService,
     @Optional() private readonly keepAwake?: KeepAwakeJigglerService,
+    @Optional() private readonly folderOps?: FolderOpsService,
+    @Optional() private readonly backupService?: InPlaceBackupService,
   ) {
     this.gateway.registerMultiStationStateProvider(() => this.getState());
   }
@@ -115,7 +119,8 @@ export class MultiFolderUltraService {
         },
       ];
       for (const filePath of samples) {
-        const buf = await sharp(filePath)
+        const rawBuf = await fs.promises.readFile(filePath);
+        const buf = await sharp(rawBuf, { failOn: 'none' })
           .rotate()
           .resize(320, 320, { fit: 'inside', withoutEnlargement: true })
           .jpeg({ quality: 68 })
@@ -998,16 +1003,26 @@ export class MultiFolderUltraService {
       const base = path.basename(entry.name, ext);
       const outPath = path.join(targetDir, `${base}.jpg`);
       if (ext === '.jpg' || ext === '.jpeg') {
-        await fs.promises.copyFile(src, outPath);
+        const rawBuf = await fs.promises.readFile(src);
+        if (this.folderOps) {
+          await this.folderOps.writeFileAtomic(outPath, rawBuf);
+        } else {
+          await fs.promises.writeFile(outPath, rawBuf);
+        }
       } else {
-        const buf = await sharp(src)
+        const srcBuf = await fs.promises.readFile(src);
+        const buf = await sharp(srcBuf, { failOn: 'none' })
           .rotate()
           .toColorspace('srgb')
           .flatten({ background: '#ffffff' })
           .removeAlpha()
           .jpeg({ quality: jpegQuality, mozjpeg: true })
           .toBuffer();
-        await fs.promises.writeFile(outPath, buf);
+        if (this.folderOps) {
+          await this.folderOps.writeFileAtomic(outPath, buf);
+        } else {
+          await fs.promises.writeFile(outPath, buf);
+        }
       }
       count += 1;
     }
@@ -1043,6 +1058,12 @@ export class MultiFolderUltraService {
       saveMode === 'parallel_2k_flow'
         ? `${resolvedRoot}_2K_Flow`
         : resolvedRoot;
+
+    if (saveMode === 'in_place_backup' && this.backupService) {
+      await this.backupService
+        .createSnapshot(resolvedRoot, 'Google Flow 2K Đa Thư Mục')
+        .catch(() => undefined);
+    }
 
     const enabledFolders = (req.folders || []).filter((f) => f.enabled);
     if (enabledFolders.length === 0) {

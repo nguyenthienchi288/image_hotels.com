@@ -28,6 +28,8 @@ backend/.env.bak_upgrade
 backend/data/*.sqlite*
 data/*.sqlite*
 backend/data/traces/
+backend/data/inplace-backups/
+backend/data/temp-zips/
 data/traces/
 **/temp_verify*/
 **/data/activity-history.json

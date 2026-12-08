@@ -4,22 +4,28 @@ import {
   Controller,
   Get,
   NotFoundException,
+  Optional,
   Param,
   Post,
   Query,
   Res,
 } from '@nestjs/common';
-import archiver from 'archiver';
 import { spawn } from 'child_process';
 import { Response } from 'express';
 import * as fs from 'fs';
 import * as path from 'path';
+import { FolderOpsService } from '../folder-ops/folder-ops.service';
+import { ZipStreamerService } from '../folder-ops/zip-streamer.service';
 import { ScraperService } from './scraper.service';
 import { StartScrapeDto } from './scraper.types';
 
 @Controller('api/scraper')
 export class ScraperController {
-  constructor(private readonly scraperService: ScraperService) {}
+  constructor(
+    private readonly scraperService: ScraperService,
+    @Optional() private readonly zipStreamer?: ZipStreamerService,
+    @Optional() private readonly folderOps?: FolderOpsService,
+  ) {}
 
   @Post('start')
   async start(@Body() body: StartScrapeDto) {
@@ -88,28 +94,45 @@ export class ScraperController {
     if (!fs.existsSync(sourceDir)) {
       throw new NotFoundException('Thư mục lưu trữ không tồn tại.');
     }
+    if (!this.zipStreamer) {
+      throw new BadRequestException('Dịch vụ xuất .ZIP chưa sẵn sàng.');
+    }
 
-    const asciiFallback = downloadName.replace(/[^\x20-\x7E]/g, '_');
-    const encodedUtf8 = encodeURIComponent(downloadName);
-
-    res.setHeader('Content-Type', 'application/zip');
-    res.setHeader(
-      'Content-Disposition',
-      `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodedUtf8}`,
-    );
-
-    const archive = archiver('zip', { zlib: { level: 6 } });
-    archive.on('error', (err) => {
-      if (!res.headersSent) {
-        res.status(500).json({ message: err.message });
-      } else {
-        res.end();
-      }
+    return this.zipStreamer.streamDirectoryToResponse(res, sourceDir, {
+      zipFileName: downloadName,
+      zipInnerPrefix,
     });
+  }
 
-    archive.pipe(res);
-    archive.directory(sourceDir, zipInnerPrefix);
-    await archive.finalize();
+  @Post('apply-to-root')
+  async applyToRoot(
+    @Body()
+    body: {
+      jobId?: string;
+      targetRootFolderPath: string;
+      overwriteExisting?: boolean;
+    },
+  ) {
+    if (!this.folderOps) {
+      throw new BadRequestException('Dịch vụ thao tác thư mục chưa sẵn sàng.');
+    }
+    const job = body?.jobId
+      ? this.scraperService.getJobById(body.jobId)
+      : this.scraperService.getCurrentJob();
+    if (!job || !job.outputPath || !fs.existsSync(job.outputPath)) {
+      throw new NotFoundException(
+        'Chưa có phiên tải Hotels.com hoàn tất để ghi vào thư mục gốc.',
+      );
+    }
+
+    return this.folderOps.mergeSourceDirIntoRootInPlace(
+      job.outputPath,
+      body.targetRootFolderPath,
+      {
+        overwriteExisting: body?.overwriteExisting ?? false,
+        toolName: 'Đồng bộ ảnh Hotels.com vào thư mục gốc',
+      },
+    );
   }
 
   @Post('open-folder')

@@ -4,16 +4,23 @@ import {
   Controller,
   Get,
   NotFoundException,
+  Optional,
   Param,
   Post,
   Query,
   Res,
 } from '@nestjs/common';
-import archiver from 'archiver';
 import { spawn } from 'child_process';
 import { Response } from 'express';
 import * as fs from 'fs';
 import * as path from 'path';
+import { FolderOpsService } from '../folder-ops/folder-ops.service';
+import {
+  FolderOutputMode,
+  VirtualTreeEntry,
+} from '../folder-ops/folder-ops.types';
+import { InPlaceBackupService } from '../folder-ops/inplace-backup.service';
+import { ZipStreamerService } from '../folder-ops/zip-streamer.service';
 import { NaverMapService } from './naver-map.service';
 import {
   AddCustomPinterestPlaceDto,
@@ -32,6 +39,9 @@ export class NaverMapController {
   constructor(
     private readonly naverMapService: NaverMapService,
     private readonly pinterestSearchService: PinterestSearchService,
+    @Optional() private readonly zipStreamer?: ZipStreamerService,
+    @Optional() private readonly folderOps?: FolderOpsService,
+    @Optional() private readonly backupService?: InPlaceBackupService,
   ) {}
 
   @Get('cdp-status')
@@ -232,35 +242,22 @@ export class NaverMapController {
 
     const folderLabel = path.basename(baseDir) || 'naver_map_nearby';
     const downloadName = `${folderLabel}.zip`;
-    const asciiFallback = downloadName.replace(/[^\x20-\x7E]/g, '_');
-    const encodedUtf8 = encodeURIComponent(downloadName);
 
-    res.setHeader('Content-Type', 'application/zip');
-    res.setHeader(
-      'Content-Disposition',
-      `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodedUtf8}`,
-    );
+    if (!this.zipStreamer) {
+      throw new BadRequestException('Dịch vụ xuất .ZIP chưa sẵn sàng.');
+    }
 
-    const archive = archiver('zip', { zlib: { level: 6 } });
-    archive.on('error', (err) => {
-      if (!res.headersSent) {
-        res.status(500).json({ message: err.message });
-      } else {
-        res.end();
-      }
-    });
-
-    archive.pipe(res);
-
-    // Đóng gói chỉ các địa điểm và hình ảnh đã được người dùng duyệt chọn
+    const entries: VirtualTreeEntry[] = [];
     for (const place of selectedPlaces) {
       const placeDirName =
         path.basename(place.folderPath) ||
         `${String(place.indexInCategory).padStart(2, '0')}_${place.safeNameEn}`;
       for (const photo of place.photos) {
         if (photo.filePath && fs.existsSync(photo.filePath)) {
-          const entryName = `${folderLabel}/${place.categoryGroupEn}/${placeDirName}/${photo.fileName}`;
-          archive.file(photo.filePath, { name: entryName });
+          entries.push({
+            archiveRelativePath: `${folderLabel}/${place.categoryGroupEn}/${placeDirName}/${photo.fileName}`,
+            sourcePath: photo.filePath,
+          });
         }
       }
     }
@@ -273,10 +270,150 @@ export class NaverMapController {
       selectedPlacesCount: selectedPlaces.length,
       places: selectedPlaces,
     };
-    archive.append(JSON.stringify(summaryPayload, null, 2), {
-      name: `${folderLabel}/places_summary.json`,
+    entries.push({
+      archiveRelativePath: `${folderLabel}/places_summary.json`,
+      buffer: Buffer.from(JSON.stringify(summaryPayload, null, 2), 'utf8'),
     });
 
-    await archive.finalize();
+    await this.zipStreamer.streamVirtualEntriesToResponse(
+      res,
+      entries,
+      downloadName,
+    );
+  }
+
+  @Post('dual-output')
+  async dualOutput(
+    @Body()
+    body: {
+      jobId?: string;
+      mode: FolderOutputMode;
+      targetRootFolderPath?: string;
+      targetSubfolder?: string;
+      folderName?: string;
+      places?: FinalizeNaverMapDto['places'];
+      zipFileName?: string;
+    },
+    @Res() res: Response,
+  ) {
+    if (!this.zipStreamer || !this.folderOps || !this.backupService) {
+      throw new BadRequestException('Dịch vụ thao tác thư mục chưa sẵn sàng.');
+    }
+
+    const job = this.naverMapService.getJobById(body?.jobId);
+    if (!job || !job.jobId || !job.outputPath) {
+      throw new NotFoundException(
+        'Chưa có phiên quét địa điểm xung quanh để xuất hoặc cập nhật.',
+      );
+    }
+
+    const selectedPlaces = job.places.filter((p) => p.selected !== false);
+    const requestedPlaces =
+      Array.isArray(body?.places) && body.places.length > 0
+        ? body.places
+        : selectedPlaces.map((p) => ({
+            placeId: p.placeId,
+            nameEn: p.nameEn,
+            photoIds: p.photos.map((ph) => ph.photoId),
+          }));
+
+    const placeMap = new Map(job.places.map((p) => [p.placeId, p]));
+    const packedPhotos: Array<{ srcPath: string; fileName: string }> = [];
+    const usedFileNames = new Set<string>();
+    const usedBases = new Map<string, number>();
+
+    for (const reqPlace of requestedPlaces) {
+      const place = placeMap.get(reqPlace.placeId);
+      if (!place) continue;
+      const allowIds = new Set(reqPlace.photoIds || []);
+      const validPhotos = place.photos.filter(
+        (ph) => allowIds.has(ph.photoId) && ph.filePath && fs.existsSync(ph.filePath),
+      );
+      if (validPhotos.length === 0) continue;
+
+      const rawBase = (reqPlace.nameEn || place.nameEn || place.safeNameEn || place.placeId)
+        .normalize('NFC')
+        .replace(/[^a-zA-Z0-9_-]+/g, '_')
+        .replace(/^_+|_+$/g, '') || place.placeId;
+      const occ = (usedBases.get(rawBase.toLowerCase()) || 0) + 1;
+      usedBases.set(rawBase.toLowerCase(), occ);
+      const uniqueBase = occ === 1 ? rawBase : `${rawBase}_${occ}`;
+
+      validPhotos.forEach((ph, idx) => {
+        const ext = path.extname(ph.filePath).toLowerCase() || '.jpg';
+        const num = String(idx + 1).padStart(2, '0');
+        let fileName = `${uniqueBase}_${num}${ext}`;
+        let dup = 2;
+        while (usedFileNames.has(fileName.toLowerCase())) {
+          fileName = `${uniqueBase}_${num}_v${dup++}${ext}`;
+        }
+        usedFileNames.add(fileName.toLowerCase());
+        packedPhotos.push({ srcPath: ph.filePath, fileName });
+      });
+    }
+
+    if (packedPhotos.length === 0) {
+      throw new BadRequestException(
+        'Chưa có ảnh địa điểm nào được chọn để xuất.',
+      );
+    }
+
+    const subName = (body?.targetSubfolder || '08_Surrounding_Views').trim();
+
+    if (body?.mode === 'zip') {
+      const folderLabel =
+        (body?.folderName || '').trim() ||
+        path.basename(job.outputPath) ||
+        'Surrounding_Views';
+      const virtualEntries: VirtualTreeEntry[] = packedPhotos.map((p) => ({
+        archiveRelativePath: `${folderLabel}/${p.fileName}`,
+        sourcePath: p.srcPath,
+      }));
+      const zipName = body?.zipFileName || `${folderLabel}.zip`;
+      return this.zipStreamer.streamVirtualEntriesToResponse(
+        res,
+        virtualEntries,
+        zipName,
+      );
+    }
+
+    const targetRoot = this.folderOps.resolveExistingDir(
+      body?.targetRootFolderPath || '',
+    );
+    const snapshot = await this.backupService.createSnapshot(
+      targetRoot,
+      'Cập nhật ảnh xung quanh Naver Map',
+    );
+
+    const destDir = subName
+      ? this.folderOps.resolveInside(targetRoot, subName)
+      : targetRoot;
+    await fs.promises.mkdir(destDir, { recursive: true });
+
+    let copiedCount = 0;
+    try {
+      for (const item of packedPhotos) {
+        const buf = await this.folderOps.readBufferForSharp(item.srcPath);
+        await this.folderOps.writeFileAtomic(
+          path.join(destDir, item.fileName),
+          buf,
+        );
+        copiedCount += 1;
+      }
+      return res.json({
+        ok: true,
+        mode: 'inplace',
+        snapshotId: snapshot.snapshotId,
+        rootFolderPath: targetRoot,
+        targetDir: destDir,
+        processedCount: copiedCount,
+        message: `Đã cập nhật ${copiedCount} ảnh cảnh quan xung quanh vào "${subName || path.basename(targetRoot)}".`,
+      });
+    } catch (err) {
+      await this.backupService
+        .rollbackSnapshot(snapshot.snapshotId)
+        .catch(() => undefined);
+      throw err;
+    }
   }
 }

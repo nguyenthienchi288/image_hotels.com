@@ -20,6 +20,12 @@ import * as fs from 'fs';
 import * as path from 'path';
 import sharp from 'sharp';
 import { Optional } from '@nestjs/common';
+import { FolderOpsService } from '../folder-ops/folder-ops.service';
+import {
+  FolderOutputMode,
+  VirtualTreeEntry,
+} from '../folder-ops/folder-ops.types';
+import { ZipStreamerService } from '../folder-ops/zip-streamer.service';
 import { ImageWorkerPoolService } from '../workers/image-worker-pool.service';
 import { FolderTranslatorService } from './folder-translator.service';
 import { GeminiClientService } from './gemini-client.service';
@@ -52,6 +58,8 @@ export class ImageToolsController {
     private readonly geminiClientService: GeminiClientService,
     private readonly storageMaintenanceService: StorageMaintenanceService,
     @Optional() private readonly workerPool?: ImageWorkerPoolService,
+    @Optional() private readonly folderOps?: FolderOpsService,
+    @Optional() private readonly zipStreamer?: ZipStreamerService,
   ) {}
 
   @Post('convert-to-jpg')
@@ -164,7 +172,8 @@ export class ImageToolsController {
         }
       }
       if (!thumbBuffer) {
-        thumbBuffer = await sharp(resolved)
+        const rawBuf = await fs.promises.readFile(resolved);
+        thumbBuffer = await sharp(rawBuf, { failOn: 'none' })
           .rotate()
           .resize(safeW, safeW, { fit: 'inside', withoutEnlargement: true })
           .jpeg({ quality: 72 })
@@ -262,7 +271,8 @@ export class ImageToolsController {
     const safeW = Math.min(1200, Math.max(80, Math.round(width)));
     const q = safeW <= 360 ? 72 : 80;
     try {
-      const thumbBuffer = await sharp(resolved)
+      const rawBuf = await fs.promises.readFile(resolved);
+      const thumbBuffer = await sharp(rawBuf, { failOn: 'none' })
         .rotate()
         .resize(safeW, safeW, { fit: 'inside', withoutEnlargement: true })
         .jpeg({ quality: q })
@@ -343,6 +353,192 @@ export class ImageToolsController {
   @Post('classify-apply')
   async classifyApply(@Body() body: SceneClassifyApplyRequest) {
     return this.sceneClassifierService.applyClassification(body);
+  }
+
+  @Post('convert-folder-to-jpg')
+  async convertFolderToJpgDual(
+    @Body()
+    body: {
+      mode: FolderOutputMode;
+      hotelFolder?: string;
+      localFolderPath?: string;
+      quality?: number;
+      keepExistingJpg?: boolean;
+      keepNonImageFiles?: boolean;
+      zipFileName?: string;
+    },
+    @Res() res: Response,
+  ) {
+    if (!this.folderOps || !this.zipStreamer) {
+      throw new BadRequestException('Dịch vụ thao tác thư mục chưa sẵn sàng.');
+    }
+    const targetDir = this.imageToolsService.resolveTargetDir(
+      body?.hotelFolder,
+      body?.localFolderPath,
+    );
+    const quality = body?.quality ?? 92;
+
+    if (body?.mode === 'zip') {
+      const entries = await this.folderOps.buildConvertedToJpgVirtualEntries(
+        targetDir,
+        {
+          quality,
+          keepExistingJpg: body?.keepExistingJpg ?? true,
+          keepNonImageFiles: body?.keepNonImageFiles ?? false,
+        },
+      );
+      const zipName =
+        body?.zipFileName || `${path.basename(targetDir)}_JPG.zip`;
+      return this.zipStreamer.streamVirtualEntriesToResponse(
+        res,
+        entries,
+        zipName,
+      );
+    }
+
+    const result = await this.folderOps.convertFolderToJpgInPlace(targetDir, {
+      quality,
+      keepNonImageFiles: body?.keepNonImageFiles ?? true,
+      toolName: 'Chuyển sang .JPG',
+    });
+    return res.json(result);
+  }
+
+  @Post('dedup-dual')
+  async dedupDual(
+    @Body()
+    body: {
+      mode: FolderOutputMode;
+      hotelFolder?: string;
+      localFolderPath?: string;
+      duplicateRelativePaths: string[];
+      renumberAiFiles?: boolean;
+      similarityThreshold?: number;
+      totalScanned?: number;
+      zipFileName?: string;
+    },
+    @Res() res: Response,
+  ) {
+    if (body?.mode === 'zip') {
+      return this.imageDeduplicatorService.executeDedupDual(body, res);
+    }
+    const result = await this.imageDeduplicatorService.executeDedupDual(body);
+    return res.json(result);
+  }
+
+  @Post('classify-dual')
+  async classifyDual(
+    @Body()
+    body: SceneClassifyApplyRequest & {
+      mode: FolderOutputMode;
+      zipFileName?: string;
+    },
+    @Res() res: Response,
+  ) {
+    if (body?.mode === 'zip') {
+      return this.sceneClassifierService.executeClassificationDual(body, res);
+    }
+    const result =
+      await this.sceneClassifierService.executeClassificationDual(body);
+    return res.json(result);
+  }
+
+  @Post('translate-rename-dual')
+  async translateRenameDual(
+    @Body()
+    body: {
+      mode: FolderOutputMode;
+      hotelFolder?: string;
+      localFolderPath?: string;
+      newRootFolderName?: string;
+      cleanupEmptyDirs?: boolean;
+      stripTrailingCount?: boolean;
+      separator?: string;
+      padLength?: number;
+      startNumber?: number;
+      suffix?: string;
+      zipFileName?: string;
+      operations?: Array<{
+        oldRelativePath: string;
+        newRelativePath: string;
+      }>;
+    },
+    @Res() res: Response,
+  ) {
+    if (!this.folderOps || !this.zipStreamer) {
+      throw new BadRequestException('Dịch vụ thao tác thư mục chưa sẵn sàng.');
+    }
+
+    const targetDir = this.imageToolsService.resolveTargetDir(
+      body?.hotelFolder,
+      body?.localFolderPath,
+    );
+    const oldRootName = path.basename(targetDir);
+    const effectiveRootName =
+      (body?.newRootFolderName || '').trim() || oldRootName;
+
+    let operations = Array.isArray(body?.operations) ? body.operations : [];
+    if (operations.length === 0) {
+      const plan = await this.folderTranslatorService.buildTranslatedRenamePlan(
+        targetDir,
+        {
+          stripTrailingCount: body?.stripTrailingCount,
+          separator: body?.separator,
+          padLength: body?.padLength,
+          startNumber: body?.startNumber,
+          suffix: body?.suffix,
+          newRootFolderName: effectiveRootName,
+        },
+      );
+      operations = plan.operations.map((op) => ({
+        oldRelativePath: op.oldRelativePath,
+        newRelativePath: op.newRelativePath,
+      }));
+    }
+
+    if (operations.length === 0) {
+      throw new BadRequestException(
+        'Không tìm thấy tệp ảnh nào trong thư mục để đổi tên.',
+      );
+    }
+
+    if (body?.mode === 'zip') {
+      const virtualEntries: VirtualTreeEntry[] = [];
+      for (const op of operations) {
+        const oldRel = this.folderOps.stripRootPrefixes(op.oldRelativePath, [
+          oldRootName,
+        ]);
+        const newRel = this.folderOps.stripRootPrefixes(op.newRelativePath, [
+          effectiveRootName,
+          oldRootName,
+        ]);
+        const srcAbs = this.folderOps.resolveInside(targetDir, oldRel);
+        if (!fs.existsSync(srcAbs)) continue;
+        virtualEntries.push({
+          archiveRelativePath: `${effectiveRootName}/${newRel}`,
+          sourcePath: srcAbs,
+          transform: 'none',
+        });
+      }
+      const zipName =
+        body?.zipFileName || `${effectiveRootName}_renamed.zip`;
+      return this.zipStreamer.streamVirtualEntriesToResponse(
+        res,
+        virtualEntries,
+        zipName,
+      );
+    }
+
+    const result = await this.folderOps.renameBatchInPlace(
+      targetDir,
+      operations,
+      {
+        newRootFolderName: body?.newRootFolderName,
+        cleanupEmptyDirs: body?.cleanupEmptyDirs,
+        toolName: 'Dịch & Đổi tên _ai.jpg',
+      },
+    );
+    return res.json(result);
   }
 
   @Post('open-local-folder')

@@ -3,13 +3,17 @@ import { PLATFORM_EVOLUTION_UI_CONFIG } from '../config/platformEvolutionUiConfi
 import {
   generateOtaManifest,
   getMediaHubStatus,
+  optimizeMediaHubDual,
   optimizeMediaHubFolder,
   saveCloudStorageConfig,
   uploadMediaToCloud,
 } from '../services/api';
+import { useActiveFolder } from '../context/ActiveFolderContext';
+import { FolderDualActionBar } from './common/FolderDualActionBar';
 import {
   CloudUploadResult,
   DownloadedHotelSummary,
+  FolderOutputMode,
   MediaHubStatusResponse,
   MediaOptimizeResult,
   OtaManifestResult,
@@ -62,6 +66,17 @@ export const MediaHubPanel: React.FC<MediaHubPanelProps> = ({
   const [manifestBusy, setManifestBusy] = useState(false);
   const [manifestResult, setManifestResult] =
     useState<OtaManifestResult | null>(null);
+  const { activeRootFolderPath, refreshFolderInfo, refreshSnapshots } =
+    useActiveFolder();
+  const [dualBusy, setDualBusy] = useState<FolderOutputMode | null>(null);
+  const [lastSnapshotId, setLastSnapshotId] = useState<string | null>(null);
+  const [lastDualStatus, setLastDualStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (activeRootFolderPath) {
+      setCustomPath(activeRootFolderPath);
+    }
+  }, [activeRootFolderPath]);
 
   useEffect(() => {
     if (!selectedFolder && downloadedHotels.length > 0) {
@@ -334,6 +349,85 @@ export const MediaHubPanel: React.FC<MediaHubPanelProps> = ({
               </div>
             </div>
           )}
+
+          <FolderDualActionBar
+            targetRootPath={customPath.trim() || activeRootFolderPath}
+            actionSummary="Xuất gói .ZIP chuẩn hóa 5 kênh OTA hoặc tối ưu .JPG nét cao trực tiếp ngay trên các ảnh trong thư mục gốc"
+            zipDisabled={!selectedFolder && !customPath.trim() && !activeRootFolderPath}
+            inPlaceDisabled={!(customPath.trim() || activeRootFolderPath || selectedFolder)}
+            busyMode={dualBusy}
+            lastSnapshotId={lastSnapshotId}
+            lastStatusText={lastDualStatus}
+            zipButtonLabel="Xuất gói .ZIP chuẩn hóa OTA"
+            inPlaceButtonLabel="Chuẩn hóa .JPG nét cao vào thư mục gốc"
+            onExportZip={async () => {
+              setDualBusy('zip');
+              try {
+                const payload = customPath.trim() || activeRootFolderPath
+                  ? { localFolderPath: (customPath.trim() || activeRootFolderPath) }
+                  : { hotelFolder: selectedFolder };
+                const res = await optimizeMediaHubDual({
+                  mode: 'zip',
+                  ...payload,
+                  generateWebp,
+                  generateAvif,
+                  generateResponsiveWidths,
+                  includeManifest: true,
+                  hotelName: hotelName || undefined,
+                  propertyId: propertyId || undefined,
+                  publicBaseUrl: publicBaseUrl || undefined,
+                });
+                if (res.mode === 'zip') {
+                  const msg = `Đã xuất gói ${res.fileName} (kèm WebP & OTA Manifest).`;
+                  setLastDualStatus(msg);
+                  onNotify('success', msg);
+                }
+              } catch (err) {
+                onNotify(
+                  'error',
+                  err instanceof Error
+                    ? stripEmojis(err.message)
+                    : 'Lỗi xuất gói .ZIP chuẩn hóa OTA.',
+                );
+              } finally {
+                setDualBusy(null);
+              }
+            }}
+            onApplyInPlace={async () => {
+              setDualBusy('inplace');
+              try {
+                const payload = customPath.trim() || activeRootFolderPath
+                  ? { localFolderPath: (customPath.trim() || activeRootFolderPath) }
+                  : { hotelFolder: selectedFolder };
+                const res = await optimizeMediaHubDual({
+                  mode: 'inplace',
+                  ...payload,
+                  includeManifest: false,
+                  hotelName: hotelName || undefined,
+                  propertyId: propertyId || undefined,
+                  publicBaseUrl: publicBaseUrl || undefined,
+                });
+                if (res.mode === 'inplace') {
+                  setLastSnapshotId(res.data.snapshotId);
+                  setLastDualStatus(res.data.message);
+                  onNotify('success', res.data.message);
+                  onDiskUpdated?.();
+                  await refreshFolderInfo();
+                  await refreshSnapshots();
+                  await loadStatus();
+                }
+              } catch (err) {
+                onNotify(
+                  'error',
+                  err instanceof Error
+                    ? stripEmojis(err.message)
+                    : 'Lỗi tối ưu .JPG trực tiếp trên thư mục gốc.',
+                );
+              } finally {
+                setDualBusy(null);
+              }
+            }}
+          />
         </BentoCard>
 
         <BentoCard className="lg:col-span-6 space-y-5">

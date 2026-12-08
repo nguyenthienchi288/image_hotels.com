@@ -2,6 +2,7 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Locator, Page } from 'playwright-core';
+import sharp from 'sharp';
 import { SelectorRegistryService } from '../../selectors/selector-registry.service';
 import { FlowNavigationSubservice } from './flow-navigation.subservice';
 import { FlowHostCallbacks } from './flow-subservice.types';
@@ -865,5 +866,42 @@ export class FlowUpscaleDownloaderSubservice {
       reloaded,
       reason: `Thất bại sau ${maxRefreshRounds} đợt Refresh`,
     };
+  }
+
+  async verifyDownloadedImageWithSharp(
+    filePath: string,
+    minWidth = 1600,
+  ): Promise<{ ok: boolean; width: number; height: number; reason?: string }> {
+    try {
+      const buf = await fs.promises.readFile(filePath);
+      const meta = await sharp(buf, { failOn: 'none' }).metadata();
+      const orient = meta.orientation || 1;
+      const w = orient >= 5 && orient <= 8 ? meta.height || 0 : meta.width || 0;
+      const h = orient >= 5 && orient <= 8 ? meta.width || 0 : meta.height || 0;
+      if (!w || !h) {
+        return {
+          ok: false,
+          width: w,
+          height: h,
+          reason: 'Không đọc được kích thước ảnh',
+        };
+      }
+      if (w < minWidth) {
+        return {
+          ok: false,
+          width: w,
+          height: h,
+          reason: `Chiều ngang ${w}px nhỏ hơn ngưỡng ${minWidth}px`,
+        };
+      }
+      return { ok: true, width: w, height: h };
+    } catch (err) {
+      return {
+        ok: false,
+        width: 0,
+        height: 0,
+        reason: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
 }

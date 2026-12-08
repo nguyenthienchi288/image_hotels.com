@@ -11,6 +11,8 @@ import sharp from 'sharp';
 import { ActivityLogService } from '../activity-log/activity-log.service';
 import { AiHubService } from '../ai-hub/ai-hub.service';
 import { resolveWorkspaceOutputDir } from '../common/workspace-paths.util';
+import { FolderOpsService } from '../folder-ops/folder-ops.service';
+import { InPlaceBackupService } from '../folder-ops/inplace-backup.service';
 import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import {
   GeminiClientService,
@@ -129,6 +131,8 @@ export class NanoBananaApiService {
     @Optional() private readonly activityLog?: ActivityLogService,
     @Optional() private readonly aiHub?: AiHubService,
     @Optional() private readonly overnightMode?: OvernightModeService,
+    @Optional() private readonly folderOps?: FolderOpsService,
+    @Optional() private readonly backupService?: InPlaceBackupService,
   ) {
     this.gateway.registerApiStudioStateProvider(() => this.getState());
   }
@@ -154,7 +158,8 @@ export class NanoBananaApiService {
         },
       ];
       for (const filePath of imagePaths.slice(0, 2)) {
-        const buf = await sharp(filePath)
+        const rawBuf = await fs.promises.readFile(filePath);
+        const buf = await sharp(rawBuf, { failOn: 'none' })
           .rotate()
           .resize(320, 320, { fit: 'inside', withoutEnlargement: true })
           .jpeg({ quality: 68 })
@@ -1342,7 +1347,8 @@ export class NanoBananaApiService {
       this.state.currentFolder = task.folderRelPath;
 
       try {
-        const meta = await sharp(task.sourcePath).metadata();
+        const srcBuf = await fs.promises.readFile(task.sourcePath);
+        const meta = await sharp(srcBuf, { failOn: 'none' }).metadata();
         const swapped = (meta.orientation ?? 1) >= 5;
         const origW = (swapped ? meta.height : meta.width) || 1600;
         const origH = (swapped ? meta.width : meta.height) || 900;
@@ -1358,7 +1364,7 @@ export class NanoBananaApiService {
         const compressInput = async (chosenSlot: BananaSlot) => {
           const maxSide = chosenSlot === 'banana_pro' ? 1536 : 1280;
           const q = chosenSlot === 'banana_pro' ? 88 : 85;
-          const buf = await sharp(task.sourcePath)
+          const buf = await sharp(srcBuf, { failOn: 'none' })
             .rotate()
             .toColorspace('srgb')
             .flatten({ background: '#ffffff' })
@@ -1454,7 +1460,11 @@ export class NanoBananaApiService {
         await fs.promises.mkdir(path.dirname(outputFilePath), {
           recursive: true,
         });
-        await fs.promises.writeFile(outputFilePath, finalBuffer);
+        if (this.folderOps) {
+          await this.folderOps.writeFileAtomic(outputFilePath, finalBuffer);
+        } else {
+          await fs.promises.writeFile(outputFilePath, finalBuffer);
+        }
 
         await this.writeManifestRecord(manifestPath, task.relativePath, {
           completedAt: Date.now(),

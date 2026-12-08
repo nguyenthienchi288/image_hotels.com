@@ -27,17 +27,22 @@ import {
 } from 'lucide-react';
 import {
   cleanDuplicatesOnDisk,
+  dedupFolderDual,
+  exportRootFolderZip,
   getLightThumbUrl,
   listDownloadedHotels,
   recordActivityLog,
   scanDuplicatesOnDisk,
 } from '../services/api';
+import { useActiveFolder } from '../context/ActiveFolderContext';
+import { FolderDualActionBar } from './common/FolderDualActionBar';
 import { ListPaginationBar } from './ListPaginationBar';
 import {
   ClusterSortOrder,
   DeduplicateScope,
   DownloadedHotelSummary,
   DuplicateCluster,
+  FolderOutputMode,
   ImageFingerprint,
   KeeperPriorityMode,
   RenamerHandoffBatch,
@@ -189,6 +194,21 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
   const [renumberAiFiles, setRenumberAiFiles] = useState(false);
   const [isCleaningDisk, setIsCleaningDisk] = useState(false);
   const [visibleClusterCount, setVisibleClusterCount] = useState(25);
+  const {
+    activeRootFolderPath,
+    tryResolveDroppedFolder,
+    refreshFolderInfo,
+    refreshSnapshots,
+  } = useActiveFolder();
+  const [dualBusy, setDualBusy] = useState<FolderOutputMode | null>(null);
+  const [lastDualSnapshotId, setLastDualSnapshotId] = useState<string | null>(null);
+  const [lastDualStatus, setLastDualStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (activeRootFolderPath && !diskPathInput) {
+      setDiskPathInput(activeRootFolderPath);
+    }
+  }, [activeRootFolderPath, diskPathInput]);
 
   useEffect(() => {
     setVisibleClusterCount(25);
@@ -415,6 +435,15 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
     setIsScanning(true);
     try {
       const scanned = await scanDataTransferItems(e.dataTransfer.items);
+      const resolvedPath = await tryResolveDroppedFolder(
+        scanned.rootFolderName,
+        scanned.files,
+      );
+      if (resolvedPath) {
+        setIsScanning(false);
+        await runDiskScan({ localFolderPath: resolvedPath });
+        return;
+      }
       await runBrowserScan(scanned.rootFolderName, scanned.files);
     } catch (err) {
       setIsScanning(false);
@@ -1254,7 +1283,7 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
             )}
           </section>
 
-          {/* Duplicate Clusters Side-by-Side */}
+      {/* Duplicate Clusters Side-by-Side */}
           {clustering.clusters.length === 0 ? (
             <section className="rounded-xl border border-emerald-200 bg-emerald-50 p-8 text-center">
               <CheckCircle2 className="mx-auto mb-2 h-9 w-9 text-emerald-600" />
@@ -1503,6 +1532,109 @@ export const DuplicateImageFinder: React.FC<DuplicateImageFinderProps> = ({
           )}
         </>
       )}
+
+      {/* Safe Export / Disk Action Bar + Dual Output */}
+      <FolderDualActionBar
+        targetRootPath={sourceLocalPath || activeRootFolderPath}
+        actionSummary={
+          fingerprints.length > 0
+            ? `Xóa trực tiếp ${stats.duplicateCount} ảnh trùng khỏi thư mục gốc (giữ lại ${stats.uniqueCount} ảnh nét nhất)`
+            : 'Quét thư mục để tìm ảnh trùng rồi xuất .ZIP hoặc xóa trực tiếp trong thư mục gốc'
+        }
+        zipDisabled={fingerprints.length === 0 && !activeRootFolderPath}
+        inPlaceDisabled={
+          !(sourceLocalPath || sourceHotelFolder || activeRootFolderPath) ||
+          (stats.duplicateCount === 0 && !renumberAiFiles)
+        }
+        busyMode={dualBusy}
+        lastSnapshotId={lastDualSnapshotId}
+        lastStatusText={lastDualStatus}
+        onExportZip={async () => {
+          const targetDisk = sourceLocalPath || activeRootFolderPath;
+          if (targetDisk && fingerprints.length > 0) {
+            setDualBusy('zip');
+            try {
+              const dupPaths = Array.from(removedIds)
+                .map((id) => fpById.get(id)?.relativePath)
+                .filter((p): p is string => Boolean(p));
+              const res = await dedupFolderDual({
+                mode: 'zip',
+                localFolderPath: targetDisk,
+                duplicateRelativePaths: dupPaths,
+                renumberAiFiles,
+                similarityThreshold,
+                totalScanned: fingerprints.length,
+                zipFileName: `${rootFolderName || 'Folder'}_deduped.zip`,
+              });
+              if (res.mode === 'zip') {
+                const msg = `Đã xuất file ${res.fileName} (${stats.uniqueCount} ảnh sạch).`;
+                setLastDualStatus(msg);
+                onNotify('success', msg);
+              }
+            } catch (err) {
+              onNotify(
+                'error',
+                err instanceof Error ? err.message : 'Lỗi xuất .ZIP lọc trùng.',
+              );
+            } finally {
+              setDualBusy(null);
+            }
+          } else if (fingerprints.length > 0) {
+            await handleExportCleanZip();
+          } else if (activeRootFolderPath) {
+            setDualBusy('zip');
+            try {
+              const name = await exportRootFolderZip({
+                rootFolderPath: activeRootFolderPath,
+              });
+              setLastDualStatus(`Đã xuất ${name}.`);
+            } finally {
+              setDualBusy(null);
+            }
+          }
+        }}
+        onApplyInPlace={async () => {
+          const targetDisk = sourceLocalPath || activeRootFolderPath;
+          const dupPaths = Array.from(removedIds)
+            .map((id) => fpById.get(id)?.relativePath)
+            .filter((p): p is string => Boolean(p));
+          if (!targetDisk && !sourceHotelFolder) return;
+          setDualBusy('inplace');
+          try {
+            const res = await dedupFolderDual({
+              mode: 'inplace',
+              hotelFolder: targetDisk ? undefined : sourceHotelFolder,
+              localFolderPath: targetDisk || undefined,
+              duplicateRelativePaths: dupPaths,
+              renumberAiFiles,
+              similarityThreshold,
+              totalScanned: fingerprints.length,
+            });
+            if (res.mode === 'inplace') {
+              setLastDualSnapshotId(res.data.snapshotId);
+              setLastDualStatus(res.data.message);
+              onNotify('success', res.data.message);
+              refreshDownloadsList();
+              onDiskCleaned?.();
+              await refreshFolderInfo();
+              await refreshSnapshots();
+              await runDiskScan({
+                hotelFolder: targetDisk ? undefined : sourceHotelFolder,
+                localFolderPath: targetDisk || undefined,
+              });
+            }
+          } catch (err) {
+            onNotify(
+              'error',
+              err instanceof Error
+                ? err.message
+                : 'Lỗi xóa ảnh trùng trực tiếp trên thư mục gốc.',
+            );
+          } finally {
+            setDualBusy(null);
+          }
+        }}
+      />
 
       {/* Lightbox Phóng to so sánh */}
       {lightboxState && lightboxFp && lightboxItem && (

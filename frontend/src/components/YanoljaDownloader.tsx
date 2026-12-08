@@ -19,15 +19,20 @@ import {
   Terminal,
 } from 'lucide-react';
 import {
+  applyYanoljaToRoot,
   controlYanoljaJob,
   createYanoljaSocket,
   DEFAULT_YANOLJA_URL,
+  exportRootFolderZip,
   getYanoljaStatus,
   getYanoljaZipUrl,
   openYanoljaFolder,
   startYanoljaJob,
 } from '../services/api';
+import { useActiveFolder } from '../context/ActiveFolderContext';
+import { FolderDualActionBar } from './common/FolderDualActionBar';
 import {
+  FolderOutputMode,
   ToastMessage,
   YanoljaGroupProgress,
   YanoljaJobState,
@@ -75,6 +80,11 @@ export const YanoljaDownloader: React.FC<YanoljaDownloaderProps> = ({
   const [keepCountInFolderName, setKeepCountInFolderName] = useState(true);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [job, setJob] = useState<YanoljaJobState>(INITIAL_YANOLJA_JOB);
+  const { activeRootFolderPath, refreshFolderInfo, refreshSnapshots } =
+    useActiveFolder();
+  const [dualBusy, setDualBusy] = useState<FolderOutputMode | null>(null);
+  const [lastSnapshotId, setLastSnapshotId] = useState<string | null>(null);
+  const [lastDualStatus, setLastDualStatus] = useState<string | null>(null);
 
   useEffect(() => {
     if (incomingUrl && incomingUrl.trim()) {
@@ -592,6 +602,68 @@ export const YanoljaDownloader: React.FC<YanoljaDownloaderProps> = ({
           )}
         </div>
       </section>
+      <FolderDualActionBar
+        actionSummary={
+          job.downloadedImages > 0
+            ? `Đồng bộ ${job.downloadedImages} ảnh NOL Yanolja ("${job.hotelFolder}") vào thư mục gốc`
+            : 'Xuất .ZIP thư mục gốc hoặc tải NOL Yanolja để đồng bộ trực tiếp'
+        }
+        zipDisabled={(!job.jobId || job.downloadedImages === 0) && !activeRootFolderPath}
+        inPlaceDisabled={!job.jobId || job.downloadedImages === 0}
+        busyMode={dualBusy}
+        lastSnapshotId={lastSnapshotId}
+        lastStatusText={lastDualStatus}
+        onExportZip={async () => {
+          setDualBusy('zip');
+          try {
+            if (job.jobId && job.downloadedImages > 0) {
+              const a = document.createElement('a');
+              a.href = getYanoljaZipUrl(job.jobId);
+              a.download = `${job.hotelFolder || 'yanolja'}.zip`;
+              document.body.appendChild(a);
+              a.click();
+              document.body.removeChild(a);
+              setLastDualStatus('Đã bắt đầu tải file .ZIP từ NOL Yanolja.');
+            } else if (activeRootFolderPath) {
+              const name = await exportRootFolderZip({
+                rootFolderPath: activeRootFolderPath,
+              });
+              setLastDualStatus(`Đã xuất ${name}.`);
+            }
+          } catch (err) {
+            onNotify(
+              'error',
+              err instanceof Error ? err.message : 'Không xuất được file .ZIP.',
+            );
+          } finally {
+            setDualBusy(null);
+          }
+        }}
+        onApplyInPlace={async () => {
+          if (!activeRootFolderPath || !job.jobId) return;
+          setDualBusy('inplace');
+          try {
+            const res = await applyYanoljaToRoot({
+              jobId: job.jobId,
+              targetRootFolderPath: activeRootFolderPath,
+            });
+            setLastSnapshotId(res.snapshotId);
+            setLastDualStatus(res.message);
+            onNotify('success', res.message);
+            await refreshFolderInfo();
+            await refreshSnapshots();
+          } catch (err) {
+            onNotify(
+              'error',
+              err instanceof Error
+                ? err.message
+                : 'Không đồng bộ được ảnh NOL Yanolja vào thư mục gốc.',
+            );
+          } finally {
+            setDualBusy(null);
+          }
+        }}
+      />
     </div>
   );
 };

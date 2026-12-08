@@ -32,7 +32,9 @@ import { BentoSegmentedTabs } from './components/bento/BentoPrimitives';
 import { BENTO_UI_MASTER_CONFIG } from './config/bentoUiMasterConfig';
 import { OVERNIGHT_MODE_UI_CONFIG } from './config/overnightModeConfig';
 import { PLATFORM_EVOLUTION_UI_CONFIG } from './config/platformEvolutionUiConfig';
+import { ActiveFolderProvider } from './context/ActiveFolderContext';
 import { AiHubProvider, useAiHub } from './context/AiHubContext';
+import { WorkspaceRootFolderBar } from './components/common/WorkspaceRootFolderBar';
 import {
   continueAfterVerification,
   createOvernightModeSocket,
@@ -429,8 +431,12 @@ export function App() {
   const overnightOn = overnightState?.settings?.overnightModeEnabled ?? false;
 
   return (
-    <AiHubProvider onNotify={pushToast}>
-      <div className="min-h-screen overflow-x-hidden bg-[#F4F6F9] text-slate-900">
+    <ActiveFolderProvider
+      onNotify={pushToast}
+      onDiskChanged={refreshDownloadedHotels}
+    >
+      <AiHubProvider onNotify={pushToast}>
+        <div className="min-h-screen overflow-x-hidden bg-[#F4F6F9] text-slate-900">
         {/* Header & 6-Tab Bento Navigation */}
         <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur-md">
           <div className="mx-auto max-w-[1440px] px-4 py-4 sm:px-6 lg:px-8">
@@ -579,6 +585,7 @@ export function App() {
 
         {/* Main Content — Giữ nguyên DOM state khi chuyển Bước */}
         <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
+          <WorkspaceRootFolderBar />
           {/* BƯỚC 1: Tải ảnh lưu trú (Hotels.com & NOL Yanolja) */}
           <div
             className={
@@ -893,6 +900,7 @@ export function App() {
       />
       </div>
     </AiHubProvider>
+    </ActiveFolderProvider>
   );
 }
 

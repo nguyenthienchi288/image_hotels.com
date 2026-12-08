@@ -95,6 +95,13 @@ import {
   MediaOptimizeResult,
   OtaManifestResult,
   RemoteOverviewResponse,
+  ApplyInPlaceResponse,
+  FolderInspectResult,
+  FolderOutputMode,
+  InPlaceSnapshotMeta,
+  NativeFolderPickResponse,
+  ResolveDroppedFolderResult,
+  RollbackSnapshotResponse,
 } from '../types';
 
 export const DEFAULT_HOTELS_URL =
@@ -2599,4 +2606,384 @@ export async function generateOtaManifest(payload: {
     throw new Error(await parseHttpErrorDetail(res, 'Không tạo được OTA Manifest.'));
   }
   return res.json();
+}
+
+// ==================== FOLDER OPS & DUAL OUTPUT API ====================
+
+function parseFilenameFromContentDisposition(
+  header: string | null,
+  fallback: string,
+): string {
+  if (!header) return fallback;
+  const utf8Match = header.match(/filename\*=UTF-8''([^;]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim());
+    } catch {
+      // Bỏ qua nếu không giải mã được UTF-8
+    }
+  }
+  const basicMatch = header.match(/filename="?([^";]+)"?/i);
+  if (basicMatch?.[1]) {
+    return basicMatch[1].trim();
+  }
+  return fallback;
+}
+
+export function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+async function postForZipOrJson<T = ApplyInPlaceResponse>(
+  endpoint: string,
+  payload: Record<string, unknown>,
+  mode: FolderOutputMode,
+  fallbackZipName: string,
+): Promise<{ mode: 'zip'; fileName: string } | { mode: 'inplace'; data: T }> {
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: buildRemoteHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ ...payload, mode }),
+  });
+
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(
+        res,
+        mode === 'zip'
+          ? 'Không xuất được file .ZIP.'
+          : 'Không áp dụng được thay đổi trực tiếp vào thư mục gốc.',
+      ),
+    );
+  }
+
+  if (mode === 'zip') {
+    const blob = await res.blob();
+    const fileName = parseFilenameFromContentDisposition(
+      res.headers.get('Content-Disposition'),
+      fallbackZipName,
+    );
+    triggerBlobDownload(blob, fileName);
+    return { mode: 'zip', fileName };
+  }
+
+  const data = (await res.json()) as T;
+  return { mode: 'inplace', data };
+}
+
+export async function pickNativeFolder(
+  initialDir?: string,
+): Promise<NativeFolderPickResponse> {
+  const res = await fetch('/api/folder-ops/pick-native-folder', {
+    method: 'POST',
+    headers: buildRemoteHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ initialDir }),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không mở được hộp thoại chọn thư mục.'),
+    );
+  }
+  return res.json();
+}
+
+export async function resolveDroppedFolderPath(payload: {
+  rootFolderName: string;
+  sampleFiles: Array<{ relativePath: string; sizeBytes: number }>;
+}): Promise<ResolveDroppedFolderResult> {
+  const res = await fetch('/api/folder-ops/resolve-dropped-folder', {
+    method: 'POST',
+    headers: buildRemoteHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(
+        res,
+        'Không nhận diện được đường dẫn thư mục kéo thả.',
+      ),
+    );
+  }
+  return res.json();
+}
+
+export async function inspectRootFolder(
+  folderPath: string,
+): Promise<FolderInspectResult> {
+  const res = await fetch('/api/folder-ops/inspect', {
+    method: 'POST',
+    headers: buildRemoteHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ folderPath }),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không đọc được thông tin thư mục gốc.'),
+    );
+  }
+  return res.json();
+}
+
+export async function listInPlaceSnapshots(): Promise<InPlaceSnapshotMeta[]> {
+  const res = await fetch('/api/folder-ops/snapshots', {
+    headers: buildRemoteHeaders(),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không tải được danh sách điểm khôi phục.'),
+    );
+  }
+  return res.json();
+}
+
+export async function rollbackInPlaceSnapshot(
+  snapshotId: string,
+): Promise<RollbackSnapshotResponse> {
+  const res = await fetch(
+    `/api/folder-ops/rollback/${encodeURIComponent(snapshotId)}`,
+    {
+      method: 'POST',
+      headers: buildRemoteHeaders(),
+    },
+  );
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không thể hoàn tác về điểm khôi phục này.'),
+    );
+  }
+  return res.json();
+}
+
+export async function exportRootFolderZip(payload: {
+  rootFolderPath: string;
+  zipFileName?: string;
+  excludeRelativePaths?: string[];
+}): Promise<string> {
+  const result = await postForZipOrJson(
+    '/api/folder-ops/export-zip',
+    payload,
+    'zip',
+    payload.zipFileName || 'export.zip',
+  );
+  return result.mode === 'zip' ? result.fileName : 'export.zip';
+}
+
+export async function convertFolderToJpgDual(payload: {
+  mode: FolderOutputMode;
+  hotelFolder?: string;
+  localFolderPath?: string;
+  quality?: number;
+  keepExistingJpg?: boolean;
+  keepNonImageFiles?: boolean;
+  zipFileName?: string;
+}) {
+  return postForZipOrJson<ApplyInPlaceResponse>(
+    '/api/image-tools/convert-folder-to-jpg',
+    payload,
+    payload.mode,
+    payload.zipFileName || 'converted_jpg.zip',
+  );
+}
+
+export async function dedupFolderDual(payload: {
+  mode: FolderOutputMode;
+  hotelFolder?: string;
+  localFolderPath?: string;
+  duplicateRelativePaths: string[];
+  renumberAiFiles?: boolean;
+  similarityThreshold?: number;
+  totalScanned?: number;
+  zipFileName?: string;
+}) {
+  return postForZipOrJson<ApplyInPlaceResponse>(
+    '/api/image-tools/dedup-dual',
+    payload,
+    payload.mode,
+    payload.zipFileName || 'deduped.zip',
+  );
+}
+
+export async function classifyFolderDual(
+  payload: SceneClassifyApplyRequest & {
+    mode: FolderOutputMode;
+    zipFileName?: string;
+  },
+) {
+  return postForZipOrJson<ApplyInPlaceResponse>(
+    '/api/image-tools/classify-dual',
+    payload as unknown as Record<string, unknown>,
+    payload.mode,
+    payload.zipFileName || 'classified.zip',
+  );
+}
+
+export async function translateRenameFolderDual(payload: {
+  mode: FolderOutputMode;
+  hotelFolder?: string;
+  localFolderPath?: string;
+  newRootFolderName?: string;
+  cleanupEmptyDirs?: boolean;
+  stripTrailingCount?: boolean;
+  separator?: string;
+  padLength?: number;
+  startNumber?: number;
+  suffix?: string;
+  zipFileName?: string;
+  operations?: Array<{ oldRelativePath: string; newRelativePath: string }>;
+}) {
+  return postForZipOrJson<ApplyInPlaceResponse>(
+    '/api/image-tools/translate-rename-dual',
+    payload,
+    payload.mode,
+    payload.zipFileName || 'renamed.zip',
+  );
+}
+
+export async function exportGoogleFlowDual(payload: {
+  mode: FolderOutputMode;
+  sourceDir?: string;
+  targetRootFolderPath?: string;
+  verify2k?: boolean;
+  require16x9?: boolean;
+  zipFileName?: string;
+}) {
+  return postForZipOrJson<ApplyInPlaceResponse>(
+    '/api/google-flow/dual-output',
+    payload,
+    payload.mode,
+    payload.zipFileName || 'google_flow_2k.zip',
+  );
+}
+
+export async function exportNaverMapDual(payload: {
+  mode: FolderOutputMode;
+  jobId?: string;
+  targetRootFolderPath?: string;
+  targetSubfolder?: string;
+  folderName?: string;
+  places?: FinalizeNaverMapPayload['places'];
+  zipFileName?: string;
+}) {
+  return postForZipOrJson<ApplyInPlaceResponse>(
+    '/api/naver-map/dual-output',
+    payload,
+    payload.mode,
+    payload.zipFileName || 'surrounding_views.zip',
+  );
+}
+
+export async function applyStayBatchToRoot(payload: {
+  batchId?: string;
+  targetRootFolderPath: string;
+  overwriteExisting?: boolean;
+}): Promise<ApplyInPlaceResponse> {
+  const res = await fetch('/api/stay-batch/apply-to-root', {
+    method: 'POST',
+    headers: buildRemoteHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không đồng bộ được bộ ảnh vào thư mục gốc.'),
+    );
+  }
+  return res.json();
+}
+
+export async function applyScraperToRoot(payload: {
+  jobId?: string;
+  targetRootFolderPath: string;
+  overwriteExisting?: boolean;
+}): Promise<ApplyInPlaceResponse> {
+  const res = await fetch('/api/scraper/apply-to-root', {
+    method: 'POST',
+    headers: buildRemoteHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không đồng bộ được ảnh Hotels.com vào thư mục gốc.'),
+    );
+  }
+  return res.json();
+}
+
+export async function applyYanoljaToRoot(payload: {
+  jobId?: string;
+  targetRootFolderPath: string;
+  overwriteExisting?: boolean;
+}): Promise<ApplyInPlaceResponse> {
+  const res = await fetch('/api/yanolja/apply-to-root', {
+    method: 'POST',
+    headers: buildRemoteHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không đồng bộ được ảnh NOL Yanolja vào thư mục gốc.'),
+    );
+  }
+  return res.json();
+}
+
+export async function exportAgodaDual(payload: {
+  mode: FolderOutputMode;
+  targetRootFolderPath?: string;
+  sectionId?: string;
+  zipFileName?: string;
+  orderedItems?: Array<{
+    photoId: string;
+    thumbUrl?: string;
+    tier?: string;
+    roomTier?: string;
+  }>;
+}) {
+  return postForZipOrJson<ApplyInPlaceResponse>(
+    '/api/agoda-sorter/dual-output',
+    payload,
+    payload.mode,
+    payload.zipFileName || 'agoda_sorted.zip',
+  );
+}
+
+export async function exportBeddingAuditDual(payload: {
+  mode: FolderOutputMode;
+  sourceDir?: string;
+  targetRootFolderPath?: string;
+  targetSubfolder?: string;
+  zipFileName?: string;
+}) {
+  return postForZipOrJson<ApplyInPlaceResponse>(
+    '/api/agoda-sorter/bedding-audit/dual-output',
+    payload,
+    payload.mode,
+    payload.zipFileName || 'bedding_audit.zip',
+  );
+}
+
+export async function optimizeMediaHubDual(payload: {
+  mode: FolderOutputMode;
+  hotelFolder?: string;
+  localFolderPath?: string;
+  generateWebp?: boolean;
+  generateAvif?: boolean;
+  generateResponsiveWidths?: boolean;
+  includeManifest?: boolean;
+  hotelName?: string;
+  propertyId?: string;
+  publicBaseUrl?: string;
+  zipFileName?: string;
+}) {
+  return postForZipOrJson<ApplyInPlaceResponse>(
+    '/api/media-hub/dual-output',
+    payload,
+    payload.mode,
+    payload.zipFileName || 'ota_media.zip',
+  );
 }

@@ -20,6 +20,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import {
+  exportGoogleFlowDual,
   getActiveFlowUrl,
   getMultiStationState,
   getPromptTemplates,
@@ -30,10 +31,13 @@ import {
   startMultiStationRun,
   stopMultiStationRun,
 } from '../services/api';
+import { useActiveFolder } from '../context/ActiveFolderContext';
+import { FolderDualActionBar } from './common/FolderDualActionBar';
 import {
   BananaRoutingMode,
   DownloadedHotelSummary,
   FolderModelOverride,
+  FolderOutputMode,
   MultiStationConfig,
   MultiStationRunMode,
   MultiStationScanResponse,
@@ -143,8 +147,21 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
   onDiskUpdated,
 }) => {
   const hasManualPathRef = useRef(false);
-  const [rootDirPath, setRootDirPath] = useState(defaultFolderPath || '');
+  const { activeRootFolderPath, refreshFolderInfo, refreshSnapshots } =
+    useActiveFolder();
+  const [rootDirPath, setRootDirPath] = useState(
+    activeRootFolderPath || defaultFolderPath || '',
+  );
   const [configExpanded, setConfigExpanded] = useState(false);
+  const [dualBusy, setDualBusy] = useState<FolderOutputMode | null>(null);
+  const [lastSnapshotId, setLastSnapshotId] = useState<string | null>(null);
+  const [lastDualStatus, setLastDualStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (activeRootFolderPath && !hasManualPathRef.current) {
+      setRootDirPath(activeRootFolderPath);
+    }
+  }, [activeRootFolderPath]);
 
   const [config, setConfig] = useState<MultiStationConfig>(() => {
     try {
@@ -1534,6 +1551,80 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
           </div>
         )}
       </section>
+
+      <FolderDualActionBar
+        targetRootPath={activeRootFolderPath || rootDirPath}
+        actionSummary="Xuất .ZIP bộ ảnh 2K Đa Thư Mục hoặc ghi cập nhật ảnh 2K vào từng thư mục con của thư mục gốc"
+        zipDisabled={!(stationState?.outputRootDir || rootDirPath.trim() || activeRootFolderPath)}
+        inPlaceDisabled={!(stationState?.outputRootDir || rootDirPath.trim() || activeRootFolderPath)}
+        busyMode={dualBusy}
+        lastSnapshotId={lastSnapshotId}
+        lastStatusText={lastDualStatus}
+        onExportZip={async () => {
+          const src = (
+            stationState?.outputRootDir ||
+            rootDirPath ||
+            activeRootFolderPath
+          ).trim();
+          if (!src) return;
+          setDualBusy('zip');
+          try {
+            const res = await exportGoogleFlowDual({
+              mode: 'zip',
+              sourceDir: src,
+              targetRootFolderPath: activeRootFolderPath || rootDirPath || src,
+            });
+            if (res.mode === 'zip') {
+              const msg = `Đã xuất file ${res.fileName}.`;
+              setLastDualStatus(msg);
+              onNotify('success', msg);
+            }
+          } catch (err) {
+            onNotify(
+              'error',
+              err instanceof Error ? err.message : 'Lỗi xuất .ZIP Đa Thư Mục.',
+            );
+          } finally {
+            setDualBusy(null);
+          }
+        }}
+        onApplyInPlace={async () => {
+          const src = (
+            stationState?.outputRootDir ||
+            rootDirPath ||
+            activeRootFolderPath
+          ).trim();
+          const target = (activeRootFolderPath || rootDirPath || src).trim();
+          if (!src || !target) return;
+          setDualBusy('inplace');
+          try {
+            const res = await exportGoogleFlowDual({
+              mode: 'inplace',
+              sourceDir: src,
+              targetRootFolderPath: target,
+              verify2k: config.outputResolution === '2K' || config.outputResolution === '4K',
+              require16x9: config.aspectRatio === '16:9',
+            });
+            if (res.mode === 'inplace') {
+              setLastSnapshotId(res.data.snapshotId);
+              setLastDualStatus(res.data.message);
+              onNotify('success', res.data.message);
+              onDiskUpdated?.();
+              await refreshFolderInfo();
+              await refreshSnapshots();
+            }
+          } catch (err) {
+            onNotify(
+              'error',
+              err instanceof Error
+                ? err.message
+                : 'Lỗi cập nhật ảnh 2K vào thư mục gốc.',
+            );
+          } finally {
+            setDualBusy(null);
+          }
+        }}
+      />
 
       <PromptLibraryModal
         open={promptModalOpen}

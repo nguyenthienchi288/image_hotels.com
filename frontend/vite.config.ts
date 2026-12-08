@@ -1,25 +1,29 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
+const backendTarget = `http://127.0.0.1:${process.env.VITE_BACKEND_PORT || '3001'}`;
+
 export default defineConfig({
   plugins: [react()],
   server: {
-    port: 5173,
+    host: '127.0.0.1',
+    port: 5188,
+    strictPort: true,
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:3001',
+        target: backendTarget,
         changeOrigin: true,
         timeout: 0,
         proxyTimeout: 0,
       },
       '/downloads': {
-        target: 'http://127.0.0.1:3001',
+        target: backendTarget,
         changeOrigin: true,
         timeout: 0,
         proxyTimeout: 0,
       },
       '/socket.io': {
-        target: 'http://127.0.0.1:3001',
+        target: backendTarget,
         ws: true,
         changeOrigin: true,
         timeout: 0,

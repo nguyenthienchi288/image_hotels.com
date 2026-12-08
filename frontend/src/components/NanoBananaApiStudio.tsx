@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import {
   checkNanoBananaQuota,
+  exportGoogleFlowDual,
   getGeminiConfig,
   getNanoBananaState,
   getPromptTemplates,
@@ -28,10 +29,13 @@ import {
   startNanoBananaBatch,
   stopNanoBananaBatch,
 } from '../services/api';
+import { useActiveFolder } from '../context/ActiveFolderContext';
+import { FolderDualActionBar } from './common/FolderDualActionBar';
 import {
   BananaRoutingMode,
   DownloadedHotelSummary,
   FolderModelOverride,
+  FolderOutputMode,
   GeminiConfigStatus,
   NanoBananaJobState,
   NanoBananaQuotaCheckResponse,
@@ -131,7 +135,20 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
   onDiskUpdated,
 }) => {
   const hasManualPathRef = useRef(false);
-  const [rootDirPath, setRootDirPath] = useState(defaultFolderPath || '');
+  const { activeRootFolderPath, refreshFolderInfo, refreshSnapshots } =
+    useActiveFolder();
+  const [rootDirPath, setRootDirPath] = useState(
+    activeRootFolderPath || defaultFolderPath || '',
+  );
+  const [dualBusy, setDualBusy] = useState<FolderOutputMode | null>(null);
+  const [lastSnapshotId, setLastSnapshotId] = useState<string | null>(null);
+  const [lastDualStatus, setLastDualStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (activeRootFolderPath && !hasManualPathRef.current) {
+      setRootDirPath(activeRootFolderPath);
+    }
+  }, [activeRootFolderPath]);
 
   const [config, setConfig] = useState<StudioGenerationConfig>(() => {
     try {
@@ -1517,6 +1534,80 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
           </div>
         )}
       </section>
+
+      <FolderDualActionBar
+        targetRootPath={activeRootFolderPath || rootDirPath}
+        actionSummary="Xuất .ZIP bộ ảnh Nano Banana 2K hoặc ghi cập nhật trực tiếp ảnh 2K vào từng thư mục con của thư mục gốc"
+        zipDisabled={!(jobState?.outputRootDir || rootDirPath.trim() || activeRootFolderPath)}
+        inPlaceDisabled={!(jobState?.outputRootDir || rootDirPath.trim() || activeRootFolderPath)}
+        busyMode={dualBusy}
+        lastSnapshotId={lastSnapshotId}
+        lastStatusText={lastDualStatus}
+        onExportZip={async () => {
+          const src = (
+            jobState?.outputRootDir ||
+            rootDirPath ||
+            activeRootFolderPath
+          ).trim();
+          if (!src) return;
+          setDualBusy('zip');
+          try {
+            const res = await exportGoogleFlowDual({
+              mode: 'zip',
+              sourceDir: src,
+              targetRootFolderPath: activeRootFolderPath || rootDirPath || src,
+            });
+            if (res.mode === 'zip') {
+              const msg = `Đã xuất file ${res.fileName}.`;
+              setLastDualStatus(msg);
+              onNotify('success', msg);
+            }
+          } catch (err) {
+            onNotify(
+              'error',
+              err instanceof Error ? err.message : 'Lỗi xuất .ZIP Nano Banana.',
+            );
+          } finally {
+            setDualBusy(null);
+          }
+        }}
+        onApplyInPlace={async () => {
+          const src = (
+            jobState?.outputRootDir ||
+            rootDirPath ||
+            activeRootFolderPath
+          ).trim();
+          const target = (activeRootFolderPath || rootDirPath || src).trim();
+          if (!src || !target) return;
+          setDualBusy('inplace');
+          try {
+            const res = await exportGoogleFlowDual({
+              mode: 'inplace',
+              sourceDir: src,
+              targetRootFolderPath: target,
+              verify2k: config.outputResolution === '2K' || config.outputResolution === '4K',
+              require16x9: config.aspectRatio === '16:9',
+            });
+            if (res.mode === 'inplace') {
+              setLastSnapshotId(res.data.snapshotId);
+              setLastDualStatus(res.data.message);
+              onNotify('success', res.data.message);
+              onDiskUpdated?.();
+              await refreshFolderInfo();
+              await refreshSnapshots();
+            }
+          } catch (err) {
+            onNotify(
+              'error',
+              err instanceof Error
+                ? err.message
+                : 'Lỗi cập nhật ảnh 2K Nano Banana vào thư mục gốc.',
+            );
+          } finally {
+            setDualBusy(null);
+          }
+        }}
+      />
 
       <PromptLibraryModal
         open={promptModalOpen}

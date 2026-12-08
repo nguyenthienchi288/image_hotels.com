@@ -202,7 +202,8 @@ async function handleDogWrinkle(
 async function handleGenerateThumb(
   payload: GenerateThumbPayload,
 ): Promise<GenerateThumbResult> {
-  const buf = await sharp(payload.filePath, { failOn: 'none' })
+  const fileBuf = await fs.promises.readFile(payload.filePath);
+  const buf = await sharp(fileBuf, { failOn: 'none' })
     .rotate()
     .resize(payload.width, payload.width, {
       fit: 'inside',
@@ -220,8 +221,8 @@ async function handleGenerateThumb(
 async function handleDualExport(
   payload: DualExportPayload,
 ): Promise<DualExportResult> {
-  const sourceStat = await fs.promises.stat(payload.sourcePath);
-  const srcMeta = await sharp(payload.sourcePath, { failOn: 'none' }).metadata();
+  const sourceBuf = await fs.promises.readFile(payload.sourcePath);
+  const srcMeta = await sharp(sourceBuf, { failOn: 'none' }).metadata();
   const minW = payload.minTargetWidth ?? 2560;
   const minH = payload.minTargetHeight ?? 1440;
   const otaQuality = payload.otaQuality ?? 92;
@@ -241,7 +242,7 @@ async function handleDualExport(
     recursive: true,
   });
 
-  const otaInfo = await sharp(payload.sourcePath, { failOn: 'none' })
+  const otaResult = await sharp(sourceBuf, { failOn: 'none' })
     .rotate()
     .resize(targetW, targetH, {
       fit: 'cover',
@@ -255,30 +256,41 @@ async function handleDualExport(
       mozjpeg: true,
       chromaSubsampling: '4:4:4',
     })
-    .toFile(payload.otaOutPath);
+    .toBuffer({ resolveWithObject: true });
 
-  const webpInfo = await sharp(payload.otaOutPath, { failOn: 'none' })
+  await fs.promises.writeFile(payload.otaOutPath, otaResult.data);
+  const otaInfo = {
+    width: otaResult.info.width,
+    height: otaResult.info.height,
+    size: otaResult.data.length,
+  };
+
+  const webpBuf = await sharp(otaResult.data, { failOn: 'none' })
     .webp({ quality: webpQuality, effort: 4 })
-    .toFile(payload.webpOutPath);
+    .toBuffer();
+  await fs.promises.writeFile(payload.webpOutPath, webpBuf);
+  const webpInfo = { size: webpBuf.length };
 
   if (payload.webp1280Path) {
     await fs.promises.mkdir(path.dirname(payload.webp1280Path), {
       recursive: true,
     });
-    await sharp(payload.otaOutPath, { failOn: 'none' })
+    const w1280 = await sharp(otaResult.data, { failOn: 'none' })
       .resize(1280, 720, { fit: 'inside', withoutEnlargement: true })
       .webp({ quality: Math.max(76, webpQuality - 4), effort: 4 })
-      .toFile(payload.webp1280Path);
+      .toBuffer();
+    await fs.promises.writeFile(payload.webp1280Path, w1280);
   }
 
   if (payload.webp640Path) {
     await fs.promises.mkdir(path.dirname(payload.webp640Path), {
       recursive: true,
     });
-    await sharp(payload.otaOutPath, { failOn: 'none' })
+    const w640 = await sharp(otaResult.data, { failOn: 'none' })
       .resize(640, 360, { fit: 'inside', withoutEnlargement: true })
       .webp({ quality: Math.max(72, webpQuality - 6), effort: 4 })
-      .toFile(payload.webp640Path);
+      .toBuffer();
+    await fs.promises.writeFile(payload.webp640Path, w640);
   }
 
   let avifBytes: number | undefined;
@@ -286,10 +298,11 @@ async function handleDualExport(
     await fs.promises.mkdir(path.dirname(payload.avifOutPath), {
       recursive: true,
     });
-    const avifInfo = await sharp(payload.otaOutPath, { failOn: 'none' })
+    const avifBuf = await sharp(otaResult.data, { failOn: 'none' })
       .avif({ quality: Math.max(58, webpQuality - 20), effort: 3 })
-      .toFile(payload.avifOutPath);
-    avifBytes = avifInfo.size;
+      .toBuffer();
+    await fs.promises.writeFile(payload.avifOutPath, avifBuf);
+    avifBytes = avifBuf.length;
   }
 
   return {
@@ -301,7 +314,7 @@ async function handleDualExport(
     webpBytes: webpInfo.size,
     avifPath: payload.avifOutPath,
     avifBytes,
-    sourceBytes: sourceStat.size,
+    sourceBytes: sourceBuf.length,
   };
 }
 

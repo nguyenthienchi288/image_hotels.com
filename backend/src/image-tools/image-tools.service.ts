@@ -13,6 +13,7 @@ import {
   runWithConcurrencyPool,
 } from '../common/concurrency.util';
 import { resolveWorkspaceOutputDir } from '../common/workspace-paths.util';
+import { FolderOpsService } from '../folder-ops/folder-ops.service';
 import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 
 export interface DownloadedHotelSummary {
@@ -51,6 +52,7 @@ export interface ApplyRenameLocalResult {
   outputPath: string;
   newRootFolderName: string;
   isInsideDownloads: boolean;
+  snapshotId?: string;
 }
 
 @Injectable()
@@ -79,6 +81,7 @@ export class ImageToolsService {
   constructor(
     @Optional() private readonly activityLog?: ActivityLogService,
     @Optional() private readonly overnightMode?: OvernightModeService,
+    @Optional() private readonly folderOps?: FolderOpsService,
   ) {
     fs.mkdirSync(this.downloadsRoot, { recursive: true });
   }
@@ -342,6 +345,27 @@ export class ImageToolsService {
     const baseDir = req.localFolderPath
       ? this.resolveArbitraryFolderDir(req.localFolderPath)
       : this.resolveHotelDir(req.hotelFolder || '');
+
+    if (this.folderOps) {
+      const res = await this.folderOps.renameBatchInPlace(
+        baseDir,
+        req.operations,
+        {
+          newRootFolderName: req.newRootFolderName,
+          cleanupEmptyDirs: req.cleanupEmptyDirs,
+          toolName: 'Dịch & Đổi tên _ai.jpg',
+        },
+      );
+      return {
+        renamedCount: res.processedCount,
+        skippedCount: res.skippedCount,
+        removedEmptyDirs: res.removedEmptyDirs,
+        outputPath: res.rootFolderPath,
+        newRootFolderName: res.newRootFolderName,
+        isInsideDownloads: this.isDirectlyInsideDownloads(res.rootFolderPath),
+        snapshotId: res.snapshotId,
+      };
+    }
 
     const operations = req.operations;
     if (!Array.isArray(operations) || operations.length === 0) {

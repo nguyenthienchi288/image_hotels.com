@@ -11,6 +11,13 @@ import { ActivityLogService } from '../activity-log/activity-log.service';
 import { AiHubService } from '../ai-hub/ai-hub.service';
 import { runInBatches } from '../common/concurrency.util';
 import { resolveWorkspaceOutputDir } from '../common/workspace-paths.util';
+import { FolderOpsService } from '../folder-ops/folder-ops.service';
+import {
+  FolderOutputMode,
+  RestructureEntryInput,
+  VirtualTreeEntry,
+} from '../folder-ops/folder-ops.types';
+import { ZipStreamerService } from '../folder-ops/zip-streamer.service';
 import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import { AsyncJobService } from '../queue/async-job.service';
 import { GeminiClientService } from './gemini-client.service';
@@ -506,6 +513,8 @@ export class SceneClassifierService {
     @Optional() private readonly aiHub?: AiHubService,
     @Optional() private readonly overnightMode?: OvernightModeService,
     @Optional() private readonly asyncJob?: AsyncJobService,
+    @Optional() private readonly folderOps?: FolderOpsService,
+    @Optional() private readonly zipStreamer?: ZipStreamerService,
   ) {}
 
   getStatus() {
@@ -1161,7 +1170,8 @@ export class SceneClassifierService {
     width: number;
     height: number;
   }> {
-    const baseSharp = sharp(filePath)
+    const fileBuf = await fs.promises.readFile(filePath);
+    const baseSharp = sharp(fileBuf, { failOn: 'none' })
       .rotate()
       .toColorspace('srgb')
       .flatten({ background: '#ffffff' })
@@ -2720,6 +2730,158 @@ export class SceneClassifierService {
       totalProcessed,
       skippedMissing,
       folderCounts,
+    };
+  }
+
+  async executeClassificationDual(
+    req: SceneClassifyApplyRequest & {
+      mode: FolderOutputMode;
+      zipFileName?: string;
+    },
+    res?: import('express').Response,
+  ) {
+    const resolvedRoot = this.resolveDirectoryPath(req.rootDirPath);
+    if (!Array.isArray(req.items) || req.items.length === 0) {
+      throw new BadRequestException(
+        'Chưa có ảnh nào trong danh sách để phân loại và xuất kết quả.',
+      );
+    }
+
+    const structureMode =
+      req.structureMode === 'flat_space' ? 'flat_space' : 'ota_tree';
+    const keepRoomFolderPrefix = req.keepRoomFolderPrefix ?? true;
+    const rootFolderName = path.basename(resolvedRoot);
+
+    const seqBySubDir = new Map<string, number>();
+    const reservedBySubDir = new Map<string, Set<string>>();
+    const folderCounts: Record<string, number> = {};
+    const planned: Array<{
+      resolvedSrc: string;
+      targetRelPath: string;
+      relSubFolder: string;
+    }> = [];
+    let skippedMissing = 0;
+
+    for (const item of req.items) {
+      const resolvedSrc = path.resolve(item.filePath || '');
+      const rootWithSep = resolvedRoot.endsWith(path.sep)
+        ? resolvedRoot
+        : resolvedRoot + path.sep;
+      const isInside =
+        process.platform === 'win32'
+          ? resolvedSrc.toLowerCase().startsWith(rootWithSep.toLowerCase())
+          : resolvedSrc.startsWith(rootWithSep);
+      if (!isInside || !fs.existsSync(resolvedSrc)) {
+        skippedMissing += 1;
+        continue;
+      }
+
+      const catMeta =
+        SCENE_CATEGORY_MAP[item.category] || SCENE_CATEGORY_MAP.other;
+      const relSubFolder =
+        structureMode === 'flat_space'
+          ? catMeta.flatFolderPath
+          : catMeta.otaFolderPath;
+
+      if (!seqBySubDir.has(relSubFolder)) {
+        seqBySubDir.set(relSubFolder, 1);
+      }
+      if (!reservedBySubDir.has(relSubFolder)) {
+        reservedBySubDir.set(relSubFolder, new Set<string>());
+      }
+
+      const reservedSet = reservedBySubDir.get(relSubFolder)!;
+      const ext = path.extname(resolvedSrc).toLowerCase() || '.jpg';
+      const usePrefix =
+        keepRoomFolderPrefix &&
+        this.isSpecificRoomSourceFolder(item.sourceFolder, rootFolderName);
+      const roomPrefix = usePrefix
+        ? this.sanitizeFilenameSegment(item.sourceFolder)
+        : '';
+      const basePrefix = roomPrefix
+        ? `${roomPrefix}_${catMeta.fileSlug}`
+        : catMeta.fileSlug;
+
+      let seq = seqBySubDir.get(relSubFolder)!;
+      let fileName = `${basePrefix}_${String(seq).padStart(3, '0')}${ext}`;
+      while (reservedSet.has(fileName.toLowerCase())) {
+        seq += 1;
+        fileName = `${basePrefix}_${String(seq).padStart(3, '0')}${ext}`;
+      }
+      reservedSet.add(fileName.toLowerCase());
+      seqBySubDir.set(relSubFolder, seq + 1);
+
+      const targetRelPath = `${relSubFolder}/${fileName}`;
+      planned.push({ resolvedSrc, targetRelPath, relSubFolder });
+      folderCounts[relSubFolder] = (folderCounts[relSubFolder] || 0) + 1;
+    }
+
+    if (planned.length === 0) {
+      throw new BadRequestException(
+        'Không có ảnh hợp lệ nào trên ổ cứng để xử lý phân loại.',
+      );
+    }
+
+    if (req.mode === 'zip') {
+      if (!this.zipStreamer || !res) {
+        throw new BadRequestException('Dịch vụ xuất .ZIP chưa sẵn sàng.');
+      }
+      const virtualEntries: VirtualTreeEntry[] = planned.map((p) => ({
+        archiveRelativePath: `${rootFolderName}/${p.targetRelPath}`,
+        sourcePath: p.resolvedSrc,
+        transform: 'none',
+      }));
+      const zipName =
+        req.zipFileName || `${rootFolderName}_Classified.zip`;
+      return this.zipStreamer.streamVirtualEntriesToResponse(
+        res,
+        virtualEntries,
+        zipName,
+      );
+    }
+
+    if (!this.folderOps) {
+      throw new BadRequestException('Dịch vụ thao tác thư mục gốc chưa sẵn sàng.');
+    }
+
+    const restructureEntries: RestructureEntryInput[] = planned.map((p) => ({
+      sourceAbsolutePath: p.resolvedSrc,
+      targetRelativePath: p.targetRelPath,
+    }));
+
+    const inPlaceRes = await this.folderOps.restructureTreeInPlace(
+      resolvedRoot,
+      restructureEntries,
+      {
+        deleteUnlistedFiles: true,
+        toolName: 'Phân loại & lọc rác trực tiếp thư mục gốc',
+      },
+    );
+
+    this.activityLog?.record({
+      step: 'step2',
+      toolName: 'Phân loại trực tiếp thư mục gốc',
+      targetName: rootFolderName,
+      inputSummary: structureMode === 'flat_space' ? 'Thư mục phẳng' : 'Cây OTA',
+      outputDir: resolvedRoot,
+      statsText: `${inPlaceRes.processedCount} ảnh sạch, xóa ${inPlaceRes.deletedCount} ảnh loại bỏ, snapshot ${inPlaceRes.snapshotId}`,
+      durationSec: 0,
+      status: 'success',
+    });
+
+    return {
+      success: true,
+      mode: 'inplace' as const,
+      snapshotId: inPlaceRes.snapshotId,
+      outputDir: resolvedRoot,
+      structureMode,
+      operationMode: 'move' as const,
+      totalProcessed: inPlaceRes.processedCount,
+      deletedJunkCount: inPlaceRes.deletedCount,
+      removedEmptyDirs: inPlaceRes.removedEmptyDirs,
+      skippedMissing,
+      folderCounts,
+      message: inPlaceRes.message,
     };
   }
 }

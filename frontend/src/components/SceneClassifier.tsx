@@ -33,7 +33,9 @@ import {
 import {
   applySceneClassification,
   cancelSceneClassification,
+  classifyFolderDual,
   createSceneClassifierSocket,
+  exportRootFolderZip,
   getGeminiConfig,
   getLightThumbUrl,
   getScenePreviewUrl,
@@ -41,9 +43,12 @@ import {
   scanSceneClassification,
   testGeminiKey,
 } from '../services/api';
+import { useActiveFolder } from '../context/ActiveFolderContext';
+import { FolderDualActionBar } from './common/FolderDualActionBar';
 import {
   ClassifiedImageItem,
   DownloadedHotelSummary,
+  FolderOutputMode,
   GeminiConfigStatus,
   GeminiTestResult,
   SceneCategoryKey,
@@ -272,8 +277,21 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
 }) => {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const hasManualPathRef = useRef(false);
+  const { activeRootFolderPath, refreshFolderInfo, refreshSnapshots } =
+    useActiveFolder();
 
-  const [rootDirPath, setRootDirPath] = useState(defaultFolderPath || '');
+  const [rootDirPath, setRootDirPath] = useState(
+    activeRootFolderPath || defaultFolderPath || '',
+  );
+  const [dualBusy, setDualBusy] = useState<FolderOutputMode | null>(null);
+  const [lastSnapshotId, setLastSnapshotId] = useState<string | null>(null);
+  const [lastDualStatus, setLastDualStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (activeRootFolderPath && !hasManualPathRef.current) {
+      setRootDirPath(activeRootFolderPath);
+    }
+  }, [activeRootFolderPath]);
   const [geminiTurbo, setGeminiTurbo] = useState<boolean>(() => {
     try {
       return localStorage.getItem(GEMINI_TURBO_STORAGE_KEY) === 'true';
@@ -928,6 +946,73 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
     } finally {
       setApplying(false);
       setApplyProgress(null);
+    }
+  };
+
+  const handleDualClassify = async (mode: FolderOutputMode) => {
+    if (!scanResult || exportableItems.length === 0) {
+      if (mode === 'zip' && (rootDirPath.trim() || activeRootFolderPath)) {
+        setDualBusy('zip');
+        try {
+          const target = (rootDirPath || activeRootFolderPath).trim();
+          const name = await exportRootFolderZip({ rootFolderPath: target });
+          setLastDualStatus(`Đã xuất gói ${name}.`);
+          onNotify('success', `Đã xuất file ${name}`);
+        } catch (err) {
+          onNotify(
+            'error',
+            err instanceof Error ? err.message : 'Không xuất được file .ZIP.',
+          );
+        } finally {
+          setDualBusy(null);
+        }
+      } else {
+        onNotify('warning', 'Vui lòng chạy quét phân loại AI trước khi thực hiện.');
+      }
+      return;
+    }
+
+    setDualBusy(mode);
+    try {
+      const res = await classifyFolderDual({
+        mode,
+        rootDirPath: scanResult.rootDirPath,
+        structureMode,
+        operationMode: 'move',
+        keepRoomFolderPrefix,
+        filteredOutStats: rejectReasonStats,
+        zipFileName: `${scanResult.rootFolderName}_Classified.zip`,
+        items: exportableItems.map((it) => ({
+          id: it.id,
+          filePath: it.filePath,
+          sourceFolder: it.sourceFolder,
+          category: it.category,
+        })),
+      });
+
+      if (res.mode === 'zip') {
+        const msg = `Đã xuất file ${res.fileName} (${exportableItems.length} ảnh sạch, giữ nguyên thư mục gốc).`;
+        setLastDualStatus(msg);
+        onNotify('success', msg);
+      } else {
+        setLastSnapshotId(res.data.snapshotId);
+        setLastDualStatus(res.data.message);
+        onNotify('success', res.data.message);
+        onDiskUpdated?.();
+        await refreshFolderInfo();
+        await refreshSnapshots();
+      }
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error
+          ? err.message
+          : mode === 'zip'
+            ? 'Không xuất được file .ZIP phân loại.'
+            : 'Không áp dụng được phân loại trực tiếp vào thư mục gốc.',
+      );
+    } finally {
+      setDualBusy(null);
     }
   };
 
@@ -1790,6 +1875,7 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
           )}
 
           <ClassifierExportSection
+            targetRootPath={scanResult.rootDirPath}
             structureMode={structureMode}
             onChangeStructureMode={setStructureMode}
             keepRoomFolderPrefix={keepRoomFolderPrefix}
@@ -1797,10 +1883,15 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
             operationMode={operationMode}
             onChangeOperationMode={setOperationMode}
             applying={applying}
+            dualBusy={dualBusy}
+            lastSnapshotId={lastSnapshotId}
+            lastDualStatus={lastDualStatus}
             applyProgress={applyProgress}
             exportableCount={exportableItems.length}
             rejectTotal={rejectReasonStats.total}
             onApplyExport={handleApplyExport}
+            onExportZip={() => handleDualClassify('zip')}
+            onApplyInPlace={() => handleDualClassify('inplace')}
             applyResult={applyResult}
             copiedOutPath={copiedOutPath}
             onCopyOutputPath={handleCopyOutputPath}
@@ -1808,6 +1899,20 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
             onGoToGoogleFlow={onGoToGoogleFlow}
           />
         </section>
+      )}
+
+      {!scanResult && (
+        <FolderDualActionBar
+          targetRootPath={rootDirPath.trim() || activeRootFolderPath}
+          actionSummary="Quét phân loại AI để lọc bỏ ảnh rác và sắp xếp lại cây thư mục con trực tiếp trong thư mục gốc"
+          zipDisabled={!(rootDirPath.trim() || activeRootFolderPath)}
+          inPlaceDisabled={true}
+          busyMode={dualBusy}
+          lastSnapshotId={lastSnapshotId}
+          lastStatusText={lastDualStatus}
+          onExportZip={() => handleDualClassify('zip')}
+          onApplyInPlace={() => handleDualClassify('inplace')}
+        />
       )}
 
       <ClassifierLightboxModal

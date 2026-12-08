@@ -5,6 +5,8 @@ data/
 data_backup_pre_upgrade/
 data/*.sqlite*
 data/traces/
+data/inplace-backups/
+data/temp-zips/
 temp_verify*/
 .models-cache/
 .env

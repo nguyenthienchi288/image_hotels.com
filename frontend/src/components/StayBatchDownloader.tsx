@@ -25,14 +25,19 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  applyStayBatchToRoot,
   continueStayBatchVerification,
   createStayBatchSocket,
+  exportRootFolderZip,
   getStayBatchStatus,
   getStayBatchZipUrl,
   openStayBatchFolder,
   startStayBatch,
   stopStayBatch,
 } from '../services/api';
+import { useActiveFolder } from '../context/ActiveFolderContext';
+import { FolderDualActionBar } from './common/FolderDualActionBar';
+import { FolderOutputMode } from '../types';
 import {
   AutoRenameConfig,
   BatchLinkItemState,
@@ -86,6 +91,14 @@ export const StayBatchDownloader: React.FC<StayBatchDownloaderProps> = ({
   onNotify,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const {
+    activeRootFolderPath,
+    refreshFolderInfo,
+    refreshSnapshots,
+  } = useActiveFolder();
+  const [dualBusy, setDualBusy] = useState<FolderOutputMode | null>(null);
+  const [lastDualSnapshotId, setLastDualSnapshotId] = useState<string | null>(null);
+  const [lastDualStatus, setLastDualStatus] = useState<string | null>(null);
 
   const [rawInput, setRawInput] = useState('');
   const [unifiedRootFolder, setUnifiedRootFolder] = useState('');
@@ -940,6 +953,71 @@ export const StayBatchDownloader: React.FC<StayBatchDownloaderProps> = ({
         getZipUrlOverride={(folder) =>
           getStayBatchZipUrl(batch.batchId, folder)
         }
+      />
+
+      {/* 7. Hai chế độ đầu ra chuẩn hóa */}
+      <FolderDualActionBar
+        actionSummary={
+          batch.downloadedImages > 0
+            ? `Ghi đồng bộ ${batch.downloadedImages} ảnh đã tải gộp từ "${batch.rootFolder}" vào thư mục gốc`
+            : 'Tải ảnh từ danh sách liên kết hoặc chọn thư mục gốc ở thanh phía trên để xuất .ZIP'
+        }
+        zipDisabled={!batch.batchId && !activeRootFolderPath}
+        inPlaceDisabled={!batch.batchId || batch.downloadedImages === 0}
+        busyMode={dualBusy}
+        lastSnapshotId={lastDualSnapshotId}
+        lastStatusText={lastDualStatus}
+        onExportZip={async () => {
+          setDualBusy('zip');
+          try {
+            if (batch.batchId && batch.downloadedImages > 0) {
+              const a = document.createElement('a');
+              a.href = getStayBatchZipUrl(batch.batchId);
+              a.download = `${batch.rootFolder || 'Merged_Stay'}.zip`;
+              document.body.appendChild(a);
+              a.click();
+              document.body.removeChild(a);
+              setLastDualStatus('Đã bắt đầu tải file .ZIP của phiên tải gộp đa link.');
+            } else if (activeRootFolderPath) {
+              const name = await exportRootFolderZip({
+                rootFolderPath: activeRootFolderPath,
+              });
+              setLastDualStatus(`Đã xuất gói ${name} từ thư mục gốc.`);
+            }
+          } catch (err) {
+            onNotify(
+              'error',
+              err instanceof Error ? err.message : 'Không xuất được file .ZIP.',
+            );
+          } finally {
+            setDualBusy(null);
+          }
+        }}
+        onApplyInPlace={async () => {
+          if (!activeRootFolderPath || !batch.batchId) return;
+          setDualBusy('inplace');
+          try {
+            const res = await applyStayBatchToRoot({
+              batchId: batch.batchId,
+              targetRootFolderPath: activeRootFolderPath,
+            });
+            setLastDualSnapshotId(res.snapshotId);
+            setLastDualStatus(res.message);
+            onNotify('success', res.message);
+            onBatchComplete?.();
+            await refreshFolderInfo();
+            await refreshSnapshots();
+          } catch (err) {
+            onNotify(
+              'error',
+              err instanceof Error
+                ? err.message
+                : 'Không đồng bộ được vào thư mục gốc.',
+            );
+          } finally {
+            setDualBusy(null);
+          }
+        }}
       />
     </div>
   );

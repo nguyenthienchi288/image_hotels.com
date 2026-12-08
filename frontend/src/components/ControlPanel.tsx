@@ -13,6 +13,7 @@ import {
   Square,
 } from 'lucide-react';
 import { AutoRenameConfig } from '../types';
+import { useActiveFolder } from '../context/ActiveFolderContext';
 import { TaskApiToggleBar } from './TaskApiToggleBar';
 
 interface ControlPanelProps {
@@ -53,6 +54,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   errorMessage,
 }) => {
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const { activeRootFolderPath } = useActiveFolder();
 
   const isBusy = isRunning || isWaitingVerification;
   const isYanoljaUrl = /yanolja\.com/i.test(url);
@@ -333,6 +335,12 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
         {errorMessage && (
           <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm text-rose-700">
             {errorMessage}
+          </div>
+        )}
+        {activeRootFolderPath && (
+          <div className="rounded-2xl border border-blue-200 bg-blue-50/70 px-4 py-2.5 text-sm font-medium text-blue-900">
+            Thư mục gốc đang chọn sẵn sàng đồng bộ sau khi tải:{' '}
+            <span className="font-mono font-bold">{activeRootFolderPath}</span>
           </div>
         )}
       </form>

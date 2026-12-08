@@ -15,6 +15,14 @@ import {
   runInBatches,
   runWithConcurrencyPool,
 } from '../common/concurrency.util';
+import { FolderOpsService } from '../folder-ops/folder-ops.service';
+import {
+  FolderOutputMode,
+  VirtualTreeEntry,
+  isSupportedImageExt,
+  isSystemJunkName,
+} from '../folder-ops/folder-ops.types';
+import { ZipStreamerService } from '../folder-ops/zip-streamer.service';
 import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import { AsyncJobService } from '../queue/async-job.service';
 import { ImageWorkerPoolService } from '../workers/image-worker-pool.service';
@@ -802,6 +810,8 @@ export class ImageDeduplicatorService {
     @Optional() private readonly overnightMode?: OvernightModeService,
     @Optional() private readonly workerPool?: ImageWorkerPoolService,
     @Optional() private readonly asyncJob?: AsyncJobService,
+    @Optional() private readonly folderOps?: FolderOpsService,
+    @Optional() private readonly zipStreamer?: ZipStreamerService,
   ) {}
 
   async scanDuplicates(
@@ -1044,7 +1054,8 @@ export class ImageDeduplicatorService {
 
       try {
         const keeperPath = path.resolve(baseDir, keeper.relativePath);
-        const keeperBuf = await sharp(keeperPath)
+        const keeperRaw = await fs.promises.readFile(keeperPath);
+        const keeperBuf = await sharp(keeperRaw, { failOn: 'none' })
           .rotate()
           .resize(aiResizePx, aiResizePx, { fit: 'inside', withoutEnlargement: true })
           .jpeg({ quality: aiQuality })
@@ -1070,7 +1081,8 @@ export class ImageDeduplicatorService {
 
         for (let i = 0; i < sliceCands.length; i++) {
           const candPath = path.resolve(baseDir, sliceCands[i].relativePath);
-          const candBuf = await sharp(candPath)
+          const candRaw = await fs.promises.readFile(candPath);
+          const candBuf = await sharp(candRaw, { failOn: 'none' })
             .rotate()
             .resize(aiResizePx, aiResizePx, { fit: 'inside', withoutEnlargement: true })
             .jpeg({ quality: aiQuality })
@@ -1544,6 +1556,46 @@ export class ImageDeduplicatorService {
       throw new BadRequestException('Danh sách ảnh trùng cần xử lý đang trống.');
     }
 
+    if (action === 'delete' && this.folderOps) {
+      const res = await this.folderOps.deleteFilesInPlace(baseDir, relList, {
+        renumberAiFiles: req?.renumberAiFiles,
+        cleanupEmptyDirs: true,
+        toolName: 'Lọc ảnh trùng (Xóa trực tiếp)',
+      });
+      this.sessionCache.delete(baseDir);
+      const freedBytesVal = Number(res.details?.freedBytes || 0);
+      const renumberedVal = Number(res.details?.renumberedCount || 0);
+      const freedMb = (freedBytesVal / (1024 * 1024)).toFixed(2);
+      const thresholdText =
+        typeof req?.similarityThreshold === 'number'
+          ? `Ngưỡng ${req.similarityThreshold}% • `
+          : '';
+      const keptText =
+        typeof req?.totalScanned === 'number'
+          ? `Giữ ${Math.max(0, req.totalScanned - res.deletedCount)} ảnh • `
+          : '';
+
+      this.activityLog?.record({
+        step: 'step2',
+        toolName: 'Lọc ảnh trùng',
+        targetName: path.basename(baseDir),
+        inputSummary: 'Xóa trực tiếp (có điểm khôi phục)',
+        outputDir: baseDir,
+        statsText: `${thresholdText}${keptText}Đã xử lý ${res.deletedCount} ảnh trùng (${freedMb} MB)${renumberedVal > 0 ? ` • đánh số lại ${renumberedVal}` : ''}`,
+        durationSec: 0,
+        status: 'success',
+      });
+
+      return {
+        action,
+        processedCount: res.deletedCount,
+        skippedCount: res.skippedCount,
+        freedBytes: freedBytesVal,
+        renumberedCount: renumberedVal,
+        outputPath: baseDir,
+      };
+    }
+
     const backupRoot = path.join(baseDir, '_Duplicates_Backup');
     let processedCount = 0;
     let skippedCount = 0;
@@ -1763,5 +1815,203 @@ export class ImageDeduplicatorService {
       result.push(...sub);
     }
     return result;
+  }
+
+  async executeDedupDual(
+    req: {
+      hotelFolder?: string;
+      localFolderPath?: string;
+      mode: FolderOutputMode;
+      duplicateRelativePaths: string[];
+      renumberAiFiles?: boolean;
+      similarityThreshold?: number;
+      totalScanned?: number;
+      zipFileName?: string;
+    },
+    res?: import('express').Response,
+  ) {
+    const baseDir = this.imageToolsService.resolveTargetDir(
+      req?.hotelFolder,
+      req?.localFolderPath,
+    );
+    const rootName = path.basename(baseDir);
+    const dupRelList = Array.isArray(req?.duplicateRelativePaths)
+      ? Array.from(new Set(req.duplicateRelativePaths.filter(Boolean)))
+      : [];
+
+    if (req.mode === 'zip') {
+      if (!this.zipStreamer || !res) {
+        throw new BadRequestException('Dịch vụ xuất .ZIP chưa sẵn sàng.');
+      }
+
+      const excludeSet = new Set(
+        dupRelList.map((raw) => {
+          const norm = raw.replace(/\\/g, '/').replace(/^\/+/, '');
+          const stripped = norm.toLowerCase().startsWith(`${rootName.toLowerCase()}/`)
+            ? norm.slice(rootName.length + 1)
+            : norm;
+          return stripped.toLowerCase();
+        }),
+      );
+
+      const allEntries: Array<{ rel: string; abs: string }> = [];
+      const walk = async (dir: string) => {
+        const items = await fs.promises
+          .readdir(dir, { withFileTypes: true })
+          .catch(() => [] as fs.Dirent[]);
+        items.sort((a, b) =>
+          a.name.localeCompare(b.name, 'vi', { numeric: true, sensitivity: 'base' }),
+        );
+        for (const item of items) {
+          if (isSystemJunkName(item.name)) continue;
+          const full = path.join(dir, item.name);
+          if (item.isDirectory()) {
+            await walk(full);
+          } else if (
+            item.isFile() &&
+            isSupportedImageExt(path.extname(item.name).toLowerCase())
+          ) {
+            const rel = path
+              .relative(baseDir, full)
+              .split(path.sep)
+              .join('/');
+            if (!excludeSet.has(rel.toLowerCase())) {
+              allEntries.push({ rel, abs: full });
+            }
+          }
+        }
+      };
+      await walk(baseDir);
+
+      if (allEntries.length === 0) {
+        throw new BadRequestException(
+          'Không còn ảnh nào được giữ lại để xuất file .ZIP.',
+        );
+      }
+
+      const virtualEntries: VirtualTreeEntry[] = [];
+      if (req.renumberAiFiles) {
+        const byDir = new Map<string, Array<{ rel: string; abs: string }>>();
+        for (const item of allEntries) {
+          const dirKey = path.posix.dirname(item.rel);
+          const arr = byDir.get(dirKey) || [];
+          arr.push(item);
+          byDir.set(dirKey, arr);
+        }
+
+        for (const [dirKey, dirItems] of byDir.entries()) {
+          const groups = new Map<
+            string,
+            {
+              prefix: string;
+              suffix: string;
+              padWidth: number;
+              items: Array<{ rel: string; abs: string; fileName: string; num: number }>;
+            }
+          >();
+          const nonAi: Array<{ rel: string; abs: string }> = [];
+
+          for (const item of dirItems) {
+            const base = path.posix.basename(item.rel);
+            const match = base.match(/^(.*?)(\d+)(_ai\.jpe?g)$/i);
+            if (!match) {
+              nonAi.push(item);
+              continue;
+            }
+            const [, prefix, numStr, suffix] = match;
+            const gKey = `${prefix.toLowerCase()}::${suffix.toLowerCase()}`;
+            const g = groups.get(gKey) || {
+              prefix,
+              suffix,
+              padWidth: 1,
+              items: [],
+            };
+            if (numStr.length > 1 && numStr.startsWith('0')) {
+              g.padWidth = Math.max(g.padWidth, numStr.length);
+            }
+            g.items.push({ ...item, fileName: base, num: Number(numStr) });
+            groups.set(gKey, g);
+          }
+
+          for (const item of nonAi) {
+            virtualEntries.push({
+              archiveRelativePath: `${rootName}/${item.rel}`,
+              sourcePath: item.abs,
+            });
+          }
+
+          for (const g of groups.values()) {
+            g.items.sort((a, b) => a.num - b.num);
+            g.items.forEach((it, idx) => {
+              const nextNum = idx + 1;
+              const numStr =
+                g.padWidth > 1
+                  ? String(nextNum).padStart(g.padWidth, '0')
+                  : String(nextNum);
+              const nextName = `${g.prefix}${numStr}${g.suffix}`;
+              const nextRel =
+                dirKey && dirKey !== '.' ? `${dirKey}/${nextName}` : nextName;
+              virtualEntries.push({
+                archiveRelativePath: `${rootName}/${nextRel}`,
+                sourcePath: it.abs,
+              });
+            });
+          }
+        }
+      } else {
+        for (const item of allEntries) {
+          virtualEntries.push({
+            archiveRelativePath: `${rootName}/${item.rel}`,
+            sourcePath: item.abs,
+          });
+        }
+      }
+
+      const zipName = req.zipFileName || `${rootName}_deduped.zip`;
+      return this.zipStreamer.streamVirtualEntriesToResponse(
+        res,
+        virtualEntries,
+        zipName,
+      );
+    }
+
+    if (!this.folderOps) {
+      throw new BadRequestException('Dịch vụ thao tác thư mục gốc chưa sẵn sàng.');
+    }
+
+    const inPlaceRes = await this.folderOps.deleteFilesInPlace(baseDir, dupRelList, {
+      renumberAiFiles: req.renumberAiFiles,
+      cleanupEmptyDirs: true,
+      toolName: 'Lọc ảnh trùng trực tiếp',
+    });
+    this.sessionCache.delete(baseDir);
+
+    const freedBytes = Number(inPlaceRes.details?.freedBytes || 0);
+    const renumberedCount = Number(inPlaceRes.details?.renumberedCount || 0);
+
+    this.activityLog?.record({
+      step: 'step2',
+      toolName: 'Lọc ảnh trùng trực tiếp',
+      targetName: rootName,
+      inputSummary: `Xóa ${inPlaceRes.deletedCount} ảnh trùng`,
+      outputDir: baseDir,
+      statsText: `Đã xóa ${inPlaceRes.deletedCount} ảnh trùng (${(freedBytes / (1024 * 1024)).toFixed(2)} MB), snapshot ${inPlaceRes.snapshotId}`,
+      durationSec: 0,
+      status: 'success',
+    });
+
+    return {
+      ok: true,
+      mode: 'inplace' as const,
+      snapshotId: inPlaceRes.snapshotId,
+      processedCount: inPlaceRes.deletedCount,
+      deletedCount: inPlaceRes.deletedCount,
+      skippedCount: inPlaceRes.skippedCount,
+      removedEmptyDirs: inPlaceRes.removedEmptyDirs,
+      freedBytes,
+      renumberedCount,
+      outputPath: baseDir,
+      message: inPlaceRes.message,
+    };
   }
 }

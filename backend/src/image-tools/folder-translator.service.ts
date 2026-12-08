@@ -5,6 +5,7 @@ import * as path from 'path';
 import { AiHubService } from '../ai-hub/ai-hub.service';
 import { AiWorkflowKey } from '../ai-hub/ai-hub.types';
 import { resolveBackendDataDir } from '../database/sqlite.service';
+import { isSupportedImageExt, isSystemJunkName } from '../folder-ops/folder-ops.types';
 import { OvernightModeService } from '../overnight-mode/overnight-mode.service';
 import { GeminiClientService } from './gemini-client.service';
 
@@ -660,5 +661,130 @@ export class FolderTranslatorService {
         }`,
       );
     }
+  }
+
+  async buildTranslatedRenamePlan(
+    rootDir: string,
+    options?: {
+      stripTrailingCount?: boolean;
+      separator?: string;
+      padLength?: number;
+      startNumber?: number;
+      suffix?: string;
+      newRootFolderName?: string;
+    },
+  ): Promise<{
+    rootFolderName: string;
+    translatedRootName: string;
+    operations: Array<{
+      oldRelativePath: string;
+      newRelativePath: string;
+      sourceAbsolutePath: string;
+    }>;
+    translations: Record<string, string>;
+  }> {
+    const resolvedRoot = path.resolve(rootDir);
+    const rootFolderName = path.basename(resolvedRoot);
+    const stripTrailingCount = options?.stripTrailingCount ?? true;
+    const separator = options?.separator ?? '';
+    const padLength = Math.max(1, Math.min(5, Number(options?.padLength || 1)));
+    const startNumber = Math.max(0, Number(options?.startNumber ?? 1));
+    const suffix = options?.suffix ?? '_ai.jpg';
+
+    const filesByGroup = new Map<string, string[]>();
+    const walk = async (dir: string) => {
+      const entries = await fs.promises
+        .readdir(dir, { withFileTypes: true })
+        .catch(() => [] as fs.Dirent[]);
+      entries.sort((a, b) =>
+        a.name.localeCompare(b.name, 'vi', { numeric: true, sensitivity: 'base' }),
+      );
+      for (const entry of entries) {
+        if (isSystemJunkName(entry.name)) continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          await walk(full);
+        } else if (
+          entry.isFile() &&
+          isSupportedImageExt(path.extname(entry.name).toLowerCase())
+        ) {
+          const relDir = path
+            .relative(resolvedRoot, path.dirname(full))
+            .split(path.sep)
+            .join('/');
+          const list = filesByGroup.get(relDir) || [];
+          list.push(full);
+          filesByGroup.set(relDir, list);
+        }
+      }
+    };
+
+    await walk(resolvedRoot);
+
+    const uniqueSubSegments = new Set<string>();
+    for (const relDir of filesByGroup.keys()) {
+      if (!relDir || relDir === '.') continue;
+      for (const seg of relDir.split('/')) {
+        if (seg) uniqueSubSegments.add(seg);
+      }
+    }
+
+    const translatedRes = await this.translateFolders(
+      Array.from(uniqueSubSegments),
+      stripTrailingCount,
+    );
+    const translations = translatedRes.translations;
+
+    const operations: Array<{
+      oldRelativePath: string;
+      newRelativePath: string;
+      sourceAbsolutePath: string;
+    }> = [];
+
+    for (const [relDir, filePaths] of filesByGroup.entries()) {
+      const cleanSegs =
+        !relDir || relDir === '.'
+          ? []
+          : relDir.split('/').map((s) => translations[s] || s);
+      const leafFolder =
+        cleanSegs.length > 0
+          ? cleanSegs[cleanSegs.length - 1]
+          : options?.newRootFolderName || rootFolderName;
+      const prefixBase = leafFolder.replace(/[^a-zA-Z0-9_-]+/g, '_') || 'Image';
+
+      filePaths.sort((a, b) =>
+        path.basename(a).localeCompare(path.basename(b), 'vi', {
+          numeric: true,
+          sensitivity: 'base',
+        }),
+      );
+
+      filePaths.forEach((absPath, idx) => {
+        const oldRel = path
+          .relative(resolvedRoot, absPath)
+          .split(path.sep)
+          .join('/');
+        const num = startNumber + idx;
+        const numStr =
+          padLength > 1 ? String(num).padStart(padLength, '0') : String(num);
+        const targetFileName = `${prefixBase}${separator}${numStr}${suffix}`;
+        const newRel =
+          cleanSegs.length > 0
+            ? `${cleanSegs.join('/')}/${targetFileName}`
+            : targetFileName;
+        operations.push({
+          oldRelativePath: oldRel,
+          newRelativePath: newRel,
+          sourceAbsolutePath: absPath,
+        });
+      });
+    }
+
+    return {
+      rootFolderName,
+      translatedRootName: options?.newRootFolderName || rootFolderName,
+      operations,
+      translations,
+    };
   }
 }

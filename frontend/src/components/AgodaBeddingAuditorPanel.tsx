@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import {
   createAgodaSorterSocket,
+  exportBeddingAuditDual,
   exportWrinkledPhotos,
   getAgodaThumbProxyUrl,
   getBeddingAuditStatus,
@@ -34,6 +35,8 @@ import {
   startBeddingAuditScan,
   stopBeddingAuditJob,
 } from '../services/api';
+import { useActiveFolder } from '../context/ActiveFolderContext';
+import { FolderDualActionBar } from './common/FolderDualActionBar';
 import {
   AgodaCdpStatus,
   BeddingAuditMode,
@@ -41,6 +44,7 @@ import {
   BeddingAuditState,
   BeddingDefectZone,
   ExportWrinkledResponse,
+  FolderOutputMode,
   ToastMessage,
 } from '../types';
 import { GeminiKeyPoolModal } from './GeminiKeyPoolModal';
@@ -148,6 +152,11 @@ export const AgodaBeddingAuditorPanel: React.FC<
   const [exportResult, setExportResult] =
     useState<ExportWrinkledResponse | null>(null);
   const [copiedPath, setCopiedPath] = useState(false);
+  const { activeRootFolderPath, refreshFolderInfo, refreshSnapshots } =
+    useActiveFolder();
+  const [dualBusy, setDualBusy] = useState<FolderOutputMode | null>(null);
+  const [lastSnapshotId, setLastSnapshotId] = useState<string | null>(null);
+  const [lastDualStatus, setLastDualStatus] = useState<string | null>(null);
 
   const [fallbackThumbIds, setFallbackThumbIds] = useState<
     Record<string, boolean>
@@ -1136,6 +1145,68 @@ export const AgodaBeddingAuditorPanel: React.FC<
           )}
         </section>
       )}
+
+      <FolderDualActionBar
+        targetRootPath={activeRootFolderPath}
+        actionSummary="Xuất .ZIP bộ ảnh ga giường cần ủi phẳng hoặc đồng bộ vào thư mục con Bedding_To_Fix của thư mục gốc"
+        zipDisabled={!(exportResult?.outputDir || auditState.lastExportDir)}
+        inPlaceDisabled={!(exportResult?.outputDir || auditState.lastExportDir)}
+        busyMode={dualBusy}
+        lastSnapshotId={lastSnapshotId}
+        lastStatusText={lastDualStatus}
+        onExportZip={async () => {
+          const src = exportResult?.outputDir || auditState.lastExportDir;
+          if (!src) return;
+          setDualBusy('zip');
+          try {
+            const res = await exportBeddingAuditDual({
+              mode: 'zip',
+              sourceDir: src,
+            });
+            if (res.mode === 'zip') {
+              const msg = `Đã xuất file ${res.fileName}.`;
+              setLastDualStatus(msg);
+              onNotify('success', msg);
+            }
+          } catch (err) {
+            onNotify(
+              'error',
+              err instanceof Error ? err.message : 'Lỗi xuất .ZIP ảnh ga giường.',
+            );
+          } finally {
+            setDualBusy(null);
+          }
+        }}
+        onApplyInPlace={async () => {
+          const src = exportResult?.outputDir || auditState.lastExportDir;
+          if (!src || !activeRootFolderPath) return;
+          setDualBusy('inplace');
+          try {
+            const res = await exportBeddingAuditDual({
+              mode: 'inplace',
+              sourceDir: src,
+              targetRootFolderPath: activeRootFolderPath,
+              targetSubfolder: 'Bedding_To_Fix',
+            });
+            if (res.mode === 'inplace') {
+              setLastSnapshotId(res.data.snapshotId);
+              setLastDualStatus(res.data.message);
+              onNotify('success', res.data.message);
+              await refreshFolderInfo();
+              await refreshSnapshots();
+            }
+          } catch (err) {
+            onNotify(
+              'error',
+              err instanceof Error
+                ? err.message
+                : 'Lỗi đồng bộ ảnh ga giường vào thư mục gốc.',
+            );
+          } finally {
+            setDualBusy(null);
+          }
+        }}
+      />
 
       {/* 3. MODAL PHÓNG TO SOI BỀ MẶT GA GIƯỜNG (ĐỘ PHÂN GIẢI CAO) */}
       {inspectItem && (

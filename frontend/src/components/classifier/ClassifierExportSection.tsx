@@ -9,12 +9,15 @@ import {
   Wand2,
 } from 'lucide-react';
 import {
+  FolderOutputMode,
   SceneClassifyApplyResponse,
   SceneOperationMode,
   SceneStructureMode,
 } from '../../types';
+import { FolderDualActionBar } from '../common/FolderDualActionBar';
 
 interface ClassifierExportSectionProps {
+  targetRootPath?: string;
   structureMode: SceneStructureMode;
   onChangeStructureMode: (m: SceneStructureMode) => void;
   keepRoomFolderPrefix: boolean;
@@ -22,10 +25,15 @@ interface ClassifierExportSectionProps {
   operationMode: SceneOperationMode;
   onChangeOperationMode: (m: SceneOperationMode) => void;
   applying: boolean;
+  dualBusy?: FolderOutputMode | null;
+  lastSnapshotId?: string | null;
+  lastDualStatus?: string | null;
   applyProgress: { done: number; total: number } | null;
   exportableCount: number;
   rejectTotal: number;
   onApplyExport: () => void;
+  onExportZip: () => void | Promise<void>;
+  onApplyInPlace: () => void | Promise<void>;
   applyResult: SceneClassifyApplyResponse | null;
   copiedOutPath: boolean;
   onCopyOutputPath: () => void;
@@ -34,6 +42,7 @@ interface ClassifierExportSectionProps {
 }
 
 export const ClassifierExportSection: React.FC<ClassifierExportSectionProps> = ({
+  targetRootPath,
   structureMode,
   onChangeStructureMode,
   keepRoomFolderPrefix,
@@ -41,10 +50,15 @@ export const ClassifierExportSection: React.FC<ClassifierExportSectionProps> = (
   operationMode,
   onChangeOperationMode,
   applying,
+  dualBusy = null,
+  lastSnapshotId = null,
+  lastDualStatus = null,
   applyProgress,
   exportableCount,
   rejectTotal,
   onApplyExport,
+  onExportZip,
+  onApplyInPlace,
   applyResult,
   copiedOutPath,
   onCopyOutputPath,
@@ -164,6 +178,18 @@ export const ClassifierExportSection: React.FC<ClassifierExportSectionProps> = (
               })`}
         </button>
       </div>
+
+      <FolderDualActionBar
+        targetRootPath={targetRootPath}
+        actionSummary={`Phân loại ${exportableCount} ảnh sạch vào ${structureMode === 'flat_space' ? 'thư mục phẳng theo không gian' : 'cây danh mục OTA'}${rejectTotal > 0 ? ` và xóa ${rejectTotal} ảnh rác/đồ vật/có chữ` : ''}`}
+        zipDisabled={exportableCount === 0}
+        inPlaceDisabled={exportableCount === 0}
+        busyMode={dualBusy}
+        lastSnapshotId={lastSnapshotId}
+        lastStatusText={lastDualStatus}
+        onExportZip={onExportZip}
+        onApplyInPlace={onApplyInPlace}
+      />
 
       {applyResult && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-300 bg-white p-3.5 text-xs text-slate-800">

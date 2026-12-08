@@ -335,7 +335,9 @@ export class StorageMaintenanceService implements OnModuleInit {
           try {
             if (entry.isSymbolicLink()) continue;
             const isTempName =
-              entry.name.startsWith('.__tmp_') || /\.tmp$/i.test(entry.name);
+              entry.name.startsWith('.__tmp_') ||
+              entry.name.startsWith('.hotels_tmp_') ||
+              /\.tmp$/i.test(entry.name);
             if (isTempName) {
               const m = await this.measureEntryRecursive(full);
               results.push({
@@ -353,6 +355,24 @@ export class StorageMaintenanceService implements OnModuleInit {
         }
       }
     }
+
+    const tempZipsDir = path.join(this.getDataDir(), 'temp-zips');
+    if (fs.existsSync(tempZipsDir)) {
+      const tzEntries = await fs.promises
+        .readdir(tempZipsDir, { withFileTypes: true })
+        .catch(() => [] as fs.Dirent[]);
+      for (const entry of tzEntries) {
+        const full = path.join(tempZipsDir, entry.name);
+        const m = await this.measureEntryRecursive(full);
+        results.push({
+          fullPath: full,
+          isDir: entry.isDirectory(),
+          sizeBytes: m.sizeBytes,
+          fileCount: m.fileCount,
+        });
+      }
+    }
+
     return results;
   }
 
@@ -368,6 +388,19 @@ export class StorageMaintenanceService implements OnModuleInit {
         const fullPath = path.join(dataDir, entry.name);
         const m = await this.measureEntryRecursive(fullPath);
         results.push({ fullPath, sizeBytes: m.sizeBytes, fileCount: m.fileCount });
+      }
+    }
+    const inplaceBackupsDir = path.join(dataDir, 'inplace-backups');
+    if (fs.existsSync(inplaceBackupsDir)) {
+      const snapEntries = await fs.promises
+        .readdir(inplaceBackupsDir, { withFileTypes: true })
+        .catch(() => [] as fs.Dirent[]);
+      for (const snap of snapEntries) {
+        if (snap.isDirectory() && snap.name.startsWith('snap_')) {
+          const fullPath = path.join(inplaceBackupsDir, snap.name);
+          const m = await this.measureEntryRecursive(fullPath);
+          results.push({ fullPath, sizeBytes: m.sizeBytes, fileCount: m.fileCount });
+        }
       }
     }
     return results;
@@ -620,9 +653,9 @@ export class StorageMaintenanceService implements OnModuleInit {
       {
         id: 'backups',
         targetKey: 'backups',
-        label: 'Thư mục sao lưu cũ (backup_*) và Trace thừa',
+        label: 'Thư mục sao lưu cũ (backup_* / inplace-backups) và Trace thừa',
         description:
-          'Xóa các thư mục backup_* đã lưu tạm trong backend/data/ và giữ tối đa 10 bản ghi traces gần nhất.',
+          'Xóa các thư mục backup_*, điểm khôi phục inplace-backups trong backend/data/ và giữ tối đa 10 bản ghi traces gần nhất.',
         cleanable: true,
         fileCount: backupFiles,
         sizeBytes: backupBytes,
@@ -630,9 +663,9 @@ export class StorageMaintenanceService implements OnModuleInit {
       {
         id: 'temp_files',
         targetKey: 'temp_files',
-        label: 'File tạm hệ thống (.__tmp_* / *.tmp)',
+        label: 'File tạm hệ thống (.__tmp_* / temp-zips / *.tmp)',
         description:
-          'Các tệp trung gian còn sót lại sau khi đổi tên hoặc tải xuống trong downloads/ và backend/data/.',
+          'Các tệp trung gian và tệp nén tạm (temp-zips) còn sót lại trong downloads/ và backend/data/.',
         cleanable: true,
         fileCount: tempFiles,
         sizeBytes: tempBytes,

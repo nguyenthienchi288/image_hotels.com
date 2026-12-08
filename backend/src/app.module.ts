@@ -5,6 +5,7 @@ import { AiHubModule } from './ai-hub/ai-hub.module';
 import { AutomationCoreModule } from './automation-core/automation-core.module';
 import { Chrome9222Module } from './common/chrome-9222.module';
 import { DatabaseModule } from './database/database.module';
+import { FolderOpsModule } from './folder-ops/folder-ops.module';
 import { GoogleFlowModule } from './google-flow/google-flow.module';
 import { ImageToolsModule } from './image-tools/image-tools.module';
 import { MediaHubModule } from './media-hub/media-hub.module';
@@ -20,6 +21,7 @@ import { YanoljaModule } from './yanolja/yanolja.module';
 @Module({
   imports: [
     DatabaseModule,
+    FolderOpsModule,
     WorkerPoolModule,
     AsyncJobModule,
     SelectorsModule,

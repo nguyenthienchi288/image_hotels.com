@@ -29,6 +29,7 @@ import {
   checkAgodaSorterCdp,
   clearAgodaSorterCache,
   createAgodaSorterSocket,
+  exportAgodaDual,
   getActiveAgodaTab,
   getAgodaSorterStatus,
   getAgodaThumbProxyUrl,
@@ -41,6 +42,8 @@ import {
   stopAgodaSorterJob,
 } from '../services/api';
 import { BENTO_UI_MASTER_CONFIG } from '../config/bentoUiMasterConfig';
+import { useActiveFolder } from '../context/ActiveFolderContext';
+import { FolderDualActionBar } from './common/FolderDualActionBar';
 import {
   AgodaCdpStatus,
   AgodaPhotoItem,
@@ -50,6 +53,7 @@ import {
   AgodaSorterLogEntry,
   AgodaSorterState,
   AgodaTierMeta,
+  FolderOutputMode,
   ToastMessage,
 } from '../types';
 import { AgodaBeddingAuditorPanel } from './AgodaBeddingAuditorPanel';
@@ -351,6 +355,11 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
   const [sections, setSections] = useState<AgodaPhotoSection[]>([]);
   const [activeSectionId, setActiveSectionId] = useState('');
   const [previewPhotos, setPreviewPhotos] = useState<AgodaPhotoItem[]>([]);
+  const { activeRootFolderPath, refreshFolderInfo, refreshSnapshots } =
+    useActiveFolder();
+  const [dualBusy, setDualBusy] = useState<FolderOutputMode | null>(null);
+  const [lastSnapshotId, setLastSnapshotId] = useState<string | null>(null);
+  const [lastDualStatus, setLastDualStatus] = useState<string | null>(null);
   const [filterTier, setFilterTier] = useState<'all' | AgodaPhotoTierKey>('all');
   const [filterRoomTier, setFilterRoomTier] = useState<
     'all' | AgodaRoomTierKey
@@ -1976,6 +1985,83 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
           />
         </section>
       )}
+
+      <FolderDualActionBar
+        targetRootPath={activeRootFolderPath}
+        actionSummary={
+          previewPhotos.length > 0
+            ? `Đóng gói .ZIP hoặc đồng bộ ${previewPhotos.length} ảnh đánh số 001..${String(previewPhotos.length).padStart(3, '0')} theo thứ tự 7 tầng vào thư mục gốc`
+            : 'Xuất .ZIP hoặc đánh số thứ tự 7 tầng trực tiếp cho các ảnh trong thư mục gốc đang chọn'
+        }
+        zipDisabled={previewPhotos.length === 0 && !activeRootFolderPath}
+        inPlaceDisabled={!activeRootFolderPath}
+        busyMode={dualBusy}
+        lastSnapshotId={lastSnapshotId}
+        lastStatusText={lastDualStatus}
+        onExportZip={async () => {
+          setDualBusy('zip');
+          try {
+            const res = await exportAgodaDual({
+              mode: 'zip',
+              targetRootFolderPath: activeRootFolderPath || undefined,
+              sectionId: activeSection?.sectionId,
+              orderedItems: previewPhotos.map((p) => ({
+                photoId: p.photoId,
+                thumbUrl: p.thumbUrl,
+                tier: p.tier,
+                roomTier: p.roomTier,
+              })),
+            });
+            if (res.mode === 'zip') {
+              const msg = `Đã xuất file ${res.fileName}.`;
+              setLastDualStatus(msg);
+              onNotify('success', msg);
+            }
+          } catch (err) {
+            onNotify(
+              'error',
+              err instanceof Error
+                ? err.message
+                : 'Lỗi xuất .ZIP bộ ảnh 7 tầng Agoda.',
+            );
+          } finally {
+            setDualBusy(null);
+          }
+        }}
+        onApplyInPlace={async () => {
+          if (!activeRootFolderPath) return;
+          setDualBusy('inplace');
+          try {
+            const res = await exportAgodaDual({
+              mode: 'inplace',
+              targetRootFolderPath: activeRootFolderPath,
+              sectionId: activeSection?.sectionId,
+              orderedItems: previewPhotos.map((p) => ({
+                photoId: p.photoId,
+                thumbUrl: p.thumbUrl,
+                tier: p.tier,
+                roomTier: p.roomTier,
+              })),
+            });
+            if (res.mode === 'inplace') {
+              setLastSnapshotId(res.data.snapshotId);
+              setLastDualStatus(res.data.message);
+              onNotify('success', res.data.message);
+              await refreshFolderInfo();
+              await refreshSnapshots();
+            }
+          } catch (err) {
+            onNotify(
+              'error',
+              err instanceof Error
+                ? err.message
+                : 'Lỗi đồng bộ thứ tự 7 tầng vào thư mục gốc.',
+            );
+          } finally {
+            setDualBusy(null);
+          }
+        }}
+      />
       </div>
 
       {/* TAB 2: Kiểm tra Ga Giường Nhăn (Ảnh trong Phòng) */}

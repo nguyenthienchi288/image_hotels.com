@@ -27,18 +27,23 @@ import {
 import {
   applyRenameOnDisk,
   cleanDuplicatesOnDisk,
+  exportRootFolderZip,
   fetchHotelFilesForRenamer,
   fetchLocalFolderFilesForRenamer,
   getLightThumbUrl,
   listDownloadedHotels,
   scanDuplicatesOnDisk,
   translateFolderNames,
+  translateRenameFolderDual,
 } from '../services/api';
+import { useActiveFolder } from '../context/ActiveFolderContext';
+import { FolderDualActionBar } from './common/FolderDualActionBar';
 import { ListPaginationBar } from './ListPaginationBar';
 import {
   AutoRenameConfig,
   DeduplicateScope,
   DownloadedHotelSummary,
+  FolderOutputMode,
   FolderPrefixFormat,
   ImageFingerprint,
   RenamerHandoffBatch,
@@ -281,6 +286,21 @@ export const BatchImageRenamer: React.FC<BatchImageRenamerProps> = ({
   const [isExporting, setIsExporting] = useState(false);
   const [exportPct, setExportPct] = useState(0);
   const [isApplyingDisk, setIsApplyingDisk] = useState(false);
+  const {
+    activeRootFolderPath,
+    tryResolveDroppedFolder,
+    refreshFolderInfo,
+    refreshSnapshots,
+  } = useActiveFolder();
+  const [dualBusy, setDualBusy] = useState<FolderOutputMode | null>(null);
+  const [lastDualSnapshotId, setLastDualSnapshotId] = useState<string | null>(null);
+  const [lastDualStatus, setLastDualStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (activeRootFolderPath && !diskPathInput) {
+      setDiskPathInput(activeRootFolderPath);
+    }
+  }, [activeRootFolderPath, diskPathInput]);
 
   const refreshLocalDownloadsList = useCallback(async () => {
     setIsLoadingDownloadsList(true);
@@ -792,6 +812,24 @@ export const BatchImageRenamer: React.FC<BatchImageRenamerProps> = ({
     setIsScanning(true);
     try {
       const scanned = await scanDataTransferItems(e.dataTransfer.items);
+      const resolvedPath = await tryResolveDroppedFolder(
+        scanned.rootFolderName,
+        scanned.files,
+      );
+      if (resolvedPath) {
+        const res = await fetchLocalFolderFilesForRenamer(resolvedPath);
+        setRootFolderName(res.rootFolderName);
+        setSourceLabel(`Từ đường dẫn ổ cứng: ${res.localFolderPath}`);
+        setSourceHotelFolder(res.hotelFolder);
+        setSourceLocalPath(res.localFolderPath);
+        setDiskPathInput(res.localFolderPath);
+        setIncludeJpeg(true);
+        setRawFiles(res.files);
+        resetTranslationAndEditState();
+        setExpandedGroups({});
+        setSearchQuery('');
+        return;
+      }
       handleLoadLocal(scanned.rootFolderName, scanned.files);
     } catch (err) {
       onNotify(
@@ -1681,6 +1719,120 @@ export const BatchImageRenamer: React.FC<BatchImageRenamerProps> = ({
             </div>
           )}
 
+          <div className="mb-5">
+            <FolderDualActionBar
+              targetRootPath={sourceLocalPath || activeRootFolderPath}
+              actionSummary={`Dịch thư mục con sang Tiếng Anh và đổi tên ${flatEntries.length} ảnh theo chuẩn _ai.jpg trực tiếp trong thư mục gốc`}
+              zipDisabled={flatEntries.length === 0 || isTranslating || isScanningDedup}
+              inPlaceDisabled={
+                !(sourceLocalPath || sourceHotelFolder || activeRootFolderPath) ||
+                flatEntries.length === 0 ||
+                isTranslating ||
+                isScanningDedup
+              }
+              busyMode={dualBusy}
+              lastSnapshotId={lastDualSnapshotId}
+              lastStatusText={lastDualStatus}
+              onExportZip={async () => {
+                const targetDisk = sourceLocalPath || activeRootFolderPath;
+                if (targetDisk) {
+                  setDualBusy('zip');
+                  try {
+                    const stripLeadingRoot = (relPath: string, prefixToStrip: string) => {
+                      const prefix = `${prefixToStrip}/`;
+                      return relPath.startsWith(prefix)
+                        ? relPath.slice(prefix.length)
+                        : relPath;
+                    };
+                    const ops = flatEntries.map((entry) => ({
+                      oldRelativePath: stripLeadingRoot(entry.item.relativePath, rootFolderName),
+                      newRelativePath:
+                        zipMode === 'flatten'
+                          ? entry.newFileName
+                          : stripLeadingRoot(entry.newRelativePath, effectiveRootName),
+                    }));
+                    const res = await translateRenameFolderDual({
+                      mode: 'zip',
+                      localFolderPath: targetDisk,
+                      newRootFolderName: effectiveRootName,
+                      operations: ops,
+                      zipFileName: `${sanitizeFolderSegment(effectiveRootName) || 'Renamed'}_renamed.zip`,
+                    });
+                    if (res.mode === 'zip') {
+                      const msg = `Đã xuất file ${res.fileName} (${flatEntries.length} ảnh).`;
+                      setLastDualStatus(msg);
+                      onNotify('success', msg);
+                    }
+                  } catch (err) {
+                    onNotify(
+                      'error',
+                      err instanceof Error ? err.message : 'Lỗi xuất .ZIP đổi tên.',
+                    );
+                  } finally {
+                    setDualBusy(null);
+                  }
+                  return;
+                }
+                await handleExportZip();
+              }}
+              onApplyInPlace={async () => {
+                const targetDisk = sourceLocalPath || activeRootFolderPath;
+                if (!targetDisk && !sourceHotelFolder) return;
+                setDualBusy('inplace');
+                try {
+                  const stripLeadingRoot = (relPath: string, prefixToStrip: string) => {
+                    const prefix = `${prefixToStrip}/`;
+                    return relPath.startsWith(prefix)
+                      ? relPath.slice(prefix.length)
+                      : relPath;
+                  };
+                  const ops = flatEntries.map((entry) => ({
+                    oldRelativePath: stripLeadingRoot(entry.item.relativePath, rootFolderName),
+                    newRelativePath:
+                      zipMode === 'flatten'
+                        ? entry.newFileName
+                        : stripLeadingRoot(entry.newRelativePath, effectiveRootName),
+                  }));
+                  const res = await translateRenameFolderDual({
+                    mode: 'inplace',
+                    hotelFolder: targetDisk ? undefined : sourceHotelFolder,
+                    localFolderPath: targetDisk || undefined,
+                    newRootFolderName: effectiveRootName,
+                    cleanupEmptyDirs: true,
+                    operations: ops,
+                  });
+                  if (res.mode === 'inplace') {
+                    setLastDualSnapshotId(res.data.snapshotId);
+                    setLastDualStatus(res.data.message);
+                    onNotify('success', res.data.message);
+                    const nextPath = res.data.rootFolderPath || targetDisk;
+                    if (nextPath) {
+                      const reloaded = await fetchLocalFolderFilesForRenamer(nextPath);
+                      setRootFolderName(reloaded.rootFolderName);
+                      setSourceHotelFolder(reloaded.hotelFolder);
+                      setSourceLocalPath(reloaded.localFolderPath);
+                      setDiskPathInput(reloaded.localFolderPath);
+                      setRawFiles(reloaded.files);
+                    }
+                    refreshLocalDownloadsList();
+                    onDiskRenamed?.();
+                    await refreshFolderInfo();
+                    await refreshSnapshots();
+                  }
+                } catch (err) {
+                  onNotify(
+                    'error',
+                    err instanceof Error
+                      ? err.message
+                      : 'Lỗi đổi tên trực tiếp trên thư mục gốc.',
+                  );
+                } finally {
+                  setDualBusy(null);
+                }
+              }}
+            />
+          </div>
+
           {/* Search + Expand/Collapse */}
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <div className="relative min-w-[260px] flex-1">
@@ -1915,6 +2067,77 @@ export const BatchImageRenamer: React.FC<BatchImageRenamerProps> = ({
             </div>
           )}
         </section>
+      )}
+
+      {rawFiles.length === 0 && (
+        <FolderDualActionBar
+          targetRootPath={activeRootFolderPath}
+          actionSummary="Tự động dịch tên thư mục con sang Tiếng Anh và đổi tên toàn bộ ảnh theo chuẩn _ai.jpg"
+          zipDisabled={!activeRootFolderPath}
+          inPlaceDisabled={!activeRootFolderPath}
+          busyMode={dualBusy}
+          lastSnapshotId={lastDualSnapshotId}
+          lastStatusText={lastDualStatus}
+          onExportZip={async () => {
+            if (!activeRootFolderPath) return;
+            setDualBusy('zip');
+            try {
+              const res = await translateRenameFolderDual({
+                mode: 'zip',
+                localFolderPath: activeRootFolderPath,
+                stripTrailingCount,
+                separator: formula.separator,
+                padLength: formula.padLength,
+                startNumber: formula.startNumber,
+                suffix: formula.suffix,
+              });
+              if (res.mode === 'zip') {
+                setLastDualStatus(`Đã xuất file ${res.fileName}.`);
+                onNotify('success', `Đã xuất file ${res.fileName}`);
+              }
+            } catch (err) {
+              onNotify(
+                'error',
+                err instanceof Error ? err.message : 'Lỗi xuất .ZIP đổi tên.',
+              );
+            } finally {
+              setDualBusy(null);
+            }
+          }}
+          onApplyInPlace={async () => {
+            if (!activeRootFolderPath) return;
+            setDualBusy('inplace');
+            try {
+              const res = await translateRenameFolderDual({
+                mode: 'inplace',
+                localFolderPath: activeRootFolderPath,
+                stripTrailingCount,
+                separator: formula.separator,
+                padLength: formula.padLength,
+                startNumber: formula.startNumber,
+                suffix: formula.suffix,
+                cleanupEmptyDirs: true,
+              });
+              if (res.mode === 'inplace') {
+                setLastDualSnapshotId(res.data.snapshotId);
+                setLastDualStatus(res.data.message);
+                onNotify('success', res.data.message);
+                await refreshFolderInfo();
+                await refreshSnapshots();
+                onDiskRenamed?.();
+              }
+            } catch (err) {
+              onNotify(
+                'error',
+                err instanceof Error
+                  ? err.message
+                  : 'Lỗi đổi tên trực tiếp trên thư mục gốc.',
+              );
+            } finally {
+              setDualBusy(null);
+            }
+          }}
+        />
       )}
     </div>
   );

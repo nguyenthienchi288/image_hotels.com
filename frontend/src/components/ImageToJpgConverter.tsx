@@ -13,8 +13,15 @@ import {
   Terminal,
   Trash2,
 } from 'lucide-react';
-import { convertFileViaBackend, recordActivityLog } from '../services/api';
 import {
+  convertFileViaBackend,
+  convertFolderToJpgDual,
+  recordActivityLog,
+} from '../services/api';
+import { useActiveFolder } from '../context/ActiveFolderContext';
+import { FolderDualActionBar } from './common/FolderDualActionBar';
+import {
+  FolderOutputMode,
   RenamerHandoffBatch,
   ToastMessage,
   WorkspaceImageFile,
@@ -127,6 +134,34 @@ export const ImageToJpgConverter: React.FC<ImageToJpgConverterProps> = ({
     }
   }, [logs.length]);
   const [isZipping, setIsZipping] = useState(false);
+  const {
+    activeRootFolderPath,
+    folderInfo,
+    pickNativeFolder,
+    tryResolveDroppedFolder,
+    refreshFolderInfo,
+    refreshSnapshots,
+  } = useActiveFolder();
+  const [dualBusy, setDualBusy] = useState<FolderOutputMode | null>(null);
+  const [lastSnapshotId, setLastSnapshotId] = useState<string | null>(null);
+  const [lastDualStatus, setLastDualStatus] = useState<string | null>(null);
+  const [diskPathOverride, setDiskPathOverride] = useState('');
+
+  const effectiveDiskPath = (
+    diskPathOverride ||
+    incomingBatch?.sourceLocalPath ||
+    activeRootFolderPath ||
+    ''
+  ).trim();
+
+  useEffect(() => {
+    if (activeRootFolderPath) {
+      setDiskPathOverride(activeRootFolderPath);
+      if (folderInfo?.name) {
+        setRootFolderName(folderInfo.name);
+      }
+    }
+  }, [activeRootFolderPath, folderInfo?.name]);
 
   const extStats = useMemo(() => {
     const counts = new Map<string, number>();
@@ -200,6 +235,13 @@ export const ImageToJpgConverter: React.FC<ImageToJpgConverterProps> = ({
     try {
       const scanned = await scanDataTransferItems(e.dataTransfer.items);
       handleLoadFolder(scanned.rootFolderName, scanned.files);
+      const resolved = await tryResolveDroppedFolder(
+        scanned.rootFolderName,
+        scanned.files,
+      );
+      if (resolved) {
+        setDiskPathOverride(resolved);
+      }
     } catch (err) {
       onNotify(
         'error',
@@ -490,20 +532,30 @@ export const ImageToJpgConverter: React.FC<ImageToJpgConverterProps> = ({
       {/* Nút thực thi & Tùy chọn nâng cao */}
       <section className="bento-card">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <button
-            type="button"
-            onClick={() => setShowAdvanced((prev) => !prev)}
-            className="bento-btn-secondary"
-          >
-            <Settings2 className="h-4 w-4 text-slate-500" />
-            <span>Tùy chọn nâng cao</span>
-            <span className="text-sm font-normal text-slate-500">(JPEG {quality}%)</span>
-            {showAdvanced ? (
-              <ChevronUp className="h-4 w-4 text-slate-500" />
-            ) : (
-              <ChevronDown className="h-4 w-4 text-slate-500" />
-            )}
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => void pickNativeFolder()}
+              className="bento-btn-secondary"
+            >
+              <FolderUp className="h-4 w-4 text-blue-600" />
+              <span>Chọn thư mục trên máy</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAdvanced((prev) => !prev)}
+              className="bento-btn-secondary"
+            >
+              <Settings2 className="h-4 w-4 text-slate-500" />
+              <span>Tùy chọn nâng cao</span>
+              <span className="text-sm font-normal text-slate-500">(JPEG {quality}%)</span>
+              {showAdvanced ? (
+                <ChevronUp className="h-4 w-4 text-slate-500" />
+              ) : (
+                <ChevronDown className="h-4 w-4 text-slate-500" />
+              )}
+            </button>
+          </div>
 
           <button
             type="button"
@@ -627,6 +679,83 @@ export const ImageToJpgConverter: React.FC<ImageToJpgConverterProps> = ({
             )}
           </div>
         )}
+
+        <div className="mt-5">
+          <FolderDualActionBar
+            targetRootPath={effectiveDiskPath}
+            actionSummary={
+              effectiveDiskPath
+                ? `Chuyển đổi toàn bộ ảnh trong các thư mục con sang .JPG chuẩn (JPEG ${quality}%) và dọn file cũ khác đuôi`
+                : 'Chọn thư mục gốc hoặc xử lý các tệp đã kéo vào trình duyệt'
+            }
+            zipDisabled={!effectiveDiskPath && outputs.length === 0}
+            inPlaceDisabled={!effectiveDiskPath && sourceFiles.length === 0}
+            busyMode={dualBusy}
+            lastSnapshotId={lastSnapshotId}
+            lastStatusText={lastDualStatus}
+            onExportZip={async () => {
+              if (!effectiveDiskPath) {
+                await handleDownloadZip();
+                return;
+              }
+              setDualBusy('zip');
+              try {
+                const res = await convertFolderToJpgDual({
+                  mode: 'zip',
+                  localFolderPath: effectiveDiskPath,
+                  quality,
+                  keepExistingJpg,
+                  keepNonImageFiles,
+                  zipFileName: `${folderInfo?.name || rootFolderName}_JPG.zip`,
+                });
+                if (res.mode === 'zip') {
+                  const msg = `Đã xuất file ${res.fileName} (giữ nguyên thư mục gốc).`;
+                  setLastDualStatus(msg);
+                  onNotify('success', msg);
+                }
+              } catch (err) {
+                onNotify(
+                  'error',
+                  err instanceof Error
+                    ? err.message
+                    : 'Lỗi xuất file .ZIP đã chuyển .JPG.',
+                );
+              } finally {
+                setDualBusy(null);
+              }
+            }}
+            onApplyInPlace={async () => {
+              if (!effectiveDiskPath) return;
+              setDualBusy('inplace');
+              try {
+                const res = await convertFolderToJpgDual({
+                  mode: 'inplace',
+                  localFolderPath: effectiveDiskPath,
+                  quality,
+                  keepExistingJpg,
+                  keepNonImageFiles,
+                });
+                if (res.mode === 'inplace') {
+                  setLastSnapshotId(res.data.snapshotId);
+                  setLastDualStatus(res.data.message);
+                  appendLog('OK', res.data.message);
+                  onNotify('success', res.data.message);
+                  await refreshFolderInfo();
+                  await refreshSnapshots();
+                }
+              } catch (err) {
+                onNotify(
+                  'error',
+                  err instanceof Error
+                    ? err.message
+                    : 'Lỗi chuyển đổi .JPG trực tiếp trên thư mục gốc.',
+                );
+              } finally {
+                setDualBusy(null);
+              }
+            }}
+          />
+        </div>
       </section>
 
       {/* Console Log nền sáng */}
