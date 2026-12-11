@@ -650,6 +650,10 @@ export interface FlowTask1Config {
   maxWaitTimeoutSec?: number;
   retryOnGenError?: boolean;
   delayAfterCompleteMs?: number;
+  nativeResolution?: '1K' | '2K';
+  thinkingLevel?: 'low' | 'medium' | 'high';
+  mergedOneStepDownload?: boolean;
+  saveDirectory?: string;
 }
 
 export type FallbackResolutionPolicy =
@@ -1064,14 +1068,16 @@ export interface PinterestSearchResponse {
 
 // ==================== NANO BANANA 2K API STUDIO TYPES ====================
 
-export type BananaSlot = 'banana_pro' | 'banana_2_1';
+export type BananaSlot = 'banana_3' | 'banana_pro' | 'banana_2_1';
 export type BananaRoutingMode =
+  | 'banana_3_all'
   | 'smart_hybrid'
   | 'eco_2_1'
   | 'eco_2_lite'
   | 'quality_pro';
 export type FolderModelOverride =
   | 'auto'
+  | 'banana_3'
   | 'banana_2_1'
   | 'banana_2_lite'
   | 'banana_pro';
@@ -1101,6 +1107,7 @@ export interface StudioGenerationConfig {
   syncAspectRatioToPrompt: boolean;
   minimalistDeclutter: boolean;
   outputResolution: StudioOutputResolution;
+  thinkingLevel: 'low' | 'medium' | 'high';
   globalLightingPreset: StudioLightingPreset;
   keepBathroomWarm3200k: boolean;
   jpegQuality: number;
@@ -1165,6 +1172,7 @@ export interface NanoBananaQuotaCheckResponse {
   maskedKey: string;
   freeTierBlocked: boolean;
   warningMessage?: string;
+  banana3?: NanoBananaSlotQuotaStatus;
   banana21: NanoBananaSlotQuotaStatus;
   bananaPro: NanoBananaSlotQuotaStatus;
 }
@@ -1231,6 +1239,9 @@ export interface MultiStationConfig {
   syncAspectRatioToPrompt: boolean;
   minimalistDeclutter: boolean;
   outputResolution: StudioOutputResolution;
+  nativeResolution: '1K' | '2K';
+  thinkingLevel: 'low' | 'medium' | 'high';
+  mergedOneStepDownload: boolean;
   globalLightingPreset: StudioLightingPreset;
   keepBathroomWarm3200k: boolean;
   routingMode: BananaRoutingMode;

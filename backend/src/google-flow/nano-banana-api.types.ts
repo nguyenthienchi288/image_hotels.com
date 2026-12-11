@@ -1,8 +1,9 @@
 import { SceneCategoryKey } from '../image-tools/scene-classifier.types';
 
-export type BananaSlot = 'banana_pro' | 'banana_2_1';
+export type BananaSlot = 'banana_3' | 'banana_pro' | 'banana_2_1';
 
 export type BananaRoutingMode =
+  | 'banana_3_all'
   | 'smart_hybrid'
   | 'eco_2_1'
   | 'eco_2_lite'
@@ -10,6 +11,7 @@ export type BananaRoutingMode =
 
 export type FolderModelOverride =
   | 'auto'
+  | 'banana_3'
   | 'banana_2_1'
   | 'banana_2_lite'
   | 'banana_pro';
@@ -39,6 +41,7 @@ export interface StudioGenerationConfig {
   syncAspectRatioToPrompt: boolean;
   minimalistDeclutter: boolean;
   outputResolution: StudioOutputResolution;
+  thinkingLevel: 'low' | 'medium' | 'high';
   globalLightingPreset: StudioLightingPreset;
   keepBathroomWarm3200k: boolean;
   jpegQuality: number;
@@ -52,6 +55,7 @@ export const DEFAULT_STUDIO_GENERATION_CONFIG: StudioGenerationConfig = {
   syncAspectRatioToPrompt: true,
   minimalistDeclutter: true,
   outputResolution: '2K',
+  thinkingLevel: 'medium',
   globalLightingPreset: 'default',
   keepBathroomWarm3200k: true,
   jpegQuality: 95,
@@ -116,6 +120,7 @@ export interface NanoBananaQuotaCheckResponse {
   maskedKey: string;
   freeTierBlocked: boolean;
   warningMessage?: string;
+  banana3?: NanoBananaSlotQuotaStatus;
   banana21: NanoBananaSlotQuotaStatus;
   bananaPro: NanoBananaSlotQuotaStatus;
 }

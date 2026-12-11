@@ -55,6 +55,7 @@ export interface StoredCustomPromptTemplate {
 
 export interface StoredPromptLibraryFile {
   version: number;
+  presetVersion?: string;
   updatedAt: number;
   overrides: Record<string, StoredPromptOverride>;
   customTemplates: StoredCustomPromptTemplate[];

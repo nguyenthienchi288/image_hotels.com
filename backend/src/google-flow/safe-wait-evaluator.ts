@@ -8,6 +8,8 @@ export interface PreSubmitSnapshot {
   downloadBtnFound: boolean;
   downloadBtnDisabled: boolean;
   capturedAt: number;
+  historyStepCount?: number;
+  readOnlyImgSrc?: string;
 }
 
 export interface FlowGenerationProbe {
@@ -32,12 +34,39 @@ export interface FlowGenerationProbe {
   downloadBtnDisabled: boolean;
   inlineErrorText: string | null;
   promptInputEmpty: boolean;
+  hasPendingTile?: boolean;
+  hasErrorTile?: boolean;
+  historyStepCount?: number;
+  readOnlyImgSrc?: string;
+  readOnlyImgWidth?: number;
+  readOnlyImgHeight?: number;
+  latestHistoryAspectRatio?: number | null;
 }
 
 export const PERCENT_EXACT_RE = /^\s*(\d{1,3})%\s*$/;
 
 export const INLINE_GEN_ERROR_RE =
   /không thể tạo|đã xảy ra lỗi|something went wrong|couldn['’]?t generate|could not generate|unable to generate|generation failed|failed to generate|vi phạm chính sách|violates .* policy/i;
+
+/**
+ * Checks whether a generated image drifted into a vertical/portrait aspect
+ * ratio when the caller explicitly requested horizontal 16:9 widescreen.
+ */
+export function isAspectRatioPortraitDrift(
+  targetAspectRatio: string,
+  width?: number,
+  height?: number,
+  cssAspectRatio?: number | null,
+): boolean {
+  if ((targetAspectRatio || '').trim() !== '16:9') return false;
+  if (width && height && height > 0) {
+    return width / height < 1.2;
+  }
+  if (typeof cssAspectRatio === 'number' && cssAspectRatio > 0) {
+    return cssAspectRatio < 1.2;
+  }
+  return false;
+}
 
 /**
  * Verifies concrete evidence that a new AI image has rendered compared to the
@@ -47,18 +76,33 @@ export function hasNewRenderedImageProof(
   pre: PreSubmitSnapshot,
   probe: FlowGenerationProbe,
 ): boolean {
+  if (probe.readOnlyImgSrc && probe.readOnlyImgSrc !== pre.readOnlyImgSrc) {
+    return true;
+  }
+  if (
+    typeof probe.historyStepCount === 'number' &&
+    typeof pre.historyStepCount === 'number' &&
+    probe.historyStepCount > pre.historyStepCount
+  ) {
+    return true;
+  }
   if (probe.mainImgSrc && probe.mainImgSrc !== pre.mainImgSrc) {
     return true;
   }
   if (probe.url !== pre.url && /\/edit\//i.test(probe.url)) {
     return true;
   }
-  if (probe.historyPanelOpen && probe.historyLoadedImgCount > pre.historyLoadedImgCount) {
+  if (
+    probe.historyPanelOpen &&
+    probe.historyLoadedImgCount > pre.historyLoadedImgCount
+  ) {
     return true;
   }
   if (
     probe.historyPanelOpen &&
-    probe.historyImgSrcs.some((src) => Boolean(src) && !pre.historyImgSrcs.includes(src))
+    probe.historyImgSrcs.some(
+      (src) => Boolean(src) && !pre.historyImgSrcs.includes(src),
+    )
   ) {
     return true;
   }
@@ -73,6 +117,13 @@ export function detectGenerationStarted(
   pre: PreSubmitSnapshot,
   probe: FlowGenerationProbe,
 ): { started: boolean; alreadyRenderedNew: boolean; signal: string } {
+  if (probe.hasPendingTile) {
+    return {
+      started: true,
+      alreadyRenderedNew: false,
+      signal: 'pending_tile_active',
+    };
+  }
   if (probe.percentValue !== null) {
     return {
       started: true,
@@ -80,7 +131,11 @@ export function detectGenerationStarted(
       signal: `percent:${probe.percentValue}%`,
     };
   }
-  if (probe.hasAriaBusy || probe.hasProgressbar || probe.hasShimmerOrLoadingClass) {
+  if (
+    probe.hasAriaBusy ||
+    probe.hasProgressbar ||
+    probe.hasShimmerOrLoadingClass
+  ) {
     return {
       started: true,
       alreadyRenderedNew: false,
@@ -99,17 +154,18 @@ export function detectGenerationStarted(
       signal: 'canvas_placeholder',
     };
   }
-  if (
-    probe.historyPanelOpen &&
-    probe.historyPlaceholderCardCount > 0
-  ) {
+  if (probe.historyPanelOpen && probe.historyPlaceholderCardCount > 0) {
     return {
       started: true,
       alreadyRenderedNew: false,
       signal: 'history_placeholder',
     };
   }
-  if (!pre.downloadBtnDisabled && probe.downloadBtnFound && probe.downloadBtnDisabled) {
+  if (
+    !pre.downloadBtnDisabled &&
+    probe.downloadBtnFound &&
+    probe.downloadBtnDisabled
+  ) {
     return {
       started: true,
       alreadyRenderedNew: false,
@@ -155,10 +211,20 @@ export function evaluateGenerationComplete(
   probe: FlowGenerationProbe,
   _sawLoadingSignal: boolean,
 ): { complete: boolean; reason: string } {
+  if (probe.hasErrorTile) {
+    return { complete: false, reason: 'error_tile_detected' };
+  }
+  if (probe.hasPendingTile) {
+    return { complete: false, reason: 'pending_tile_active' };
+  }
   if (probe.percentValue !== null) {
     return { complete: false, reason: `percent_active:${probe.percentValue}%` };
   }
-  if (probe.hasAriaBusy || probe.hasProgressbar || probe.hasShimmerOrLoadingClass) {
+  if (
+    probe.hasAriaBusy ||
+    probe.hasProgressbar ||
+    probe.hasShimmerOrLoadingClass
+  ) {
     return { complete: false, reason: 'loading_indicator_active' };
   }
   if (
@@ -168,6 +234,13 @@ export function evaluateGenerationComplete(
     probe.mainImgHeight <= 150
   ) {
     return { complete: false, reason: 'main_image_not_ready' };
+  }
+  if (
+    probe.readOnlyImgSrc &&
+    /=s0\b|\/asb\//i.test(probe.readOnlyImgSrc) &&
+    (probe.readOnlyImgWidth ?? probe.mainImgWidth) < 1200
+  ) {
+    return { complete: false, reason: 'read_only_image_width_below_1200' };
   }
   if (!hasNewRenderedImageProof(pre, probe)) {
     return { complete: false, reason: 'no_new_rendered_image_proof' };
@@ -192,9 +265,9 @@ export function formatSafeWaitStepText(params: {
 }): string {
   const { currentIndex, totalLabel, percentValue, elapsedSec } = params;
   if (percentValue !== null) {
-    return `🛡️ Đang đợi Google Flow tạo ảnh ${currentIndex}/${totalLabel}: ${percentValue}% (Đã chờ ${elapsedSec}s)...`;
+    return `Đang đợi Google Flow tạo ảnh ${currentIndex}/${totalLabel}: ${percentValue}% (Đã chờ ${elapsedSec}s)...`;
   }
-  return `🛡️ Đang đợi Google Flow tạo ảnh ${currentIndex}/${totalLabel}: đang render hình ảnh (Đã chờ ${elapsedSec}s)...`;
+  return `Đang đợi Google Flow tạo ảnh ${currentIndex}/${totalLabel}: đang kết xuất hình ảnh (Đã chờ ${elapsedSec}s)...`;
 }
 
 export function shouldEmitSafeWaitLog(params: {

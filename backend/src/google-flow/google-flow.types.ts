@@ -1,4 +1,5 @@
 import type { Chrome9222Rect } from '../common/chrome-9222-manager.service';
+import type { FlowNativeResolution, FlowThinkingLevel } from './flow-popover.utils';
 
 export interface FlowTabInfo {
   id: string;
@@ -56,6 +57,10 @@ export interface FlowTask1Config {
   maxWaitTimeoutSec?: number;
   retryOnGenError?: boolean;
   delayAfterCompleteMs?: number;
+  nativeResolution?: FlowNativeResolution;
+  thinkingLevel?: FlowThinkingLevel;
+  mergedOneStepDownload?: boolean;
+  saveDirectory?: string;
 }
 
 export type FallbackResolutionPolicy =

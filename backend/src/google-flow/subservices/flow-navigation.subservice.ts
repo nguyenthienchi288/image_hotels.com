@@ -8,6 +8,7 @@ import {
   FlowHostCallbacks,
   FlowTaskController,
   GridMediaCandidate,
+  ProjectGridMediaItem,
 } from './flow-subservice.types';
 
 @Injectable()
@@ -20,6 +21,395 @@ export class FlowNavigationSubservice {
 
   getSelectorMap() {
     return this.selectors?.getGoogleFlow();
+  }
+
+  isFlowProjectUrl(url: string): boolean {
+    return /\/project\/[^/?#]+/i.test(url || '');
+  }
+
+  isFlowCollectionOrProjectUrl(url: string): boolean {
+    return /\/(project|collection)\//i.test(url || '');
+  }
+
+  isFlowEditUrl(url: string): boolean {
+    return /\/edit\/[^/?#]+/i.test(url || '');
+  }
+
+  extractProjectId(url: string): string {
+    const m = (url || '').match(/\/project\/([^/?#]+)/i);
+    return m ? m[1] : '';
+  }
+
+  extractMediaId(url: string): string {
+    const m = (url || '').match(/\/edit\/([^/?#]+)/i);
+    return m ? m[1] : '';
+  }
+
+  extractProjectGridUrl(url: string): string {
+    const m = (url || '').match(/^(https?:\/\/[^/]+\/project\/[^/?#]+)/i);
+    return m ? m[1] : '';
+  }
+
+  async hasLegacyFilmstrip(page: Page): Promise<boolean> {
+    return page
+      .evaluate(() => {
+        const rail = document.querySelector('flow-navigation-rail');
+        if (!rail) return false;
+        const buttons = rail.querySelectorAll(
+          'flow-navigation-rail-thumbnail button.thumbnail-button',
+        );
+        return buttons.length > 0;
+      })
+      .catch(() => false);
+  }
+
+  async readEditorOriginalFileName(page: Page): Promise<string> {
+    return page
+      .evaluate(() => {
+        const deduplicateName = (raw: string): string => {
+          const line = (raw || '').split('\n')[0].trim();
+          if (line.length >= 4 && line.length % 2 === 0) {
+            const half = line.length / 2;
+            if (line.slice(0, half) === line.slice(half)) {
+              return line.slice(0, half);
+            }
+          }
+          return line;
+        };
+
+        const sizer = document.querySelector(
+          'flow-editable-text .editable-text-sizer',
+        );
+        if (sizer) {
+          const txt = deduplicateName((sizer.textContent || '').trim());
+          if (txt) return txt;
+        }
+
+        const editableInput = document.querySelector(
+          'flow-editable-text input.editable-text-input',
+        ) as HTMLInputElement | null;
+        if (editableInput?.value?.trim()) {
+          return editableInput.value.trim();
+        }
+
+        const titleHeading = document.querySelector(
+          'flow-navigation-header .header-title-heading',
+        );
+        if (titleHeading) {
+          const txt = deduplicateName((titleHeading.textContent || '').trim());
+          if (txt) return txt;
+        }
+
+        return '';
+      })
+      .catch(() => '');
+  }
+
+  async collectProjectGridItems(
+    page: Page,
+    ctrl?: FlowTaskController,
+    host?: FlowHostCallbacks,
+  ): Promise<ProjectGridMediaItem[]> {
+    const collected = new Map<string, ProjectGridMediaItem>();
+    let unchangedRounds = 0;
+
+    for (let round = 0; round < 35; round++) {
+      if (ctrl) await host?.checkPauseOrStop(ctrl);
+
+      const batch = await page
+        .evaluate(() => {
+          const origin = window.location.origin;
+          const projMatch = window.location.pathname.match(/(\/project\/[^/?#]+)/i);
+          const projPrefix = projMatch ? projMatch[1] : '';
+          const results: Array<{
+            mediaId: string;
+            editUrl: string;
+            fileName: string;
+            clickX: number;
+            clickY: number;
+          }> = [];
+
+          const containers = Array.from(
+            document.querySelectorAll(
+              'flow-tile-container, flow-image-tile, a[href*="/edit/"], img[data-media-id]',
+            ),
+          ) as HTMLElement[];
+
+          for (const el of containers) {
+            if (el.closest('flow-editor-history-panel, .cdk-overlay-container, mat-sidenav')) {
+              continue;
+            }
+            const r = el.getBoundingClientRect();
+            if (r.width < 60 || r.height < 50) continue;
+
+            const linkEl =
+              el.tagName === 'A'
+                ? (el as HTMLAnchorElement)
+                : (el.querySelector('a[href*="/edit/"]') as HTMLAnchorElement | null) ||
+                  (el.closest('a[href*="/edit/"]') as HTMLAnchorElement | null);
+            const imgEl =
+              el.tagName === 'IMG'
+                ? (el as HTMLImageElement)
+                : (el.querySelector('img') as HTMLImageElement | null);
+
+            const href = linkEl?.getAttribute('href') || '';
+            const hrefMatch = href.match(/\/edit\/([^/?#]+)/i);
+            const attrMediaId =
+              el.getAttribute('data-media-id') ||
+              imgEl?.getAttribute('data-media-id') ||
+              el.closest('[data-media-id]')?.getAttribute('data-media-id') ||
+              '';
+            const mediaId = (hrefMatch ? hrefMatch[1] : attrMediaId).trim();
+            if (!mediaId) continue;
+
+            const editUrl = href
+              ? href.startsWith('http')
+                ? href
+                : `${origin}${href.startsWith('/') ? '' : '/'}${href}`
+              : projPrefix
+                ? `${origin}${projPrefix}/edit/${mediaId}`
+                : '';
+
+            const rawText = (el.innerText || el.textContent || '').trim();
+            const lines = rawText
+              .split('\n')
+              .map((s) => s.trim())
+              .filter(Boolean);
+            const imgAlt = (imgEl?.getAttribute('alt') || '').trim();
+            const aria = (el.getAttribute('aria-label') || '').trim();
+            const fileName =
+              lines.find((l) => /\.(jpe?g|png|webp|avif)$/i.test(l)) ||
+              (/\.(jpe?g|png|webp|avif)$/i.test(imgAlt) ? imgAlt : '') ||
+              (/\.(jpe?g|png|webp|avif)$/i.test(aria) ? aria : '') ||
+              lines[0] ||
+              imgAlt ||
+              mediaId;
+
+            results.push({
+              mediaId,
+              editUrl,
+              fileName,
+              clickX: r.left + r.width / 2,
+              clickY: r.top + Math.min(r.height * 0.4, 70),
+            });
+          }
+
+          return results;
+        })
+        .catch(() => []);
+
+      const prevSize = collected.size;
+      for (const item of batch) {
+        if (!collected.has(item.mediaId)) {
+          collected.set(item.mediaId, {
+            ...item,
+            index: collected.size,
+          });
+        }
+      }
+
+      if (collected.size === prevSize) {
+        unchangedRounds += 1;
+      } else {
+        unchangedRounds = 0;
+      }
+
+      const scrollInfo = await this.scrollGridWithWheel(page, 650).catch(() => ({
+        canScrollMore: false,
+        scrollHeight: 0,
+        scrollTop: 0,
+      }));
+      if (!scrollInfo.canScrollMore && unchangedRounds >= 2) {
+        break;
+      }
+      if (ctrl) await host?.interruptibleSleep(ctrl, 250);
+      else await page.waitForTimeout(250);
+    }
+
+    await this.scrollGridBackToTop(page).catch(() => undefined);
+    return Array.from(collected.values());
+  }
+
+  async openProjectMediaItem(
+    page: Page,
+    item: ProjectGridMediaItem,
+    ctrl?: FlowTaskController,
+    host?: FlowHostCallbacks,
+  ): Promise<boolean> {
+    if (this.extractMediaId(page.url()) === item.mediaId) {
+      return true;
+    }
+
+    const clickedInDom = await page
+      .evaluate((mediaId: string) => {
+        const byAttr = document.querySelector(
+          `[data-media-id="${mediaId}"], img[data-media-id="${mediaId}"]`,
+        ) as HTMLElement | null;
+        if (byAttr) {
+          byAttr.scrollIntoView({ block: 'center', behavior: 'instant' as ScrollBehavior });
+          const clickable =
+            (byAttr.closest('a[href*="/edit/"], flow-tile-container, flow-image-tile') as HTMLElement | null) ||
+            byAttr;
+          clickable.click();
+          return true;
+        }
+        const byHref = document.querySelector(
+          `a[href*="/edit/${mediaId}"]`,
+        ) as HTMLElement | null;
+        if (byHref) {
+          byHref.scrollIntoView({ block: 'center', behavior: 'instant' as ScrollBehavior });
+          byHref.click();
+          return true;
+        }
+        return false;
+      }, item.mediaId)
+      .catch(() => false);
+
+    if (clickedInDom) {
+      const ok = await page
+        .waitForURL(new RegExp(`/edit/${item.mediaId}`, 'i'), { timeout: 3500 })
+        .then(() => true)
+        .catch(() => false);
+      if (ok) {
+        if (ctrl && host) await this.waitForEditorHeaderReady(page, ctrl, 8000, host);
+        return true;
+      }
+    }
+
+    if (item.editUrl) {
+      await page
+        .goto(item.editUrl, { waitUntil: 'domcontentloaded', timeout: 30000 })
+        .catch(() => undefined);
+      if (ctrl && host) {
+        await this.waitForEditorHeaderReady(page, ctrl, 8000, host);
+      } else {
+        await page.waitForTimeout(600);
+      }
+      return this.isFlowEditUrl(page.url());
+    }
+
+    return false;
+  }
+
+  async exitEditorToProjectGrid(
+    page: Page,
+    projectGridUrl?: string,
+  ): Promise<boolean> {
+    if (!/\/edit\//i.test(page.url())) return true;
+
+    const clickedExit = await page
+      .evaluate(() => {
+        const doneByAria = document.querySelector(
+          'button[aria-label="Đã chỉnh sửa xong"]',
+        ) as HTMLElement | null;
+        if (doneByAria) {
+          const r = doneByAria.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) {
+            doneByAria.click();
+            return true;
+          }
+        }
+
+        const btns = Array.from(
+          document.querySelectorAll('button, [role="button"]'),
+        ) as HTMLElement[];
+        for (const btn of btns) {
+          const r = btn.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) continue;
+          const txt = (btn.innerText || btn.textContent || '').trim();
+          const aria = (btn.getAttribute('aria-label') || '').trim();
+          const icons = Array.from(btn.querySelectorAll('mat-icon'))
+            .map((m) => (m.textContent || '').trim().toLowerCase())
+            .join(' ');
+          if (
+            /^(Xong|Done)$/i.test(txt) ||
+            (icons.includes('check') && /xong|done|chỉnh sửa xong/i.test(`${txt} ${aria}`))
+          ) {
+            btn.click();
+            return true;
+          }
+        }
+
+        const backBtn = document.querySelector(
+          'flow-navigation-header button.back-button',
+        ) as HTMLElement | null;
+        if (backBtn) {
+          const r = backBtn.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) {
+            backBtn.click();
+            return true;
+          }
+        }
+
+        for (const btn of btns) {
+          const r = btn.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) continue;
+          const aria = (btn.getAttribute('aria-label') || '').trim();
+          const icon = btn.getAttribute('icon') || '';
+          const icons = Array.from(btn.querySelectorAll('mat-icon'))
+            .map((m) => (m.textContent || '').trim().toLowerCase())
+            .join(' ');
+          if (
+            /quay lại|back/i.test(aria) ||
+            icon === 'arrow_back' ||
+            icons.includes('arrow_back')
+          ) {
+            btn.click();
+            return true;
+          }
+        }
+        return false;
+      })
+      .catch(() => false);
+
+    if (clickedExit) {
+      const leftEdit = await page
+        .waitForFunction(() => !/\/edit\//i.test(window.location.href), {
+          timeout: 4500,
+        })
+        .then(() => true)
+        .catch(() => false);
+      if (leftEdit) return true;
+    }
+
+    const fallbackUrl = projectGridUrl || this.extractProjectGridUrl(page.url());
+    if (fallbackUrl) {
+      await page
+        .goto(fallbackUrl, { waitUntil: 'domcontentloaded', timeout: 30000 })
+        .catch(() => undefined);
+      await page.waitForTimeout(500);
+    }
+
+    return !/\/edit\//i.test(page.url());
+  }
+
+  async findMobileMoreOptionsButton(page: Page): Promise<Locator | null> {
+    const idx = await page
+      .evaluate(() => {
+        const allBtns = Array.from(
+          document.querySelectorAll('button, [role="button"]'),
+        ) as HTMLElement[];
+        for (let i = 0; i < allBtns.length; i++) {
+          const b = allBtns[i];
+          const r = b.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) continue;
+          const aria = (b.getAttribute('aria-label') || '').trim();
+          const icons = Array.from(b.querySelectorAll('mat-icon'))
+            .map((m) => (m.textContent || '').trim().toLowerCase())
+            .join(' ');
+          if (
+            /^(Tuỳ chọn khác|Tùy chọn khác|More options)$/i.test(aria) ||
+            (r.top < 110 && /\bmore_vert\b/.test(icons))
+          ) {
+            return i;
+          }
+        }
+        return -1;
+      })
+      .catch(() => -1);
+
+    if (idx < 0) return null;
+    return page.locator('button, [role="button"]').nth(idx);
   }
 
   async extractCollectionName(page: Page): Promise<string> {
@@ -538,12 +928,26 @@ export class FlowNavigationSubservice {
         return line;
       };
 
-      // 1. Đọc tên ảnh hiển thị ở flow-navigation-header hoặc góc trên trái
+      // 1. Đọc tên ảnh chính xác từ flow-editable-text / flow-navigation-header
       let imageName = '';
+      const editableSizer = document.querySelector(
+        'flow-editable-text .editable-text-sizer',
+      );
+      if (editableSizer) {
+        imageName = deduplicateName((editableSizer.textContent || '').trim());
+      }
+      if (!imageName) {
+        const editableInput = document.querySelector(
+          'flow-editable-text input.editable-text-input',
+        ) as HTMLInputElement | null;
+        if (editableInput?.value?.trim()) {
+          imageName = editableInput.value.trim();
+        }
+      }
       const titleHeading = document.querySelector(
         'flow-navigation-header .header-title-heading',
       );
-      if (titleHeading) {
+      if (!imageName && titleHeading) {
         imageName = deduplicateName((titleHeading.textContent || '').trim());
       }
 
@@ -618,6 +1022,8 @@ export class FlowNavigationSubservice {
       // 3. Kiểm tra cột lịch sử Nhật ký bên phải (flow-editor-history-panel)
       const histPanel = document.querySelector('flow-editor-history-panel');
       let rightSidebarThumbs = 0;
+      let aiStepsCount = 0;
+      let totalHistorySteps = 0;
       let hasRightHistoryPromptText = false;
       let hasHistoryLoading = false;
 
@@ -625,24 +1031,32 @@ export class FlowNavigationSubservice {
         const steps = Array.from(
           histPanel.querySelectorAll('flow-editor-history-step-image'),
         ).filter((el) => {
+          if (el.querySelector('flow-error-tile')) return false;
           const r = el.getBoundingClientRect();
-          return r.width >= 90 && r.height >= 55;
+          return r.width >= 60 && r.height >= 40;
         });
+        totalHistorySteps = steps.length;
         if (steps.length > 0) {
           rightSidebarThumbs = steps.length;
+          aiStepsCount = steps.filter((el) =>
+            Boolean(el.querySelector('flow-expandable-prompt')),
+          ).length;
+          if (aiStepsCount === 0 && steps.length >= 2) {
+            aiStepsCount = steps.length - 1;
+          }
         } else {
           const tiles = Array.from(
             histPanel.querySelectorAll('flow-tile-container, flow-image-tile'),
           ).filter((el) => {
             const r = el.getBoundingClientRect();
-            return r.width >= 90 && r.height >= 55;
+            return r.width >= 60 && r.height >= 40;
           });
           rightSidebarThumbs = tiles.length;
         }
 
         const histBusy = Array.from(
           histPanel.querySelectorAll(
-            '[role="progressbar"], mat-spinner, mat-progress-bar, [class*="shimmer" i], [class*="loading" i]',
+            'flow-pending-tile, .editor-pending-tile, .javascriptMaterialdesignGm3WizCircularProgressCircularProgress, [role="progressbar"], mat-spinner, mat-progress-bar, [class*="shimmer" i], [class*="loading" i]',
           ),
         ).some((el) => {
           const r = el.getBoundingClientRect();
@@ -737,12 +1151,27 @@ export class FlowNavigationSubservice {
         isBusyThumb ||
         hasHistoryLoading ||
         bodyIndicators ||
+        Boolean(
+          document.querySelector(
+            'flow-pending-tile, .editor-pending-tile, .javascriptMaterialdesignGm3WizCircularProgressCircularProgress',
+          ),
+        ) ||
         /\b\d{1,3}%\b|đang tạo|generating|đang xử lý|processing/i.test(
           centerText,
         );
 
+      const readOnlyImg = document.querySelector(
+        'flow-image-editor img.read-only-image',
+      ) as HTMLImageElement | null;
+      const readOnlyImgSrc = readOnlyImg
+        ? readOnlyImg.currentSrc || readOnlyImg.src || ''
+        : '';
+
       const isAiGenerated =
-        hasShareButton || rightSidebarThumbs >= 2 || hasRightHistoryPromptText;
+        hasShareButton ||
+        aiStepsCount > 0 ||
+        rightSidebarThumbs >= 2 ||
+        hasRightHistoryPromptText;
 
       return {
         imageName,
@@ -750,6 +1179,9 @@ export class FlowNavigationSubservice {
         isLoading,
         hasShareButton,
         rightSidebarThumbs,
+        aiStepsCount,
+        totalHistorySteps,
+        readOnlyImgSrc,
       };
     });
   }
@@ -760,6 +1192,31 @@ export class FlowNavigationSubservice {
       const allBtns = Array.from(
         document.querySelectorAll('button, [role="button"]'),
       );
+
+      // Priority 0: hotbar download button on selected history item or .header-right-container
+      for (let i = 0; i < allBtns.length; i++) {
+        const btn = allBtns[i] as HTMLElement;
+        const r = btn.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) continue;
+        const inHotbar = Boolean(
+          btn.closest('.selected flow-image-edit-history-hotbar'),
+        );
+        const inHeaderRight = Boolean(btn.closest('.header-right-container'));
+        if (!inHotbar && !inHeaderRight) continue;
+        const iconText = Array.from(btn.querySelectorAll('mat-icon'))
+          .map((m) => (m.textContent || '').trim().toLowerCase())
+          .join(' ');
+        const aria = (btn.getAttribute('aria-label') || '').trim();
+        const tooltip = (btn.getAttribute('mattooltip') || '').trim();
+        if (
+          /\b(download|file_download|download_2|save_alt|arrow_downward)\b/.test(
+            iconText,
+          ) ||
+          /tải xuống|download/i.test(`${aria} ${tooltip}`)
+        ) {
+          return i;
+        }
+      }
 
       const headerRightBtns: Array<{
         globalIdx: number;
@@ -1654,12 +2111,17 @@ export class FlowNavigationSubservice {
     while (Date.now() < deadline) {
       await host.checkPauseOrStop(ctrl);
       const headerVisible = await page
-        .locator('flow-editor-header')
+        .locator('flow-editor-header, flow-navigation-header, flow-editor-page')
         .first()
         .isVisible()
         .catch(() => false);
       const btn = await this.findEditorDownloadButton(page);
-      if (btn && (headerVisible || (await btn.isVisible().catch(() => false)))) {
+      const moreBtn = await this.findMobileMoreOptionsButton(page);
+      if (
+        headerVisible ||
+        (btn && (await btn.isVisible().catch(() => false))) ||
+        (moreBtn && (await moreBtn.isVisible().catch(() => false)))
+      ) {
         return true;
       }
       await host.interruptibleSleep(ctrl, 300);
@@ -1697,7 +2159,9 @@ export class FlowNavigationSubservice {
   async isInEditorView(page: Page): Promise<boolean> {
     if (!/\/edit\//i.test(page.url())) return false;
     return page
-      .locator('flow-editor-header')
+      .locator(
+        'flow-editor-page, flow-editor-header, flow-navigation-header, flow-image-editor',
+      )
       .first()
       .isVisible()
       .catch(() => false);

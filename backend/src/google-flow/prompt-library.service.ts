@@ -12,8 +12,10 @@ import {
   SCENE_CATEGORY_MAP,
   SceneCategoryKey,
 } from '../image-tools/scene-classifier.types';
+import { SqliteService } from '../database/sqlite.service';
 import { StudioLightingPreset } from './nano-banana-api.types';
 import {
+  BEDDING_FLAT_PROMPT,
   LIGHTING_OVERRIDE_TEXT,
   PROMPT_PRESET_VERSION,
   ROOM_PROMPT_PRESETS,
@@ -50,12 +52,15 @@ const VALID_CATEGORIES = new Set<SceneCategoryKey>(
   Object.keys(SCENE_CATEGORY_MAP) as SceneCategoryKey[],
 );
 
+const LEGACY_BOILERPLATE_RE =
+  /Strictly preserve 100% of the exact room architecture|CRITICAL BEDDING RULE|Create an authentic, unedited horizontal 16:9 photograph|Architectural Authenticity & Strict Perspective|CRITICAL EXTERIOR RULE|Preserve 100% of exact room architecture and camera angle/i;
+
 const BUILT_IN_SEEDS: BuiltInPromptSeed[] = [
-  // 9 nút Preset tối giản nhanh (hiển thị ngay trên thanh Công việc 1)
+  // Cac nut Preset toi gian nhanh (hien thi ngay tren thanh Cong viec 1)
   {
     id: 'general_indoor',
-    labelVi: 'Phòng tổng quát (Tối giản)',
-    icon: '🏠',
+    labelVi: 'Tổng quát (Tối giản)',
+    icon: '',
     categoryKey: 'other',
     group: 'room_preset',
     defaultPrompt: SINGLE_FLOW_DEFAULT_MINIMALIST_PROMPT,
@@ -64,34 +69,43 @@ const BUILT_IN_SEEDS: BuiltInPromptSeed[] = [
   {
     id: 'bedroom',
     labelVi: 'Phòng ngủ',
-    icon: '🛏️',
+    icon: '',
     categoryKey: 'bedroom',
     group: 'room_preset',
     defaultPrompt: ROOM_PROMPT_PRESETS.bedroom.defaultPrompt,
     isQuickPreset: true,
   },
   {
-    id: 'living_room',
-    labelVi: 'Phòng khách',
-    icon: '🛋️',
-    categoryKey: 'living_room',
+    id: 'bedding_flat',
+    labelVi: 'Phẳng ga giường',
+    icon: '',
+    categoryKey: 'bedroom',
     group: 'room_preset',
-    defaultPrompt: ROOM_PROMPT_PRESETS.living_room.defaultPrompt,
+    defaultPrompt: BEDDING_FLAT_PROMPT,
     isQuickPreset: true,
   },
   {
     id: 'bathroom',
     labelVi: 'Phòng tắm (3200K)',
-    icon: '🛁',
+    icon: '',
     categoryKey: 'bathroom',
     group: 'room_preset',
     defaultPrompt: ROOM_PROMPT_PRESETS.bathroom.defaultPrompt,
     isQuickPreset: true,
   },
   {
+    id: 'living_room',
+    labelVi: 'Phòng khách',
+    icon: '',
+    categoryKey: 'living_room',
+    group: 'room_preset',
+    defaultPrompt: ROOM_PROMPT_PRESETS.living_room.defaultPrompt,
+    isQuickPreset: true,
+  },
+  {
     id: 'kitchen',
     labelVi: 'Nhà bếp',
-    icon: '🍳',
+    icon: '',
     categoryKey: 'kitchen',
     group: 'room_preset',
     defaultPrompt: ROOM_PROMPT_PRESETS.kitchen.defaultPrompt,
@@ -99,8 +113,8 @@ const BUILT_IN_SEEDS: BuiltInPromptSeed[] = [
   },
   {
     id: 'dining_area',
-    labelVi: 'Nhà ăn',
-    icon: '🍽️',
+    labelVi: 'Nhà hàng / Ăn uống',
+    icon: '',
     categoryKey: 'dining_area',
     group: 'room_preset',
     defaultPrompt: ROOM_PROMPT_PRESETS.dining_area.defaultPrompt,
@@ -108,8 +122,8 @@ const BUILT_IN_SEEDS: BuiltInPromptSeed[] = [
   },
   {
     id: 'public_areas',
-    labelVi: 'Sảnh / Chung',
-    icon: '🏛️',
+    labelVi: 'Sảnh lễ tân / Chung',
+    icon: '',
     categoryKey: 'public_areas',
     group: 'room_preset',
     defaultPrompt: ROOM_PROMPT_PRESETS.public_areas.defaultPrompt,
@@ -117,8 +131,8 @@ const BUILT_IN_SEEDS: BuiltInPromptSeed[] = [
   },
   {
     id: 'exterior',
-    labelVi: 'Ngoại thất',
-    icon: '🏢',
+    labelVi: 'Mặt tiền / Tòa nhà',
+    icon: '',
     categoryKey: 'exterior',
     group: 'room_preset',
     defaultPrompt: ROOM_PROMPT_PRESETS.exterior.defaultPrompt,
@@ -126,18 +140,18 @@ const BUILT_IN_SEEDS: BuiltInPromptSeed[] = [
   },
   {
     id: 'surrounding_views',
-    labelVi: 'View ngoài trời',
-    icon: '🌊',
+    labelVi: 'Hồ bơi / Ngoại cảnh',
+    icon: '',
     categoryKey: 'surrounding_views',
     group: 'room_preset',
     defaultPrompt: ROOM_PROMPT_PRESETS.surrounding_views.defaultPrompt,
     isQuickPreset: true,
   },
-  // 5 danh mục OTA bổ sung (hiển thị & sửa trong Modal + tự ánh xạ Multi-Folder & API Studio)
+  // 5 danh muc OTA bo sung
   {
     id: 'dining_food',
     labelVi: 'Nhà hàng / Cafe (03_Dining_Food)',
-    icon: '☕',
+    icon: '',
     categoryKey: 'dining_food',
     group: 'room_preset',
     defaultPrompt: ROOM_PROMPT_PRESETS.dining_food.defaultPrompt,
@@ -146,7 +160,7 @@ const BUILT_IN_SEEDS: BuiltInPromptSeed[] = [
   {
     id: 'recreation',
     labelVi: 'Giải trí / Hồ bơi / Gym (04_Recreation)',
-    icon: '🏊',
+    icon: '',
     categoryKey: 'recreation',
     group: 'room_preset',
     defaultPrompt: ROOM_PROMPT_PRESETS.recreation.defaultPrompt,
@@ -155,7 +169,7 @@ const BUILT_IN_SEEDS: BuiltInPromptSeed[] = [
   {
     id: 'business',
     labelVi: 'Công việc / Phòng họp (05_Business)',
-    icon: '💼',
+    icon: '',
     categoryKey: 'business',
     group: 'room_preset',
     defaultPrompt: ROOM_PROMPT_PRESETS.business.defaultPrompt,
@@ -164,7 +178,7 @@ const BUILT_IN_SEEDS: BuiltInPromptSeed[] = [
   {
     id: 'family',
     labelVi: 'Gia đình (06_Family)',
-    icon: '👨‍👩‍👧',
+    icon: '',
     categoryKey: 'family',
     group: 'room_preset',
     defaultPrompt: ROOM_PROMPT_PRESETS.family.defaultPrompt,
@@ -173,17 +187,17 @@ const BUILT_IN_SEEDS: BuiltInPromptSeed[] = [
   {
     id: 'other',
     labelVi: 'Không gian khác (09_Other)',
-    icon: '📦',
+    icon: '',
     categoryKey: 'other',
     group: 'room_preset',
     defaultPrompt: ROOM_PROMPT_PRESETS.other.defaultPrompt,
     isQuickPreset: false,
   },
-  // 4 biến thể khung giờ ánh sáng
+  // 4 bien the khung gio anh sang
   {
     id: 'lighting_morning_sun',
     labelVi: 'Ánh sáng: Nắng sáng sớm',
-    icon: '☀️',
+    icon: '',
     categoryKey: 'other',
     lightingPresetKey: 'morning_sun',
     group: 'lighting',
@@ -193,7 +207,7 @@ const BUILT_IN_SEEDS: BuiltInPromptSeed[] = [
   {
     id: 'lighting_warm_sunset',
     labelVi: 'Ánh sáng: Hoàng hôn ấm',
-    icon: '🌅',
+    icon: '',
     categoryKey: 'other',
     lightingPresetKey: 'warm_sunset',
     group: 'lighting',
@@ -203,7 +217,7 @@ const BUILT_IN_SEEDS: BuiltInPromptSeed[] = [
   {
     id: 'lighting_blue_hour',
     labelVi: 'Ánh sáng: Buổi tối Giờ xanh',
-    icon: '🌆',
+    icon: '',
     categoryKey: 'other',
     lightingPresetKey: 'blue_hour',
     group: 'lighting',
@@ -213,7 +227,7 @@ const BUILT_IN_SEEDS: BuiltInPromptSeed[] = [
   {
     id: 'lighting_spa_warm_3200k',
     labelVi: 'Ánh sáng: Đèn vàng Spa 3200K',
-    icon: '💡',
+    icon: '',
     categoryKey: 'bathroom',
     lightingPresetKey: 'spa_warm_3200k',
     group: 'lighting',
@@ -233,6 +247,7 @@ export class PromptLibraryService {
   private loaded = false;
   private store: StoredPromptLibraryFile = {
     version: 1,
+    presetVersion: PROMPT_PRESET_VERSION,
     updatedAt: 0,
     overrides: {},
     customTemplates: [],
@@ -242,17 +257,18 @@ export class PromptLibraryService {
     @Optional()
     @Inject(PROMPT_LIBRARY_FILE_PATH)
     customFilePath?: string,
+    @Optional()
+    private readonly sqlite?: SqliteService,
   ) {
     if (customFilePath) {
       this.storageFilePath = path.resolve(customFilePath);
     } else {
-      this.storageFilePath = path.resolve(
-        __dirname,
-        '..',
-        '..',
-        'data',
-        'custom-prompts.json',
-      );
+      const dataDir = path.resolve(__dirname, '..', '..', 'data');
+      const promptLibraryPath = path.join(dataDir, 'prompt-library.json');
+      const customPromptsPath = path.join(dataDir, 'custom-prompts.json');
+      this.storageFilePath = fs.existsSync(promptLibraryPath)
+        ? promptLibraryPath
+        : customPromptsPath;
     }
   }
 
@@ -271,8 +287,11 @@ export class PromptLibraryService {
     return String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, maxLen);
   }
 
-  private normalizeIcon(raw: unknown, fallback = '✨'): string {
-    const clean = String(raw ?? '').trim().slice(0, 8);
+  private normalizeIcon(raw: unknown, fallback = ''): string {
+    const clean = String(raw ?? '')
+      .replace(/[\p{Extended_Pictographic}\u{FE0F}\u{2190}-\u{21FF}\u{2600}-\u{27BF}]/gu, '')
+      .trim()
+      .slice(0, 8);
     return clean || fallback;
   }
 
@@ -280,11 +299,21 @@ export class PromptLibraryService {
     if (this.loaded) return;
     this.loaded = true;
     try {
-      if (!fs.existsSync(this.storageFilePath)) {
+      let parsed: Partial<StoredPromptLibraryFile> | null = null;
+      if (fs.existsSync(this.storageFilePath)) {
+        const raw = fs.readFileSync(this.storageFilePath, 'utf-8');
+        parsed = JSON.parse(raw) as Partial<StoredPromptLibraryFile>;
+      } else {
+        const kvVal = this.sqlite?.getKv<Partial<StoredPromptLibraryFile>>('custom_prompts');
+        if (kvVal && typeof kvVal === 'object') {
+          parsed = kvVal;
+        }
+      }
+      if (!parsed) {
         return;
       }
-      const raw = fs.readFileSync(this.storageFilePath, 'utf-8');
-      const parsed = JSON.parse(raw) as Partial<StoredPromptLibraryFile>;
+
+      const needsPresetUpgrade = parsed?.presetVersion !== PROMPT_PRESET_VERSION;
       const overrides: Record<string, StoredPromptOverride> = {};
 
       if (parsed?.overrides && typeof parsed.overrides === 'object') {
@@ -292,10 +321,13 @@ export class PromptLibraryService {
           if (!BUILT_IN_MAP.has(id) || !ov || typeof ov !== 'object') continue;
           const prompt = this.normalizeText(ov.prompt);
           if (!prompt) continue;
+          if (needsPresetUpgrade && LEGACY_BOILERPLATE_RE.test(prompt)) {
+            continue;
+          }
           overrides[id] = {
             prompt,
             labelVi: ov.labelVi ? this.normalizeLabel(ov.labelVi) : undefined,
-            icon: ov.icon ? this.normalizeIcon(ov.icon) : undefined,
+            icon: '',
             categoryKey: ov.categoryKey
               ? this.normalizeCategory(ov.categoryKey)
               : undefined,
@@ -317,7 +349,7 @@ export class PromptLibraryService {
           customTemplates.push({
             id,
             labelVi,
-            icon: this.normalizeIcon(item.icon, '✨'),
+            icon: this.normalizeIcon(item.icon, ''),
             categoryKey: this.normalizeCategory(item.categoryKey),
             prompt,
             isQuickPreset: item.isQuickPreset ?? true,
@@ -328,13 +360,17 @@ export class PromptLibraryService {
 
       this.store = {
         version: Number(parsed?.version) || 1,
+        presetVersion: PROMPT_PRESET_VERSION,
         updatedAt: Number(parsed?.updatedAt) || Date.now(),
         overrides,
         customTemplates,
       };
+      if (needsPresetUpgrade) {
+        this.persist();
+      }
     } catch (err) {
       this.logger.warn(
-        `Không đọc được file custom-prompts.json, dùng mặc định: ${
+        `Không đọc được file thư viện Prompt, dùng mặc định: ${
           err instanceof Error ? err.message : String(err)
         }`,
       );
@@ -344,6 +380,7 @@ export class PromptLibraryService {
   private persist(): void {
     try {
       this.store.updatedAt = Date.now();
+      this.store.presetVersion = PROMPT_PRESET_VERSION;
       const dir = path.dirname(this.storageFilePath);
       if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
@@ -353,6 +390,11 @@ export class PromptLibraryService {
         JSON.stringify(this.store, null, 2),
         'utf-8',
       );
+      try {
+        this.sqlite?.setKv('custom_prompts', this.store);
+      } catch {
+        // Bỏ qua nếu SqliteService chưa sẵn sàng trong môi trường test độc lập
+      }
     } catch (err) {
       this.logger.warn(
         `Không ghi được file custom-prompts.json: ${
@@ -458,7 +500,7 @@ export class PromptLibraryService {
       .filter((t) => t.group !== 'lighting' && (t.isQuickPreset || !t.isBuiltIn))
       .map((t) => ({
         id: t.id,
-        labelVi: `${t.icon} ${t.labelVi}`.trim(),
+        labelVi: t.labelVi.trim(),
         category: t.categoryKey,
         prompt: t.prompt,
       }));
@@ -595,7 +637,7 @@ export class PromptLibraryService {
     const item: StoredCustomPromptTemplate = {
       id,
       labelVi,
-      icon: this.normalizeIcon(dto.icon, '✨'),
+      icon: this.normalizeIcon(dto.icon, ''),
       categoryKey: this.normalizeCategory(dto.categoryKey),
       prompt,
       isQuickPreset: dto.isQuickPreset ?? true,
@@ -723,7 +765,7 @@ export class PromptLibraryService {
                   ? this.normalizeLabel(raw.id, 60)
                   : this.buildUniqueCustomId(labelVi),
             labelVi,
-            icon: this.normalizeIcon(raw.icon, '✨'),
+            icon: this.normalizeIcon(raw.icon, ''),
             categoryKey: this.normalizeCategory(raw.categoryKey),
             prompt,
             isQuickPreset: raw.isQuickPreset ?? true,
@@ -773,7 +815,7 @@ export class PromptLibraryService {
               ? this.store.customTemplates[existingIdx].id
               : this.buildUniqueCustomId(labelVi),
           labelVi,
-          icon: this.normalizeIcon(item.icon, '✨'),
+          icon: this.normalizeIcon(item.icon, ''),
           categoryKey: this.normalizeCategory(item.categoryKey),
           prompt,
           isQuickPreset: item.isQuickPreset ?? true,

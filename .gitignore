@@ -50,3 +50,5 @@ Desktop.ini
 .DS_Store
 
 **/*chrome-profile*/
+
+backend/data/backup_before_banana3_upgrade/

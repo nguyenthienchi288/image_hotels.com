@@ -60,6 +60,7 @@ import {
   readCachedPromptTemplates,
   syncPromptAspectRatio,
 } from '../utils/minimalistPrompts';
+import { BENTO_UI_MASTER_CONFIG } from '../config/bentoUiMasterConfig';
 import { stripEmojis } from './bento/BentoPrimitives';
 import { PromptLibraryModal } from './PromptLibraryModal';
 
@@ -74,11 +75,11 @@ interface MultiFolderUltraStationProps {
 }
 
 const CONFIG_STORAGE_KEY =
-  'flow_ultra_multi_station_config_v4_flat_bed_editable';
+  'flow_ultra_multi_station_config_v5_nano_banana_3';
 const LEGACY_CONFIG_STORAGE_KEY =
-  'flow_ultra_multi_station_config_v3_minimalist';
-const LINKS_STORAGE_PREFIX = 'flow_ultra_links_v4_flat_bed_editable_';
-const LEGACY_V3_LINKS_STORAGE_PREFIX = 'flow_ultra_links_v3_minimalist_';
+  'flow_ultra_multi_station_config_v4_flat_bed_editable';
+const LINKS_STORAGE_PREFIX = 'flow_ultra_links_v5_nano_banana_3_';
+const LEGACY_V3_LINKS_STORAGE_PREFIX = 'flow_ultra_links_v4_flat_bed_editable_';
 const LEGACY_LINKS_STORAGE_PREFIX = 'flow_ultra_links_';
 
 const DEFAULT_CONFIG: MultiStationConfig = {
@@ -86,9 +87,12 @@ const DEFAULT_CONFIG: MultiStationConfig = {
   syncAspectRatioToPrompt: true,
   minimalistDeclutter: true,
   outputResolution: '2K',
+  nativeResolution: '2K',
+  thinkingLevel: 'medium',
+  mergedOneStepDownload: true,
   globalLightingPreset: 'default',
   keepBathroomWarm3200k: true,
-  routingMode: 'smart_hybrid',
+  routingMode: 'banana_3_all',
   fallbackPolicy: 'auto_4k_then_1k',
   task2DownloadMode: 'wait_complete',
   delayMs: 2000,
@@ -615,14 +619,28 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
                 : 'Giữ nguyên đồ vật gốc'}
             </span>
             <span className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1 font-semibold text-emerald-800">
-              {config.routingMode === 'smart_hybrid'
-                ? 'Smart Hybrid (Pro phòng chính + 2.1 phụ)'
-                : config.routingMode === 'quality_pro'
-                  ? '100% Nano Banana Pro'
-                  : config.routingMode === 'eco_2_lite'
-                    ? '100% Nano Banana 2 Lite'
-                    : '100% Nano Banana 2.1'}
+              {config.routingMode === 'banana_3_all'
+                ? '100% Nano Banana 3'
+                : config.routingMode === 'smart_hybrid'
+                  ? 'Smart Hybrid (Banana 3 phòng chính + 2.1 phụ)'
+                  : config.routingMode === 'quality_pro'
+                    ? 'Nano Banana Pro (Ngừng 22/12)'
+                    : config.routingMode === 'eco_2_lite'
+                      ? '100% Nano Banana 2 Lite'
+                      : '100% Nano Banana 2.1'}
             </span>
+            <span className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1 font-semibold text-indigo-800">
+              {config.nativeResolution || '2K'} •{' '}
+              {BENTO_UI_MASTER_CONFIG.modules.flow.thinkingLevelLabel}:{' '}
+              {BENTO_UI_MASTER_CONFIG.modules.flow.thinkingLevels[
+                config.thinkingLevel || 'medium'
+              ]}
+            </span>
+            {config.mergedOneStepDownload && (
+              <span className="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1 font-semibold text-emerald-800">
+                {BENTO_UI_MASTER_CONFIG.modules.flow.mergedOneStepLabel}
+              </span>
+            )}
             <span
               className={`rounded-xl border px-3 py-1 font-semibold ${
                 config.safeWaitMode
@@ -741,10 +759,33 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
               <div>
                 <span className="mb-2 block font-bold text-slate-800">
-                  Độ phân giải tải về Task 2
+                  {BENTO_UI_MASTER_CONFIG.modules.flow.nativeResolutionLabel} &amp; Tải Task 2
                 </span>
                 <div className="flex flex-wrap gap-1.5">
-                  {RESOLUTION_OPTIONS.map((opt) => (
+                  {(['2K', '1K'] as const).map((nativeRes) => (
+                    <button
+                      key={nativeRes}
+                      type="button"
+                      disabled={isRunning}
+                      onClick={() =>
+                        setConfig((p) => ({
+                          ...p,
+                          nativeResolution: nativeRes,
+                          outputResolution: nativeRes,
+                        }))
+                      }
+                      className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                        config.nativeResolution === nativeRes
+                          ? 'border-indigo-600 bg-indigo-600 text-white'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      {nativeRes === '2K'
+                        ? BENTO_UI_MASTER_CONFIG.modules.flow.nativeResolution2K
+                        : BENTO_UI_MASTER_CONFIG.modules.flow.nativeResolution1K}
+                    </button>
+                  ))}
+                  {RESOLUTION_OPTIONS.filter((opt) => opt.id === '4K').map((opt) => (
                     <button
                       key={opt.id}
                       type="button"
@@ -762,6 +803,54 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
                     </button>
                   ))}
                 </div>
+
+                <div className="mt-3 space-y-1.5">
+                  <span className="block font-bold text-slate-800">
+                    {BENTO_UI_MASTER_CONFIG.modules.flow.thinkingLevelLabel}
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(['low', 'medium', 'high'] as const).map((lvl) => (
+                      <button
+                        key={lvl}
+                        type="button"
+                        disabled={isRunning}
+                        onClick={() =>
+                          setConfig((p) => ({ ...p, thinkingLevel: lvl }))
+                        }
+                        className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                          config.thinkingLevel === lvl
+                            ? 'border-indigo-600 bg-indigo-600 text-white'
+                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {BENTO_UI_MASTER_CONFIG.modules.flow.thinkingLevels[lvl]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <label className="mt-3 flex cursor-pointer items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5 text-xs select-none">
+                  <input
+                    type="checkbox"
+                    disabled={isRunning}
+                    checked={config.mergedOneStepDownload}
+                    onChange={(e) =>
+                      setConfig((p) => ({
+                        ...p,
+                        mergedOneStepDownload: e.target.checked,
+                      }))
+                    }
+                    className="mt-0.5 h-4 w-4 rounded border-emerald-400 text-emerald-600"
+                  />
+                  <span>
+                    <span className="block font-bold text-emerald-950">
+                      {BENTO_UI_MASTER_CONFIG.modules.flow.mergedOneStepLabel}
+                    </span>
+                    <span className="mt-0.5 block text-[11px] text-emerald-800">
+                      {BENTO_UI_MASTER_CONFIG.modules.flow.mergedOneStepDesc}
+                    </span>
+                  </span>
+                </label>
               </div>
 
               <div>
@@ -822,13 +911,23 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
                   }
                   className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold"
                 >
-                  <option value="smart_hybrid">
-                    Smart Hybrid (Pro chính + 2.1 phụ)
+                  <option value="banana_3_all">
+                    100% Nano Banana 3 (Mặc định khuyên dùng)
                   </option>
-                  <option value="quality_pro">100% Nano Banana Pro</option>
-                  <option value="eco_2_lite">100% Nano Banana 2 Lite</option>
+                  <option value="smart_hybrid">
+                    Smart Hybrid (Nano Banana 3 chính + 2.1 phụ)
+                  </option>
                   <option value="eco_2_1">100% Nano Banana 2.1</option>
+                  <option value="eco_2_lite">100% Nano Banana 2 Lite</option>
+                  <option value="quality_pro">
+                    Nano Banana Pro (Ngừng hoạt động 22/12)
+                  </option>
                 </select>
+                {config.routingMode === 'quality_pro' && (
+                  <p className="mt-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-900">
+                    {BENTO_UI_MASTER_CONFIG.modules.flow.modelDeprecatedWarning}
+                  </p>
+                )}
               </label>
 
               <label className="block">
@@ -905,7 +1004,7 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                ↺ Khôi phục cấu hình &amp; Prompt mặc định (16:9 • 2K)
+                Khôi phục cấu hình &amp; Prompt mặc định (16:9 • 2K)
               </button>
             </div>
           </div>
@@ -1093,11 +1192,19 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
                         >
                           <option value="auto">
                             Tự động (
-                            {row.recommendedSlot === 'banana_pro' ? 'Pro' : '2.1'})
+                            {row.recommendedSlot === 'banana_3'
+                              ? 'Banana 3'
+                              : row.recommendedSlot === 'banana_pro'
+                                ? 'Pro'
+                                : '2.1'}
+                            )
                           </option>
-                          <option value="banana_pro">Nano Banana Pro</option>
-                          <option value="banana_2_lite">Nano Banana 2 Lite</option>
+                          <option value="banana_3">Nano Banana 3</option>
                           <option value="banana_2_1">Nano Banana 2.1</option>
+                          <option value="banana_2_lite">Nano Banana 2 Lite</option>
+                          <option value="banana_pro">
+                            Nano Banana Pro (Ngừng 22/12)
+                          </option>
                         </select>
 
                         <select
@@ -1262,7 +1369,7 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
                               }}
                               className="text-indigo-600 hover:underline font-medium cursor-pointer"
                             >
-                              ↺ Khôi phục Prompt gốc
+                              Khôi phục Prompt gốc
                             </button>
                           </div>
                         </div>

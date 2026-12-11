@@ -43,7 +43,14 @@ import {
 import {
   FlowGenerationProbe,
   PreSubmitSnapshot,
+  isAspectRatioPortraitDrift,
 } from './safe-wait-evaluator';
+import {
+  Banana3SessionCache,
+  FLOW_DEFAULT_MODEL,
+  FlowNativeResolution,
+  FlowThinkingLevel,
+} from './flow-popover.utils';
 
 interface TaskController {
   paused: boolean;
@@ -216,8 +223,8 @@ export class GoogleFlowService {
       'task2',
       'info',
       mode === 'fast_continue'
-        ? '⚡ Đã chuyển trực tiếp sang Chế độ 1: Tải nối tiếp nhanh (áp dụng ngay lập tức!)'
-        : '🛡️ Đã chuyển trực tiếp sang Chế độ 2: Đợi hoàn tất từng hình (áp dụng ngay lập tức!)',
+        ? 'Đã chuyển trực tiếp sang Chế độ 1: Tải nối tiếp nhanh (áp dụng ngay lập tức!)'
+        : 'Đã chuyển trực tiếp sang Chế độ 2: Đợi hoàn tất từng hình (áp dụng ngay lập tức!)',
     );
     return {
       downloadMode: this.activeTask2DownloadMode,
@@ -292,8 +299,8 @@ export class GoogleFlowService {
 
     this.pendingFallbackPrompt = promptPayload;
     this.task2State.step = input.fourKAlsoFailed
-      ? `⏸️ Cả 2K & 4K đều nghẽn tại "${input.imageName}" — Đang chờ bạn chọn xuất 1K hoặc bỏ qua...`
-      : `⏸️ Ảnh "${input.imageName}" bị nghẽn 2K — Đang chờ bạn chọn xuất 1K hoặc 4K...`;
+      ? `Cả 2K & 4K đều nghẽn tại "${input.imageName}" — Đang chờ bạn chọn xuất 1K hoặc bỏ qua...`
+      : `Ảnh "${input.imageName}" bị nghẽn 2K — Đang chờ bạn chọn xuất 1K hoặc 4K...`;
     this.gateway.emitTask2({ ...this.task2State });
     this.gateway.emitAskResolutionFallback(promptPayload);
 
@@ -331,8 +338,16 @@ export class GoogleFlowService {
     );
   }
 
+  private sessionConfigCache: Banana3SessionCache = {
+    configured: false,
+    model: FLOW_DEFAULT_MODEL,
+    aspectRatio: '16:9',
+    resolution: '2K',
+    thinkingLevel: 'medium',
+  };
+
   private isWorkingCollectionOrEditUrl(url: string): boolean {
-    return /\/(collection|edit)\//i.test(url || '');
+    return /\/(project|collection|edit)\//i.test(url || '');
   }
 
   private formatTime(): string {
@@ -611,10 +626,10 @@ export class GoogleFlowService {
       'info',
       `Bắt đầu Công việc 1 (${
         isSafeMode
-          ? `🛡️ Chế độ An Toàn - Đợi tạo xong 100%, chờ tối đa ${maxTimeoutSec}s/ảnh${
+          ? `Chế độ An Toàn - Đợi tạo xong 100%, chờ tối đa ${maxTimeoutSec}s/ảnh${
               isOvernight ? ' (Xuyên Đêm)' : ''
             }`
-          : `⚡ Chế độ Liên hoàn nhanh, Delay: ${config.delayMs}ms`
+          : `Chế độ Liên hoàn nhanh, Delay: ${config.delayMs}ms`
       } • Model: ${config.model}, Khung: ${config.aspectRatio})`,
     );
 
@@ -815,17 +830,20 @@ export class GoogleFlowService {
     task: 'task1' | 'task2',
     ctrl: TaskController,
   ): Promise<void> {
-    if (!lockedCollectionUrl || !/\/collection\//i.test(lockedCollectionUrl)) {
+    if (
+      !lockedCollectionUrl ||
+      !/\/(project|collection)\//i.test(lockedCollectionUrl)
+    ) {
       return;
     }
 
     const currentUrl = page.url();
-    if (/\/(collection|edit)\//i.test(currentUrl)) {
+    if (/\/(project|collection|edit)\//i.test(currentUrl)) {
       return;
     }
 
     const msg =
-      '⚠️ Phát hiện trang bị thoát khỏi thư mục về trang dự án, đang quay lại đúng thư mục đã khóa...';
+      'Phát hiện trang bị thoát khỏi dự án/thư mục, đang quay lại đúng phạm vi đã khóa...';
     if (task === 'task1') {
       this.task1State.step = msg;
       this.gateway.emitTask1({ ...this.task1State });
@@ -996,7 +1014,7 @@ export class GoogleFlowService {
 
     const first = pickSafeCandidate(candidates, safeMaxY)!;
     const safeClickY = Math.min(first.clickY, Math.max(85, safeMaxY));
-    const detectMsg = `🔍 Phát hiện ${candidates.length} ô ảnh trên lưới, đang mở ảnh đầu tiên (${first.label}) tại y=${Math.round(safeClickY)}...`;
+    const detectMsg = `Phát hiện ${candidates.length} ô ảnh trên lưới, đang mở ảnh đầu tiên (${first.label}) tại y=${Math.round(safeClickY)}...`;
     updateStep(detectMsg);
     this.addLog(task, 'info', detectMsg);
 
@@ -1173,7 +1191,7 @@ export class GoogleFlowService {
     }
 
     const currentUrl = page.url();
-    const warnMsg = `⚠️ Phát hiện trang thoát khỏi /edit/... (${currentUrl}), đang tự động quay lại trình chỉnh sửa...`;
+    const warnMsg = `Phát hiện trang thoát khỏi /edit/... (${currentUrl}), đang tự động quay lại trình chỉnh sửa...`;
     if (task === 'task1') {
       this.task1State.step = warnMsg;
       this.gateway.emitTask1({ ...this.task1State });
@@ -1238,7 +1256,7 @@ export class GoogleFlowService {
 
   /**
    * Geometrically inspects the 3 nested layers of Google Flow `/edit/...` settings UI:
-   * - Layer 0: `mainPill` at the bottom composer bar (next to prompt input & send button `→`)
+   * - Layer 0: `mainPill` at the bottom composer bar (next to prompt input & send button `->`)
    * - Layer 1: Settings Popover above `mainPill`, with stacked `ratioTrigger` (top) & `modelTrigger` (bottom)
    * - Layer 2: Floating listbox / 2-column grid menu opened upward above the clicked trigger
    */
@@ -1309,15 +1327,18 @@ export class GoogleFlowService {
    * 1) Open Level-1 Settings Popover via bottom `mainPill` (physical mouse click).
    * 2) Inspect `modelTrigger` (bottom row in Level-1); skip if already matched, else open Level-2 Model list & select cleanly.
    * 3) Inspect `ratioTrigger` (top row in Level-1, usually reset to "Gốc"); open Level-2 Ratio grid & select exact `16:9` (or target) + verify DOM state.
-   * 4) Cleanly close Popover by clicking prompt area / Escape before typing Prompt & clicking Send (`→`).
+   * 4) Cleanly close Popover by clicking prompt area / Escape before typing Prompt & clicking Send (`->`).
    */
   async configureEditorModelAndAspectRatio(
     page: Page,
     params: {
       targetModel: string;
       targetAspectRatio: string;
+      targetResolution?: FlowNativeResolution;
+      thinkingLevel?: FlowThinkingLevel;
       isFirstImage?: boolean;
       enforceAspectRatio?: boolean;
+      sessionConfiguredCache?: Banana3SessionCache;
       ctrl?: TaskController;
     },
   ): Promise<{
@@ -1330,10 +1351,16 @@ export class GoogleFlowService {
     ratioSkippedOriginal: boolean;
     ratioPrevLabel: string;
     ratioDisplayLabel: string;
+    resolutionConfirmed?: boolean;
+    thinkingConfirmed?: boolean;
     summaryStepLog: string;
     warning?: string;
   }> {
-    return this.flowPrompt.configureEditorModelAndAspectRatio(page, params, this.createFlowHostCallbacks());
+    return this.flowPrompt.configureEditorModelAndAspectRatio(
+      page,
+      params,
+      this.createFlowHostCallbacks(),
+    );
   }
 
   private async probeCurrentGenerationState(
@@ -1363,6 +1390,10 @@ export class GoogleFlowService {
     status: 'completed' | 'timeout' | 'error';
     elapsedSec: number;
     reason?: string;
+    actualWidth?: number;
+    actualHeight?: number;
+    latestAspectRatio?: number | null;
+    readOnlyImgSrc?: string;
   }> {
     return this.flowPrompt.waitForCurrentImageGenerationComplete(page, preSubmitSnapshot, options, this.createFlowHostCallbacks());
   }
@@ -1386,6 +1417,9 @@ export class GoogleFlowService {
       return { ok: false, driftedOut: true };
     }
 
+    const host = this.createFlowHostCallbacks();
+    await this.flowPrompt.ensureEditModeActive(page, ctrl, host);
+
     let promptInput: Locator | null = null;
     for (let i = 0; i < 16; i++) {
       if (!(await this.isInEditorView(page))) {
@@ -1402,13 +1436,13 @@ export class GoogleFlowService {
       );
     }
 
-    // Nghỉ đệm 500ms để Google Flow hoàn tất hydrate & reset khung hình nội bộ của ảnh mới
-    await this.interruptibleSleep(ctrl, 500);
+    await this.interruptibleSleep(ctrl, 350);
 
-    const targetModel = config.model || 'Nano Banana Pro';
+    const targetModel = config.model || FLOW_DEFAULT_MODEL;
     const targetRatio = config.aspectRatio || '16:9';
+    const targetRes: FlowNativeResolution = config.nativeResolution || '2K';
+    const thinkingLevel: FlowThinkingLevel = config.thinkingLevel || 'medium';
 
-    // Bước A+B+C: Quy trình 4 bước Popover lồng 2 tầng -> mở Tầng 1 -> kiểm/chọn Model Tầng 2 -> bắt buộc chọn Khung ảnh Tầng 2 -> đóng gọn
     let modelChanged = false;
     let ratioConfirmed = false;
     let ratioSkippedOriginal = false;
@@ -1417,8 +1451,11 @@ export class GoogleFlowService {
       const cfgRes = await this.configureEditorModelAndAspectRatio(page, {
         targetModel,
         targetAspectRatio: targetRatio,
+        targetResolution: targetRes,
+        thinkingLevel,
         isFirstImage: imageOrderIndex === 1,
         enforceAspectRatio: config.enforceAspectRatioPerImage !== false,
+        sessionConfiguredCache: this.sessionConfigCache,
         ctrl,
       });
       modelChanged = cfgRes.modelChanged;
@@ -1430,7 +1467,7 @@ export class GoogleFlowService {
         this.addLog(
           'task1',
           'warn',
-          `⚠️ [Ảnh #${imageOrderIndex}] ${cfgRes.warning} ("${imageName}")`,
+          `[Ảnh #${imageOrderIndex}] ${cfgRes.warning} ("${imageName}")`,
         );
       }
     } catch (err) {
@@ -1438,7 +1475,7 @@ export class GoogleFlowService {
       this.addLog(
         'task1',
         'warn',
-        `⚠️ [Ảnh #${imageOrderIndex}] Lỗi khi cấu hình (${targetModel} • ${targetRatio}) trên "${imageName}": ${msg}`,
+        `[Ảnh #${imageOrderIndex}] Lỗi khi cấu hình (${targetModel} / ${targetRatio} / ${targetRes}) trên "${imageName}": ${msg}`,
       );
       await this.closePickerPopoverCleanly(page, ctrl).catch(() => undefined);
     }
@@ -1458,32 +1495,28 @@ export class GoogleFlowService {
       await this.dismissFlowSnackbarViaJs(page, ctrl);
       await this.closeFloatingMenusIfOpen(page);
 
-    try {
-        await promptInput.click({
-          position: { x: 30, y: 16 },
-          force: true,
-          timeout: 4000,
-        });
-      } catch {
-        await promptInput
-          .evaluate((el) => (el as HTMLElement).focus())
-          .catch(() => undefined);
+      const injected = await this.flowPrompt.injectPromptIntoProseMirror(
+        page,
+        config.prompt,
+        ctrl,
+        host,
+      );
+      if (!injected.ok) {
+        this.addLog(
+          'task1',
+          'warn',
+          `Đang thử điền lại Prompt vào ProseMirror cho "${imageName}" (lần ${attempt + 1})...`,
+        );
       }
+      await this.interruptibleSleep(ctrl, 220);
 
-      await page.keyboard.press('Control+A').catch(() => undefined);
-      await page.keyboard.press('Backspace').catch(() => undefined);
-      await page.keyboard.insertText(config.prompt);
-      await this.interruptibleSleep(ctrl, 300);
-
-      // Chờ nút mũi tên gửi (-> / ↑ / send) hết disabled rồi mới click
       let sendBtn: Locator | null = null;
       for (let w = 0; w < 10; w++) {
         sendBtn = await this.findEditorSendButton(page);
         if (sendBtn) break;
-        await this.interruptibleSleep(ctrl, 300);
+        await this.interruptibleSleep(ctrl, 250);
       }
 
-      // Chụp snapshot gốc NGAY TRƯỚC khi bấm Gửi để chống báo xong giả ở giây thứ 0
       const preSubmitSnapshot = await this.capturePreSubmitSnapshot(page);
 
       if (sendBtn && (await sendBtn.isVisible().catch(() => false))) {
@@ -1492,7 +1525,6 @@ export class GoogleFlowService {
         await page.keyboard.press('Enter').catch(() => undefined);
       }
 
-      // Chờ kiểm tra nhanh lỗi quá tải ban đầu (1200ms ở Chế độ An Toàn, 2000ms ở Liên hoàn nhanh)
       await this.interruptibleSleep(
         ctrl,
         config.safeWaitMode === false ? 2000 : 1200,
@@ -1513,7 +1545,7 @@ export class GoogleFlowService {
 
       const reason = errText || sbState.text || 'Google Flow báo lỗi / quá tải';
       const waitSec = Math.round(backoffMs[attempt] / 1000);
-      this.task1State.step = `⚠️ Quá tải khi gửi "${imageName}", chờ ${waitSec}s thử lại (${attempt + 1}/${maxAttempts})...`;
+      this.task1State.step = `Quá tải khi gửi "${imageName}", chờ ${waitSec}s thử lại (${attempt + 1}/${maxAttempts})...`;
       this.gateway.emitTask1({ ...this.task1State });
       this.addLog(
         'task1',
@@ -1564,17 +1596,20 @@ export class GoogleFlowService {
     imageName: string;
     imgNum: number;
     totalLabel: string;
-    phaseLabel: 'Pha A' | 'Pha B';
+    phaseLabel: 'Pha A' | 'Pha B' | 'Dự án';
   }): Promise<{
     outcome: 'done' | 'timeout' | 'gen_error' | 'submit_failed' | 'drifted';
   }> {
     const { page, config, ctrl, imageName, imgNum, totalLabel, phaseLabel } =
       params;
-    const usedModel = config.model || 'Nano Banana Pro';
+    const usedModel = config.model || FLOW_DEFAULT_MODEL;
     const usedRatio = config.aspectRatio || '16:9';
     const isOvernight = Boolean(this.overnightMode?.isOvernightEnabled());
     const deepProfile = this.overnightMode?.getDeepProfile();
-    const safeWaitMode = isOvernight ? true : (config.safeWaitMode ?? true);
+    const safeWaitMode =
+      config.mergedOneStepDownload || isOvernight
+        ? true
+        : (config.safeWaitMode ?? true);
     const maxWaitTimeoutSec = Math.min(
       600,
       Math.max(
@@ -1609,7 +1644,7 @@ export class GoogleFlowService {
       this.addLog(
         'task1',
         'error',
-        `❌ [${phaseLabel}] Không gửi được Prompt cho "${imageName}" sau 4 lần thử lại.`,
+        `[${phaseLabel}] Không gửi được Prompt cho "${imageName}" sau 4 lần thử lại.`,
       );
       this.gateway.emitTask1({ ...this.task1State });
       return { outcome: 'submit_failed' };
@@ -1621,15 +1656,14 @@ export class GoogleFlowService {
         ? `Chọn khung ${usedRatio} (Đã xác nhận)`
         : `Khung ${usedRatio} (Chưa xác nhận DOM)`;
     const stepSummary =
-      submitRes.configSummaryLog || `${usedModel} • ${ratioStatus}`;
+      submitRes.configSummaryLog || `${usedModel} / ${ratioStatus}`;
 
-    // Nếu tắt Chế độ An Toàn -> giữ nguyên 100% hành vi liên hoàn nhanh cũ
     if (!safeWaitMode || !submitRes.preSubmitSnapshot) {
       this.task1State.processed += 1;
       this.addLog(
         'task1',
         'success',
-        `✅ [${phaseLabel}] [Ảnh ${this.task1State.processed}/${totalLabel}] ${stepSummary} → Đã gửi Prompt ("${imageName}")`,
+        `[${phaseLabel}] [Ảnh ${this.task1State.processed}/${totalLabel}] ${stepSummary} - Đã gửi Prompt ("${imageName}")`,
       );
       this.gateway.emitTask1({ ...this.task1State });
       await this.interruptibleSleep(
@@ -1639,11 +1673,10 @@ export class GoogleFlowService {
       return { outcome: 'done' };
     }
 
-    // Chế độ An Toàn (BẬT): Đợi Google Flow tạo xong 100% ảnh hiện tại rồi mới qua ảnh kế tiếp
     this.addLog(
       'task1',
       'info',
-      `🛡️ [${phaseLabel}] [Ảnh ${imgNum}/${totalLabel}] ${stepSummary} → Đã gửi Prompt ("${imageName}"), bắt đầu đợi tạo xong 100%...`,
+      `[${phaseLabel}] [Ảnh ${imgNum}/${totalLabel}] ${stepSummary} - Đã gửi Prompt ("${imageName}"), đang đợi tạo xong 100%...`,
     );
 
     let waitRes = await this.waitForCurrentImageGenerationComplete(
@@ -1658,6 +1691,40 @@ export class GoogleFlowService {
         delayAfterCompleteMs,
       },
     );
+
+    // Kiểm tra lệch tỷ lệ dọc khi yêu cầu 16:9: nếu bị dọc (< 1.2), ép chọn lại 16:9 và tạo lại đúng 1 lần
+    if (
+      waitRes.status === 'completed' &&
+      isAspectRatioPortraitDrift(
+        usedRatio,
+        waitRes.actualWidth,
+        waitRes.actualHeight,
+        waitRes.latestAspectRatio,
+      )
+    ) {
+      this.addLog(
+        'task1',
+        'warn',
+        `[${phaseLabel}] Kết quả "${imageName}" bị khung dọc (${waitRes.actualWidth || '?'}x${waitRes.actualHeight || '?'}) dù yêu cầu 16:9. Đang mở lại cài đặt ép chọn 16:9 Màn hình rộng và tạo lại 1 lần...`,
+      );
+      this.sessionConfigCache.configured = false;
+      submitRes = await submitOnce();
+      if (submitRes.driftedOut) return { outcome: 'drifted' };
+      if (submitRes.ok && submitRes.preSubmitSnapshot) {
+        waitRes = await this.waitForCurrentImageGenerationComplete(
+          page,
+          submitRes.preSubmitSnapshot,
+          {
+            ctrl,
+            imageName,
+            currentIndex: imgNum,
+            totalLabel,
+            maxWaitTimeoutSec,
+            delayAfterCompleteMs,
+          },
+        );
+      }
+    }
 
     const maxGenRetries = isOvernight ? (deepProfile?.flowGenRetries || 3) : 1;
     const retryWaitMs = isOvernight
@@ -1675,9 +1742,9 @@ export class GoogleFlowService {
       this.addLog(
         'task1',
         'warn',
-        `🔄 [${phaseLabel}] Ảnh #${imgNum} "${imageName}" (${waitRes.status === 'timeout' ? `quá ${maxWaitTimeoutSec}s` : waitRes.reason || 'Lỗi Google Flow'}) — Thử tự tạo lại lần ${genRetryIdx + 1}/${maxGenRetries}${isOvernight ? ` (nghỉ ${Math.round(retryWaitMs / 1000)}s + reload trang /edit/...)` : ''}...`,
+        `[${phaseLabel}] Ảnh #${imgNum} "${imageName}" (${waitRes.status === 'timeout' ? `quá ${maxWaitTimeoutSec}s` : waitRes.reason || 'Lỗi Google Flow'}) - Thử tạo lại lần ${genRetryIdx + 1}/${maxGenRetries}...`,
       );
-      this.task1State.step = `🔄 Thử lại lần ${genRetryIdx + 1}/${maxGenRetries} cho ảnh #${imgNum} "${imageName}"...`;
+      this.task1State.step = `Thử lại lần ${genRetryIdx + 1}/${maxGenRetries} cho ảnh #${imgNum} "${imageName}"...`;
       this.gateway.emitTask1({ ...this.task1State });
       await this.dismissFlowSnackbarViaJs(page, ctrl);
       await this.interruptibleSleep(ctrl, retryWaitMs);
@@ -1719,8 +1786,38 @@ export class GoogleFlowService {
       this.addLog(
         'task1',
         'success',
-        `✅ [${phaseLabel} • An toàn 100%] Đã tạo xong ảnh ${this.task1State.processed}/${totalLabel} "${imageName}" trong ${waitRes.elapsedSec}s → chuyển sang ảnh tiếp theo!`,
+        `[${phaseLabel} / An toàn 100%] Đã tạo xong ảnh ${this.task1State.processed}/${totalLabel} "${imageName}" trong ${waitRes.elapsedSec}s.`,
       );
+
+      // Chế độ Gộp 1 Bước: Tạo 2K bằng Nano Banana 3 và tải thẳng về ổ cứng theo tên file gốc
+      if (config.mergedOneStepDownload) {
+        const dlRes = await this.flowUpscale.downloadCurrentEditorImageMultiLayer(
+          page,
+          {
+            originalFileName: imageName,
+            saveDirectory: config.saveDirectory,
+            targetResolution: config.nativeResolution || '2K',
+            require16x9: usedRatio === '16:9',
+          },
+          ctrl,
+          this.createFlowHostCallbacks(),
+        );
+        if (dlRes.ok) {
+          this.task1State.savedCount = (this.task1State.savedCount ?? 0) + 1;
+          this.addLog(
+            'task1',
+            'success',
+            `[Gộp 1 Bước] Đã tải thẳng ${dlRes.width}x${dlRes.height} -> "${dlRes.savedFileName}" (${dlRes.layerUsed}).`,
+          );
+        } else {
+          this.addLog(
+            'task1',
+            'warn',
+            `[Gộp 1 Bước] Tạo xong "${imageName}" nhưng tải thẳng chưa thành công: ${dlRes.reason || 'Không rõ'}`,
+          );
+        }
+      }
+
       this.gateway.emitTask1({ ...this.task1State });
       return { outcome: 'done' };
     }
@@ -1730,7 +1827,7 @@ export class GoogleFlowService {
       this.addLog(
         'task1',
         'warn',
-        `⚠️ [${phaseLabel}] Ảnh #${imgNum} "${imageName}" chờ quá ${maxWaitTimeoutSec}s (${waitRes.elapsedSec}s) chưa xong — bỏ qua chờ để chuyển an toàn sang ảnh tiếp theo.`,
+        `[${phaseLabel}] Ảnh #${imgNum} "${imageName}" chờ quá ${maxWaitTimeoutSec}s (${waitRes.elapsedSec}s) chưa xong - chuyển tiếp an toàn.`,
       );
       this.gateway.emitTask1({ ...this.task1State });
       return { outcome: 'timeout' };
@@ -1740,7 +1837,7 @@ export class GoogleFlowService {
     this.addLog(
       'task1',
       'warn',
-      `⚠️ Ảnh #${imgNum} "${imageName}" gặp lỗi tạo ảnh trên Google Flow (${waitRes.reason || 'Unknown'}) — bỏ qua an toàn để chuyển sang ảnh tiếp theo.`,
+      `Ảnh #${imgNum} "${imageName}" gặp lỗi tạo ảnh trên Google Flow (${waitRes.reason || 'Unknown'}) - chuyển sang ảnh tiếp theo.`,
     );
     this.gateway.emitTask1({ ...this.task1State });
     return { outcome: 'gen_error' };
@@ -1764,6 +1861,13 @@ export class GoogleFlowService {
     const overnightKey = `flow_task1_${Date.now()}`;
     this.overnightMode?.registerActiveJob(overnightKey, 'Google Flow • Task 1');
     try {
+      this.sessionConfigCache = {
+        configured: false,
+        model: config.model || FLOW_DEFAULT_MODEL,
+        aspectRatio: config.aspectRatio || '16:9',
+        resolution: config.nativeResolution || '2K',
+        thinkingLevel: config.thinkingLevel || 'medium',
+      };
       const conn = await this.connectToFlowPage(
         config.cdpUrl,
         config.targetTabId,
@@ -1773,8 +1877,8 @@ export class GoogleFlowService {
       activePage1 = page;
 
       const startUrl = page.url();
-      const lockedCollectionUrl = /\/collection\//i.test(startUrl)
-        ? startUrl
+      const lockedCollectionUrl = /\/(project|collection)\//i.test(startUrl)
+        ? this.flowNav.extractProjectGridUrl(startUrl) || startUrl
         : null;
       if (lockedCollectionUrl) {
         const colName = await this.extractCollectionName(page);
@@ -1784,8 +1888,170 @@ export class GoogleFlowService {
         this.addLog(
           'task1',
           'info',
-          `🔒 Đã khóa phạm vi thao tác tại thư mục: ${colName}`,
+          `Đã khóa phạm vi thao tác tại dự án: ${colName}`,
         );
+      }
+
+      // Phát hiện giao diện Angular mới (flow.google.com/project/... không còn Filmstrip)
+      const isCurrentlyEdit = /\/edit\//i.test(page.url());
+      const hasFilmstrip = isCurrentlyEdit
+        ? await this.flowNav.hasLegacyFilmstrip(page)
+        : false;
+
+      if (!hasFilmstrip) {
+        const projectGridUrl =
+          this.flowNav.extractProjectGridUrl(page.url()) || lockedCollectionUrl || '';
+        const host = this.createFlowHostCallbacks();
+        let handledCurrentEditId = '';
+
+        // Nếu đang mở sẵn 1 ảnh /edit/<mediaId>: xử lý ngay ảnh này trước rồi quay về lưới
+        if (isCurrentlyEdit) {
+          await this.waitForEditorHeaderReady(page, this.task1Ctrl, 8000);
+          await this.ensureHistoryPanelOpen(page, this.task1Ctrl);
+          const curInfo = await this.readEditorImageInfo(page);
+          handledCurrentEditId = this.flowNav.extractMediaId(page.url());
+          this.task1State.currentItemName = curInfo.imageName;
+          this.task1State.total = Math.max(this.task1State.total, 1);
+
+          if (
+            curInfo.isLoading ||
+            (config.skipAiAndExisting && curInfo.isAiGenerated)
+          ) {
+            this.task1State.skipped += 1;
+            this.addLog(
+              'task1',
+              'info',
+              `Bỏ qua "${curInfo.imageName}" (đã có bản AI hoặc đang tạo).`,
+            );
+          } else {
+            const execCur = await this.executeTask1SubmitAndMaybeWait({
+              page,
+              config: {
+                ...config,
+                model: config.model || FLOW_DEFAULT_MODEL,
+                aspectRatio: config.aspectRatio || '16:9',
+              },
+              ctrl: this.task1Ctrl,
+              imageName: curInfo.imageName,
+              imgNum: 1,
+              totalLabel: '?',
+              phaseLabel: 'Dự án',
+            });
+            if (execCur.outcome !== 'drifted') {
+              submittedIds.add(handledCurrentEditId);
+            }
+          }
+          await this.flowNav.exitEditorToProjectGrid(page, projectGridUrl);
+          await this.interruptibleSleep(this.task1Ctrl, 500);
+        }
+
+        // Duyệt toàn bộ N ảnh trên lưới /project/<projectId>
+        if (this.flowNav.isFlowProjectUrl(page.url()) && !/\/edit\//i.test(page.url())) {
+          const gridItems = await this.flowNav.collectProjectGridItems(
+            page,
+            this.task1Ctrl,
+            host,
+          );
+          const pendingItems = gridItems.filter(
+            (it) => it.mediaId !== handledCurrentEditId,
+          );
+          this.task1State.total =
+            pendingItems.length + (handledCurrentEditId ? 1 : 0);
+          this.gateway.emitTask1({ ...this.task1State });
+          this.addLog(
+            'task1',
+            'info',
+            `Tìm thấy ${gridItems.length} ảnh trong dự án Google Flow mới. Bắt đầu duyệt từng ảnh...`,
+          );
+
+          let consecutiveEdited = 0;
+          for (let i = 0; i < pendingItems.length; i++) {
+            await this.checkPauseOrStop(this.task1Ctrl);
+            const item = pendingItems[i];
+            const opened = await this.flowNav.openProjectMediaItem(
+              page,
+              item,
+              this.task1Ctrl,
+              host,
+            );
+            if (!opened) continue;
+
+            await this.exitCropModeIfActive(page, this.task1Ctrl);
+            await this.ensureHistoryPanelOpen(page, this.task1Ctrl);
+            await this.interruptibleSleep(this.task1Ctrl, 350);
+
+            const info = await this.readEditorImageInfo(page);
+            const resolvedName =
+              info.imageName && info.imageName !== 'flow_image'
+                ? info.imageName
+                : item.fileName;
+            this.task1State.currentItemName = resolvedName;
+
+            if (
+              submittedIds.has(item.mediaId) ||
+              info.isLoading ||
+              (config.skipAiAndExisting && info.isAiGenerated)
+            ) {
+              this.task1State.skipped += 1;
+              consecutiveEdited += 1;
+              this.task1State.step = `Bỏ qua "${resolvedName}" (đã có bản AI)`;
+              this.gateway.emitTask1({ ...this.task1State });
+              this.addLog('task1', 'info', this.task1State.step);
+              await this.flowNav.exitEditorToProjectGrid(page, projectGridUrl);
+              if (smartBoundaryStop && consecutiveEdited >= EARLY_STOP_THRESHOLD) {
+                this.addLog(
+                  'task1',
+                  'success',
+                  `Đã chạm ranh giới ${EARLY_STOP_THRESHOLD} ảnh đã chỉnh sửa liên tiếp - dừng sớm tối ưu.`,
+                );
+                break;
+              }
+              continue;
+            }
+
+            consecutiveEdited = 0;
+            const imgNum = this.task1State.processed + 1;
+            const totalLabel = String(this.task1State.total || gridItems.length);
+            this.task1State.step = `Đang xử lý ảnh #${imgNum}/${totalLabel} "${resolvedName}"...`;
+            this.gateway.emitTask1({ ...this.task1State });
+
+            const execRes = await this.executeTask1SubmitAndMaybeWait({
+              page,
+              config: {
+                ...config,
+                model: config.model || FLOW_DEFAULT_MODEL,
+                aspectRatio: config.aspectRatio || '16:9',
+              },
+              ctrl: this.task1Ctrl,
+              imageName: resolvedName,
+              imgNum,
+              totalLabel,
+              phaseLabel: 'Dự án',
+            });
+            submittedIds.add(item.mediaId);
+            await this.flowNav.exitEditorToProjectGrid(page, projectGridUrl);
+            await this.interruptibleSleep(this.task1Ctrl, 350);
+            if (execRes.outcome === 'drifted') continue;
+          }
+
+          this.task1State.status = 'completed';
+          this.task1State.completedAt = Date.now();
+          this.task1State.step = `Hoàn thành Công việc 1! Đã xử lý ${this.task1State.processed} ảnh (tải thẳng: ${this.task1State.savedCount ?? 0}, bỏ qua: ${this.task1State.skipped}, lỗi: ${this.task1State.failed}).`;
+          this.addLog('task1', 'success', this.task1State.step);
+          this.gateway.emitTask1({ ...this.task1State });
+          this.gateway.emitComplete({
+            task: 'task1',
+            title: 'Hoàn thành Công việc 1 — Google Flow',
+            message: this.task1State.step,
+            state: { ...this.task1State },
+          });
+          this.asyncJob?.completeJob(
+            'google_flow_task1',
+            { ...this.task1State },
+            this.task1State.processed,
+          );
+          return;
+        }
       }
 
       await this.enterEditorFromGridOrCurrent(page, 'task1', this.task1Ctrl);
@@ -1816,7 +2082,7 @@ export class GoogleFlowService {
         this.addLog(
           'task1',
           'info',
-          `🎞️ [Pha A] Kiểm tra nhanh đầu dải Filmstrip (${initialScan.thumbs.length} ô hiển thị, dừng ngay khi gặp 2 ô đã sửa/đang tạo liên tiếp)...`,
+          `[Pha A] Kiểm tra nhanh đầu dải Filmstrip (${initialScan.thumbs.length} ô hiển thị, dừng ngay khi gặp 2 ô đã sửa/đang tạo liên tiếp)...`,
         );
 
         let headConsecutiveDone = 0;
@@ -1857,7 +2123,7 @@ export class GoogleFlowService {
             this.addLog(
               'task1',
               'info',
-              `⚡ [Pha A] Bỏ qua ô xám đang tạo ở đầu dải (${headConsecutiveDone}/2): "${nextHeadSlot.label || 'slot'}"`,
+              `[Pha A] Bỏ qua ô xám đang tạo ở đầu dải (${headConsecutiveDone}/2): "${nextHeadSlot.label || 'slot'}"`,
             );
             this.gateway.emitTask1({ ...this.task1State });
             if (headConsecutiveDone >= 2) break;
@@ -1894,7 +2160,7 @@ export class GoogleFlowService {
             checkedEditedIds.add(editId);
             this.task1State.skipped += 1;
             headConsecutiveDone += 1;
-            this.task1State.step = `⏭️ [Pha A] Đã có bản AI / đang tạo (${headConsecutiveDone}/2): "${info.imageName}"`;
+            this.task1State.step = `[Pha A] Đã có bản AI / đang tạo (${headConsecutiveDone}/2): "${info.imageName}"`;
             this.gateway.emitTask1({ ...this.task1State });
             this.addLog('task1', 'info', this.task1State.step);
             if (headConsecutiveDone >= 2) break;
@@ -1903,10 +2169,10 @@ export class GoogleFlowService {
             const imgNum = this.task1State.processed + 1;
             const totalLabel =
               this.task1State.total > 0 ? String(this.task1State.total) : '?';
-            const usedModel = config.model || 'Nano Banana Pro';
+            const usedModel = config.model || FLOW_DEFAULT_MODEL;
             const usedRatio = config.aspectRatio || '16:9';
 
-            this.task1State.step = `⚡ [Pha A] Đang cấu hình & nhập Prompt cho ảnh #${imgNum} "${info.imageName}"...`;
+            this.task1State.step = `[Pha A] Đang cấu hình & nhập Prompt cho ảnh #${imgNum} "${info.imageName}"...`;
             this.gateway.emitTask1({ ...this.task1State });
 
             const execRes = await this.executeTask1SubmitAndMaybeWait({
@@ -1939,7 +2205,7 @@ export class GoogleFlowService {
       this.addLog(
         'task1',
         'info',
-        `🚀 [Pha B] Nhảy xuống đuôi phải Filmstrip để rút ngược từng ảnh chưa sửa (${smartBoundaryStop ? 'Dừng sớm khi chạm 3 ảnh đã sửa' : 'Quét toàn bộ từ cuối về đầu'})...`,
+        `[Pha B] Nhảy xuống đuôi phải Filmstrip để rút ngược từng ảnh chưa sửa (${smartBoundaryStop ? 'Dừng sớm khi chạm 3 ảnh đã sửa' : 'Quét toàn bộ từ cuối về đầu'})...`,
       );
 
       let skippedAtTailCount = 0;
@@ -2025,7 +2291,7 @@ export class GoogleFlowService {
           this.addLog(
             'task1',
             'info',
-            '🏁 Đã duyệt hết các ô hợp lệ trên dải Filmstrip từ cuối về đầu.',
+            'Đã duyệt hết các ô hợp lệ trên dải Filmstrip từ cuối về đầu.',
           );
           break;
         }
@@ -2090,7 +2356,7 @@ export class GoogleFlowService {
           skippedAtTailCount += 1;
           consecutiveEditedCount += 1;
           this.task1State.skipped += 1;
-          this.task1State.step = `⏭️ Đã có bản AI (${consecutiveEditedCount}/${EARLY_STOP_THRESHOLD} chạm ranh giới): "${info.imageName}"`;
+          this.task1State.step = `Đã có bản AI (${consecutiveEditedCount}/${EARLY_STOP_THRESHOLD} chạm ranh giới): "${info.imageName}"`;
           this.gateway.emitTask1({ ...this.task1State });
           this.addLog('task1', 'info', this.task1State.step);
 
@@ -2101,7 +2367,7 @@ export class GoogleFlowService {
             this.addLog(
               'task1',
               'success',
-              `🎯 Đã chạm ranh giới khối ảnh đã chỉnh sửa ở phía trên (${EARLY_STOP_THRESHOLD} ảnh liên tiếp đã có AI) ➔ Dừng sớm tối ưu, không cần duyệt lại phần đầu!`,
+              `Đã chạm ranh giới khối ảnh đã chỉnh sửa ở phía trên (${EARLY_STOP_THRESHOLD} ảnh liên tiếp đã có AI) -> Dừng sớm tối ưu, không cần duyệt lại phần đầu!`,
             );
             break;
           }
@@ -2110,7 +2376,7 @@ export class GoogleFlowService {
           const imgNum = this.task1State.processed + 1;
           const totalLabel =
             this.task1State.total > 0 ? String(this.task1State.total) : '?';
-          const usedModel = config.model || 'Nano Banana Pro';
+          const usedModel = config.model || FLOW_DEFAULT_MODEL;
           const usedRatio = config.aspectRatio || '16:9';
 
           this.task1State.step = `Đang cấu hình & nhập Prompt cho ảnh #${imgNum} "${info.imageName}"...`;
@@ -2334,7 +2600,7 @@ export class GoogleFlowService {
     this.addLog(
       'task2',
       'info',
-      `🔁 Bắt đầu tải lại lên 2K/4K cho ${pending.length} ảnh mới xuất 1K...`,
+      `Bắt đầu tải lại lên 2K/4K cho ${pending.length} ảnh mới xuất 1K...`,
     );
 
     void this.runRetry1KUpgrade(params, pending);
@@ -2440,7 +2706,7 @@ export class GoogleFlowService {
         await this.checkPauseOrStop(this.task2Ctrl);
 
         this.task2State.currentItemName = rec.imageName;
-        this.task2State.step = `🔁 (${i + 1}/${pending.length}) Đang thử nâng lại 2K/4K cho "${rec.imageName}"...`;
+        this.task2State.step = ` (${i + 1}/${pending.length}) Đang thử nâng lại 2K/4K cho "${rec.imageName}"...`;
         this.gateway.emitTask2({ ...this.task2State });
 
         const existing2K = findSavedOnDisk(rec.imageName, '2K');
@@ -2457,7 +2723,7 @@ export class GoogleFlowService {
           this.addLog(
             'task2',
             'success',
-            `✅ Đã thấy sẵn file 2K cho "${rec.imageName}" (${existing2K}) ➔ Đánh dấu đã lên 2K.`,
+            `Đã thấy sẵn file 2K cho "${rec.imageName}" (${existing2K}) -> Đánh dấu đã lên 2K.`,
           );
           this.task2State.saved1KCount =
             this.flowFallbackStore.getPending1KForUpgrade().length;
@@ -2525,7 +2791,7 @@ export class GoogleFlowService {
             this.addLog(
               'task2',
               'success',
-              `🎉 Đã tải bù thành công bản 2K cho "${rec.imageName}" (${savedFile})!`,
+              `Đã tải bù thành công bản 2K cho "${rec.imageName}" (${savedFile})!`,
             );
           }
         }
@@ -2535,7 +2801,7 @@ export class GoogleFlowService {
           this.addLog(
             'task2',
             'info',
-            `🟣 "${rec.imageName}" vẫn nghẽn ở 2K — thử nâng sang 4K thay thế...`,
+            ` "${rec.imageName}" vẫn nghẽn ở 2K — thử nâng sang 4K thay thế...`,
           );
           const try4K = await this.trigger4KFallbackOnCurrentEditor(
             page,
@@ -2578,7 +2844,7 @@ export class GoogleFlowService {
               this.addLog(
                 'task2',
                 'success',
-                `🟣 Đã nâng cấp từ 1K lên bản 4K thành công cho "${rec.imageName}" (${saved4KFile})!`,
+                `Đã nâng cấp từ 1K lên bản 4K thành công cho "${rec.imageName}" (${saved4KFile})!`,
               );
             }
           }
@@ -2589,7 +2855,7 @@ export class GoogleFlowService {
           this.addLog(
             'task2',
             'warn',
-            `⚠️ Cả 2K và 4K đều chưa về file cho "${rec.imageName}" — giữ nguyên trạng thái 1K.`,
+            `Cả 2K và 4K đều chưa về file cho "${rec.imageName}" — giữ nguyên trạng thái 1K.`,
           );
         }
 
@@ -2603,7 +2869,7 @@ export class GoogleFlowService {
       this.task2State.completedAt = Date.now();
       this.task2State.saved1KCount =
         this.flowFallbackStore.getPending1KForUpgrade().length;
-      this.task2State.step = `🎉 Hoàn tất tải lại 2K/4K! Lên 2K: ${this.task2State.savedCount ?? 0} | Lên 4K: ${this.task2State.saved4KCount ?? 0} | Còn lại 1K: ${this.task2State.saved1KCount}.`;
+      this.task2State.step = `Hoàn tất tải lại 2K/4K! Lên 2K: ${this.task2State.savedCount ?? 0} | Lên 4K: ${this.task2State.saved4KCount ?? 0} | Còn lại 1K: ${this.task2State.saved1KCount}.`;
       this.addLog('task2', 'success', this.task2State.step);
       this.gateway.emitTask2({ ...this.task2State });
       this.gateway.emitComplete({
@@ -2827,7 +3093,7 @@ export class GoogleFlowService {
           this.addLog(
             'task2',
             'success',
-            `✅ Đã lưu xong file 4K thay thế về máy: ${item.imageName} (${savedFile})${wasInFlight ? ` (Đang chạy ngầm: ${inFlightMap.size})` : ''}`,
+            `Đã lưu xong file 4K thay thế về máy: ${item.imageName} (${savedFile})${wasInFlight ? ` (Đang chạy ngầm: ${inFlightMap.size})` : ''}`,
           );
         } else {
           saved2KIds.add(editId);
@@ -2845,7 +3111,7 @@ export class GoogleFlowService {
           this.addLog(
             'task2',
             'success',
-            `✅ Đã lưu xong file ${item.targetRes} về máy: ${item.imageName} (${savedFile})${wasInFlight ? ` (Đang chạy ngầm: ${inFlightMap.size})` : ''}`,
+            `Đã lưu xong file ${item.targetRes} về máy: ${item.imageName} (${savedFile})${wasInFlight ? ` (Đang chạy ngầm: ${inFlightMap.size})` : ''}`,
           );
         }
       }
@@ -2898,7 +3164,7 @@ export class GoogleFlowService {
       this.addLog(
         'task2',
         'info',
-        `⏳ Đang giữ phiên ${Math.round(maxWaitMs / 1000)}s để chờ ${inFlightMap.size} ảnh trước đó lưu nốt về ổ cứng trước khi Refresh...`,
+        `Đang giữ phiên ${Math.round(maxWaitMs / 1000)}s để chờ ${inFlightMap.size} ảnh trước đó lưu nốt về ổ cứng trước khi Refresh...`,
       );
       const deadline = Date.now() + maxWaitMs;
       while (Date.now() < deadline && inFlightMap.size > 0) {
@@ -2932,11 +3198,11 @@ export class GoogleFlowService {
       syncInFlightWithDisk();
       if (inFlightMap.size < maxConcurrent) return;
 
-      this.task2State.step = `⏳ Đang có ${inFlightMap.size}/${maxConcurrent} ảnh nâng ngầm, chờ 1 ảnh lưu xong...`;
+      this.task2State.step = `Đang có ${inFlightMap.size}/${maxConcurrent} ảnh nâng ngầm, chờ 1 ảnh lưu xong...`;
       this.addLog(
         'task2',
         'info',
-        `⏳ Đang có ${inFlightMap.size} ảnh nâng ngầm, chờ 1 ảnh lưu xong để giữ tốc độ tối đa không lỗi...`,
+        `Đang có ${inFlightMap.size} ảnh nâng ngầm, chờ 1 ảnh lưu xong để giữ tốc độ tối đa không lỗi...`,
       );
       emitCounters();
 
@@ -2977,7 +3243,7 @@ export class GoogleFlowService {
             this.addLog(
               'task2',
               'warn',
-              `⚠️ Phát hiện lỗi "${snack.text || 'Không tăng được độ phân giải!'}" khi chờ luồng trống — xử lý "${oldest.imageName}".`,
+              `Phát hiện lỗi "${snack.text || 'Không tăng được độ phân giải!'}" khi chờ luồng trống — xử lý "${oldest.imageName}".`,
             );
           }
           await this.dismissFlowSnackbarViaJs(page, this.task2Ctrl);
@@ -3014,7 +3280,7 @@ export class GoogleFlowService {
           this.addLog(
             'task2',
             'warn',
-            `⏳ Ảnh ngầm "${oldest.imageName}" quá 35s chưa thấy file về — chuyển sang hàng đợi tải bù.`,
+            `Ảnh ngầm "${oldest.imageName}" quá 35s chưa thấy file về — chuyển sang hàng đợi tải bù.`,
           );
           emitCounters();
         }
@@ -3090,21 +3356,21 @@ export class GoogleFlowService {
             this.addLog(
               'task2',
               'warn',
-              '⚡ Đã ghi nhớ chế độ: Tự động xuất 4K cho mọi ảnh bị nghẽn 2K tiếp theo.',
+              'Đã ghi nhớ chế độ: Tự động xuất 4K cho mọi ảnh bị nghẽn 2K tiếp theo.',
             );
           } else if (decision.choice === '1K') {
             fallbackPolicy = 'auto_1k';
             this.addLog(
               'task2',
               'warn',
-              '⚡ Đã ghi nhớ chế độ: Tự động xuất 1K cho mọi ảnh bị nghẽn 2K tiếp theo.',
+              'Đã ghi nhớ chế độ: Tự động xuất 1K cho mọi ảnh bị nghẽn 2K tiếp theo.',
             );
           } else if (decision.choice === 'skip') {
             fallbackPolicy = 'skip';
             this.addLog(
               'task2',
               'info',
-              '⏭️ Đã ghi nhớ chế độ: Bỏ qua mọi ảnh bị nghẽn 2K tiếp theo.',
+              'Đã ghi nhớ chế độ: Bỏ qua mọi ảnh bị nghẽn 2K tiếp theo.',
             );
           }
         }
@@ -3112,7 +3378,7 @@ export class GoogleFlowService {
         if (decision.choice === 'retry_2K') {
           rounds += 1;
           fourKAlsoFailed = false;
-          this.task2State.step = `🔄 Đang thử Refresh & tải lại ${resolution} thêm 1 đợt cho "${imageName}"...`;
+          this.task2State.step = `Đang thử Refresh & tải lại ${resolution} thêm 1 đợt cho "${imageName}"...`;
           emitCounters();
 
           if (allowInFlightPool) {
@@ -3229,7 +3495,7 @@ export class GoogleFlowService {
         }
 
         if (decision.choice === '4K') {
-          this.task2State.step = `🟣 Đang thử xuất bản 4K thay thế cho "${imageName}"...`;
+          this.task2State.step = `Đang thử xuất bản 4K thay thế cho "${imageName}"...`;
           emitCounters();
 
           const res4K = await this.trigger4KFallbackOnCurrentEditor(
@@ -3261,11 +3527,11 @@ export class GoogleFlowService {
 
             if (existing4K) {
               saved4KIds.add(editId);
-              this.task2State.step = `🟣 [4K FALLBACK] Đã lưu xong 4K cho "${imageName}" (${existing4K})`;
+              this.task2State.step = `[4K FALLBACK] Đã lưu xong 4K cho "${imageName}" (${existing4K})`;
               this.addLog(
                 'task2',
                 'success',
-                `🟣 [4K FALLBACK] Đã kích hoạt và lưu tải 4K thành công cho "${imageName}" (${existing4K})`,
+                `[4K FALLBACK] Đã kích hoạt và lưu tải 4K thành công cho "${imageName}" (${existing4K})`,
               );
               emitCounters();
               return 'fallback_4k';
@@ -3287,11 +3553,11 @@ export class GoogleFlowService {
                 isFallback4K: true,
                 startedAt: Date.now(),
               });
-              this.task2State.step = `🟣 [4K FALLBACK] Đã kích hoạt tải 4K cho "${imageName}"`;
+              this.task2State.step = `[4K FALLBACK] Đã kích hoạt tải 4K cho "${imageName}"`;
               this.addLog(
                 'task2',
                 'success',
-                `🟣 [4K FALLBACK] Đã kích hoạt tải 4K thành công cho "${imageName}"`,
+                `[4K FALLBACK] Đã kích hoạt tải 4K thành công cho "${imageName}"`,
               );
               emitCounters();
               return 'fallback_4k';
@@ -3325,7 +3591,7 @@ export class GoogleFlowService {
               this.addLog(
                 'task2',
                 'success',
-                `🟣 [4K FALLBACK] Đã kích hoạt và lưu tải 4K thành công cho "${imageName}" (${waited4KFile})`,
+                `[4K FALLBACK] Đã kích hoạt và lưu tải 4K thành công cho "${imageName}" (${waited4KFile})`,
               );
               emitCounters();
               return 'fallback_4k';
@@ -3345,7 +3611,7 @@ export class GoogleFlowService {
           this.addLog(
             'task2',
             'warn',
-            `⚠️ Thử 4K tại "${imageName}" cũng báo nghẽn: ${res4K.reason}`,
+            ` Thử 4K tại "${imageName}" cũng báo nghẽn: ${res4K.reason}`,
           );
           if (fallbackPolicy === 'auto_4k_then_1k') {
             forceImmediate1K = true;
@@ -3354,7 +3620,7 @@ export class GoogleFlowService {
         }
 
         if (decision.choice === '1K') {
-          this.task2State.step = `🟡 Đang xuất bản 1K thay thế cho "${imageName}"...`;
+          this.task2State.step = `Đang xuất bản 1K thay thế cho "${imageName}"...`;
           emitCounters();
 
           const dl1k = await this.download1KFallbackOnCurrentEditor(
@@ -3377,11 +3643,11 @@ export class GoogleFlowService {
             this.gateway.emitFallbackRecords(this.flowFallbackStore.getAll());
             saved1KIds.add(editId);
             retryQueue.delete(editId);
-            this.task2State.step = `🟡 [1K FALLBACK] Đã tải bản 1K cho "${imageName}" (${dl1k.savedFileName})`;
+            this.task2State.step = `[1K FALLBACK] Đã tải bản 1K cho "${imageName}" (${dl1k.savedFileName})`;
             this.addLog(
               'task2',
               'warn',
-              `🟡 [1K FALLBACK] Đã tải bản 1K cho "${imageName}" (${dl1k.savedFileName})`,
+              `[1K FALLBACK] Đã tải bản 1K cho "${imageName}" (${dl1k.savedFileName})`,
             );
             emitCounters();
             return 'saved_1k';
@@ -3392,7 +3658,7 @@ export class GoogleFlowService {
           this.addLog(
             'task2',
             'error',
-            `❌ Xuất bản 1K cũng thất bại cho "${imageName}".`,
+            `Xuất bản 1K cũng thất bại cho "${imageName}".`,
           );
           emitCounters();
           return 'skipped';
@@ -3401,8 +3667,8 @@ export class GoogleFlowService {
         // skip
         this.task2State.skipped += 1;
         retryQueue.delete(editId);
-        this.task2State.step = `⏭️ Bỏ qua "${imageName}" theo lựa chọn bỏ qua ảnh nghẽn`;
-        this.addLog('task2', 'info', `⏭️ Bỏ qua "${imageName}" (nghẽn 2K).`);
+        this.task2State.step = `Bỏ qua "${imageName}" theo lựa chọn bỏ qua ảnh nghẽn`;
+        this.addLog('task2', 'info', `Bỏ qua "${imageName}" (nghẽn 2K).`);
         emitCounters();
         return 'skipped';
       }
@@ -3452,8 +3718,8 @@ export class GoogleFlowService {
       page.on('download', bgDownloadHandler);
 
       const startUrl = page.url();
-      const lockedCollectionUrl = /\/collection\//i.test(startUrl)
-        ? startUrl
+      const lockedCollectionUrl = /\/(project|collection)\//i.test(startUrl)
+        ? this.flowNav.extractProjectGridUrl(startUrl) || startUrl
         : null;
       if (lockedCollectionUrl) {
         const colName = await this.extractCollectionName(page);
@@ -3463,7 +3729,7 @@ export class GoogleFlowService {
         this.addLog(
           'task2',
           'info',
-          `🔒 Đã khóa phạm vi thao tác tại thư mục: ${colName}`,
+          `Đã khóa phạm vi thao tác tại dự án/thư mục: ${colName}`,
         );
       }
 
@@ -3483,6 +3749,142 @@ export class GoogleFlowService {
             eventsEnabled: true,
           })
           .catch(() => undefined);
+      }
+
+      const isCurrentlyEdit2 = /\/edit\//i.test(page.url());
+      const hasFilmstrip2 = isCurrentlyEdit2
+        ? await this.flowNav.hasLegacyFilmstrip(page)
+        : false;
+
+      if (!hasFilmstrip2) {
+        const projectGridUrl =
+          this.flowNav.extractProjectGridUrl(page.url()) || lockedCollectionUrl || '';
+        const host = this.createFlowHostCallbacks();
+        let handledEditId = '';
+
+        const runOneNewEditorDownload = async (fallbackFileName: string) => {
+          await this.waitForEditorHeaderReady(page, this.task2Ctrl, 8000);
+          await this.ensureHistoryPanelOpen(page, this.task2Ctrl);
+          let info = await this.readEditorImageInfo(page);
+          while (info.isLoading) {
+            await this.checkPauseOrStop(this.task2Ctrl);
+            this.task2State.step = `Đang chờ ảnh "${info.imageName}" tạo hoàn tất 100%...`;
+            emitCounters();
+            await this.interruptibleSleep(this.task2Ctrl, 3000);
+            info = await this.readEditorImageInfo(page);
+          }
+
+          const finalName =
+            info.imageName && info.imageName !== 'flow_image'
+              ? info.imageName
+              : fallbackFileName;
+          this.task2State.currentItemName = finalName;
+
+          if (config.onlyAiGenerated && !info.isAiGenerated) {
+            this.task2State.skipped += 1;
+            consecutiveUnedited += 1;
+            this.task2State.step = `Bỏ qua "${finalName}" (ảnh gốc chưa tạo AI)`;
+            this.addLog('task2', 'info', this.task2State.step);
+            emitCounters();
+            return 'un_edited';
+          }
+
+          consecutiveUnedited = 0;
+          const dlRes = await this.flowUpscale.downloadCurrentEditorImageMultiLayer(
+            page,
+            {
+              originalFileName: finalName,
+              saveDirectory: watchDir,
+              targetResolution: resolution,
+            },
+            this.task2Ctrl,
+            host,
+          );
+          const eId = this.flowNav.extractMediaId(page.url()) || finalName;
+          if (dlRes.ok) {
+            saved2KIds.add(eId);
+            this.task2State.step = `Đã tải ${resolution} (${dlRes.width}x${dlRes.height}): ${dlRes.savedFileName}`;
+            this.addLog(
+              'task2',
+              'success',
+              `Đã lưu ${resolution} về máy: ${dlRes.savedFileName} (${dlRes.width}x${dlRes.height}, ${dlRes.layerUsed})`,
+            );
+          } else {
+            this.task2State.failed += 1;
+            this.addLog(
+              'task2',
+              'warn',
+              `Không tải được "${finalName}": ${dlRes.reason || 'Lỗi không xác định'}`,
+            );
+          }
+          emitCounters();
+          return 'processed';
+        };
+
+        if (isCurrentlyEdit2) {
+          handledEditId = this.flowNav.extractMediaId(page.url());
+          this.task2State.total = Math.max(this.task2State.total, 1);
+          await runOneNewEditorDownload('flow_image.jpg');
+          await this.flowNav.exitEditorToProjectGrid(page, projectGridUrl);
+          await this.interruptibleSleep(this.task2Ctrl, 400);
+        }
+
+        if (this.flowNav.isFlowProjectUrl(page.url()) && !/\/edit\//i.test(page.url())) {
+          const gridItems = await this.flowNav.collectProjectGridItems(
+            page,
+            this.task2Ctrl,
+            host,
+          );
+          const pending = gridItems.filter((it) => it.mediaId !== handledEditId);
+          this.task2State.total = pending.length + (handledEditId ? 1 : 0);
+          emitCounters();
+
+          for (const item of pending) {
+            await this.checkPauseOrStop(this.task2Ctrl);
+            const opened = await this.flowNav.openProjectMediaItem(
+              page,
+              item,
+              this.task2Ctrl,
+              host,
+            );
+            if (!opened) continue;
+            const resKind = await runOneNewEditorDownload(item.fileName);
+            await this.flowNav.exitEditorToProjectGrid(page, projectGridUrl);
+            if (
+              resKind === 'un_edited' &&
+              smartBoundaryStop &&
+              consecutiveUnedited >= TASK2_EARLY_STOP_THRESHOLD
+            ) {
+              this.addLog(
+                'task2',
+                'success',
+                `Đã chạm ${TASK2_EARLY_STOP_THRESHOLD} ảnh gốc liên tiếp - dừng sớm tối ưu Công việc 2.`,
+              );
+              break;
+            }
+            await this.interruptibleSleep(this.task2Ctrl, Math.min(delayMs, 1500));
+          }
+
+          this.task2State.status = 'completed';
+          this.task2State.completedAt = Date.now();
+          this.task2State.savedCount = saved2KIds.size;
+          this.task2State.processed = saved2KIds.size;
+          this.task2State.step = `Hoàn thành Công việc 2! Đã tải ${resolution}: ${saved2KIds.size} | Bỏ qua/Lỗi: ${this.task2State.skipped + this.task2State.failed}.`;
+          this.addLog('task2', 'success', this.task2State.step);
+          this.gateway.emitTask2({ ...this.task2State });
+          this.gateway.emitComplete({
+            task: 'task2',
+            title: `Hoàn thành Công việc 2 (${resolution}) — Google Flow`,
+            message: this.task2State.step,
+            state: { ...this.task2State },
+          });
+          this.asyncJob?.completeJob(
+            'google_flow_task2',
+            { ...this.task2State },
+            saved2KIds.size,
+          );
+          return;
+        }
       }
 
       await this.enterEditorFromGridOrCurrent(page, 'task2', this.task2Ctrl);
@@ -3584,11 +3986,11 @@ export class GoogleFlowService {
           ) {
             this.gateway.emitFallbackRecords(this.flowFallbackStore.getAll());
           }
-          this.task2State.step = `⏭️ Đã có sẵn file trên máy: ${preExistingFile}`;
+          this.task2State.step = `Đã có sẵn file trên máy: ${preExistingFile}`;
           this.addLog(
             'task2',
             'info',
-            `⏭️ Đã có sẵn file hoàn chỉnh trên máy (${preExistingFile}) cho ${info.imageName} ➔ Bỏ qua nhanh`,
+            `Đã có sẵn file hoàn chỉnh trên máy (${preExistingFile}) cho ${info.imageName} -> Bỏ qua nhanh`,
           );
           emitCounters();
         } else if (
@@ -3598,7 +4000,7 @@ export class GoogleFlowService {
         ) {
           this.task2State.skipped += 1;
           consecutiveUnedited += 1;
-          this.task2State.step = `⏭️ Bỏ qua "${info.imageName}" (ảnh gốc chưa tạo AI — ${consecutiveUnedited}/${TASK2_EARLY_STOP_THRESHOLD} chạm ranh giới đuôi)`;
+          this.task2State.step = `Bỏ qua "${info.imageName}" (ảnh gốc chưa tạo AI — ${consecutiveUnedited}/${TASK2_EARLY_STOP_THRESHOLD} chạm ranh giới đuôi)`;
           this.addLog('task2', 'info', this.task2State.step);
           emitCounters();
           if (
@@ -3608,7 +4010,7 @@ export class GoogleFlowService {
             this.addLog(
               'task2',
               'success',
-              `🎯 Đã đi hết vùng ảnh AI và chạm vùng ảnh gốc chưa sửa (${TASK2_EARLY_STOP_THRESHOLD} ảnh gốc liên tiếp) ➔ Dừng sớm tối ưu Công việc 2!`,
+              `Đã đi hết vùng ảnh AI và chạm vùng ảnh gốc chưa sửa (${TASK2_EARLY_STOP_THRESHOLD} ảnh gốc liên tiếp) -> Dừng sớm tối ưu Công việc 2!`,
             );
             hitBoundaryStop = true;
           }
@@ -3616,7 +4018,7 @@ export class GoogleFlowService {
           // CHẾ ĐỘ 1: Tải nối tiếp nhanh (vào hàng đợi ngầm -> chuyển ảnh ngay)
           await waitForConcurrencySlot(page);
 
-          this.task2State.step = `⚡ [Chế độ nhanh] Đang kích hoạt nâng ${resolution} cho "${info.imageName}" (${inFlightMap.size}/${maxConcurrent} đang chạy)...`;
+          this.task2State.step = `[Chế độ nhanh] Đang kích hoạt nâng ${resolution} cho "${info.imageName}" (${inFlightMap.size}/${maxConcurrent} đang chạy)...`;
           emitCounters();
 
           const outcome = await this.triggerEditorDownloadWithRetry(
@@ -3640,7 +4042,7 @@ export class GoogleFlowService {
             this.task2State.skipped += 1;
             if (config.onlyAiGenerated) {
               consecutiveUnedited += 1;
-              this.task2State.step = `⏭️ Bỏ qua "${info.imageName}" (ảnh gốc chưa có bản AI ${resolution} — ${consecutiveUnedited}/${TASK2_EARLY_STOP_THRESHOLD} chạm ranh giới đuôi)`;
+              this.task2State.step = `Bỏ qua "${info.imageName}" (ảnh gốc chưa có bản AI ${resolution} — ${consecutiveUnedited}/${TASK2_EARLY_STOP_THRESHOLD} chạm ranh giới đuôi)`;
               this.addLog('task2', 'info', this.task2State.step);
               if (
                 smartBoundaryStop &&
@@ -3649,16 +4051,16 @@ export class GoogleFlowService {
                 this.addLog(
                   'task2',
                   'success',
-                  `🎯 Đã đi hết vùng ảnh AI và chạm vùng ảnh gốc chưa sửa (${TASK2_EARLY_STOP_THRESHOLD} ảnh gốc liên tiếp) ➔ Dừng sớm tối ưu Công việc 2!`,
+                  `Đã đi hết vùng ảnh AI và chạm vùng ảnh gốc chưa sửa (${TASK2_EARLY_STOP_THRESHOLD} ảnh gốc liên tiếp) -> Dừng sớm tối ưu Công việc 2!`,
                 );
                 hitBoundaryStop = true;
               }
             } else {
-              this.task2State.step = `⏭️ Bỏ qua "${info.imageName}" (ảnh chưa có bản AI hỗ trợ ${resolution})`;
+              this.task2State.step = `Bỏ qua "${info.imageName}" (ảnh chưa có bản AI hỗ trợ ${resolution})`;
               this.addLog(
                 'task2',
                 'info',
-                `⏭️ Bỏ qua (ảnh chưa có bản AI hỗ trợ ${resolution}): ${info.imageName}`,
+                `Bỏ qua (ảnh chưa có bản AI hỗ trợ ${resolution}): ${info.imageName}`,
               );
             }
             emitCounters();
@@ -3693,11 +4095,11 @@ export class GoogleFlowService {
                   this.flowFallbackStore.getAll(),
                 );
               }
-              this.task2State.step = `✅ [Chế độ nhanh] Đã tải xong ngay ${resolution}: ${info.imageName}`;
+              this.task2State.step = `[Chế độ nhanh] Đã tải xong ngay ${resolution}: ${info.imageName}`;
               this.addLog(
                 'task2',
                 'success',
-                `✅ [Chế độ nhanh] Đã lưu xong file ${resolution} về máy: ${info.imageName}`,
+                `[Chế độ nhanh] Đã lưu xong file ${resolution} về máy: ${info.imageName}`,
               );
             } else {
               inFlightMap.set(editId, {
@@ -3707,11 +4109,11 @@ export class GoogleFlowService {
                 targetRes: resolution,
                 startedAt: Date.now(),
               });
-              this.task2State.step = `⚡ [Chế độ nhanh] Đã kích hoạt nâng ${resolution} (${inFlightMap.size}/${maxConcurrent}): ${info.imageName}`;
+              this.task2State.step = `[Chế độ nhanh] Đã kích hoạt nâng ${resolution} (${inFlightMap.size}/${maxConcurrent}): ${info.imageName}`;
               this.addLog(
                 'task2',
                 'success',
-                `⚡ [Chế độ nhanh] Đã kích hoạt nâng ${resolution} cho "${info.imageName}" (${inFlightMap.size}/${maxConcurrent}) ➔ Chuyển hình tiếp theo!`,
+                `[Chế độ nhanh] Đã kích hoạt nâng ${resolution} cho "${info.imageName}" (${inFlightMap.size}/${maxConcurrent}) -> Chuyển hình tiếp theo!`,
               );
             }
 
@@ -3755,7 +4157,7 @@ export class GoogleFlowService {
             const beforeSnap = this.snapshotDirectory(watchDir);
             const pwCountBefore = pwCompletedFiles.size;
 
-            this.task2State.step = `⏳ [Chờ hoàn tất] Đang bấm nâng ${resolution} cho "${info.imageName}"...`;
+            this.task2State.step = `[Chờ hoàn tất] Đang bấm nâng ${resolution} cho "${info.imageName}"...`;
             emitCounters();
 
             const outcome = await this.triggerEditorDownloadWithRetry(
@@ -3779,7 +4181,7 @@ export class GoogleFlowService {
               this.task2State.skipped += 1;
               if (config.onlyAiGenerated) {
                 consecutiveUnedited += 1;
-                this.task2State.step = `⏭️ Bỏ qua "${info.imageName}" (ảnh gốc chưa có bản AI ${resolution} — ${consecutiveUnedited}/${TASK2_EARLY_STOP_THRESHOLD} chạm ranh giới đuôi)`;
+                this.task2State.step = `Bỏ qua "${info.imageName}" (ảnh gốc chưa có bản AI ${resolution} — ${consecutiveUnedited}/${TASK2_EARLY_STOP_THRESHOLD} chạm ranh giới đuôi)`;
                 this.addLog('task2', 'info', this.task2State.step);
                 if (
                   smartBoundaryStop &&
@@ -3788,16 +4190,16 @@ export class GoogleFlowService {
                   this.addLog(
                     'task2',
                     'success',
-                    `🎯 Đã đi hết vùng ảnh AI và chạm vùng ảnh gốc chưa sửa (${TASK2_EARLY_STOP_THRESHOLD} ảnh gốc liên tiếp) ➔ Dừng sớm tối ưu Công việc 2!`,
+                    `Đã đi hết vùng ảnh AI và chạm vùng ảnh gốc chưa sửa (${TASK2_EARLY_STOP_THRESHOLD} ảnh gốc liên tiếp) -> Dừng sớm tối ưu Công việc 2!`,
                   );
                   hitBoundaryStop = true;
                 }
               } else {
-                this.task2State.step = `⏭️ Bỏ qua "${info.imageName}" (ảnh chưa có bản AI hỗ trợ ${resolution})`;
+                this.task2State.step = `Bỏ qua "${info.imageName}" (ảnh chưa có bản AI hỗ trợ ${resolution})`;
                 this.addLog(
                   'task2',
                   'info',
-                  `⏭️ Bỏ qua (ảnh chưa có bản AI hỗ trợ ${resolution}): ${info.imageName}`,
+                  `Bỏ qua (ảnh chưa có bản AI hỗ trợ ${resolution}): ${info.imageName}`,
                 );
               }
               emitCounters();
@@ -3837,11 +4239,11 @@ export class GoogleFlowService {
             });
             triggeredEditIds.add(editId);
 
-            this.task2State.step = `⏳ [Chờ hoàn tất] Đang đợi nâng phân giải & tải xong "${info.imageName}"...`;
+            this.task2State.step = `[Chờ hoàn tất] Đang đợi nâng phân giải & tải xong "${info.imageName}"...`;
             this.addLog(
               'task2',
               'info',
-              `⏳ [Chờ hoàn tất] Đang đợi nâng phân giải & tải xong "${info.imageName}"...`,
+              `[Chờ hoàn tất] Đang đợi nâng phân giải & tải xong "${info.imageName}"...`,
             );
             emitCounters();
 
@@ -3871,11 +4273,11 @@ export class GoogleFlowService {
                     targetRes: resolution,
                     startedAt: Date.now(),
                   });
-                  this.task2State.step = `⚡ [Chế độ nhanh] Đưa "${info.imageName}" sang hàng đợi ngầm (${inFlightMap.size}/${maxConcurrent}) ➔ Chuyển hình tiếp theo!`;
+                  this.task2State.step = `[Chế độ nhanh] Đưa "${info.imageName}" sang hàng đợi ngầm (${inFlightMap.size}/${maxConcurrent}) -> Chuyển hình tiếp theo!`;
                   this.addLog(
                     'task2',
                     'success',
-                    `⚡ [Chuyển nóng -> Chế độ nhanh] Đưa "${info.imageName}" sang hàng đợi ngầm (${inFlightMap.size}/${maxConcurrent}) ➔ Chuyển hình tiếp theo!`,
+                    `[Chuyển nóng -> Chế độ nhanh] Đưa "${info.imageName}" sang hàng đợi ngầm (${inFlightMap.size}/${maxConcurrent}) -> Chuyển hình tiếp theo!`,
                   );
                   emitCounters();
                   switchedToFast = true;
@@ -3965,11 +4367,11 @@ export class GoogleFlowService {
                   this.flowFallbackStore.getAll(),
                 );
               }
-              this.task2State.step = `✅ [Hoàn tất 100%] Đã nâng ${resolution} & tải xong về máy: "${info.imageName}"`;
+              this.task2State.step = `[Hoàn tất 100%] Đã nâng ${resolution} & tải xong về máy: "${info.imageName}"`;
               this.addLog(
                 'task2',
                 'success',
-                `✅ [Hoàn tất 100%] Đã nâng ${resolution} & tải xong về máy: "${info.imageName}" (${completedFile})`,
+                `[Hoàn tất 100%] Đã nâng ${resolution} & tải xong về máy: "${info.imageName}" (${completedFile})`,
               );
               syncInFlightWithDisk();
               emitCounters();
@@ -3985,9 +4387,9 @@ export class GoogleFlowService {
               this.addLog(
                 'task2',
                 'warn',
-                `⚠️ Google Flow báo "${lateError}" khi đợi "${info.imageName}" — Đang Refresh ${refreshCount} lần (đợt ${retryIdx}/${maxWaitRetries})...`,
+                `Google Flow báo "${lateError}" khi đợi "${info.imageName}" — Đang Refresh ${refreshCount} lần (đợt ${retryIdx}/${maxWaitRetries})...`,
               );
-              this.task2State.step = `🔄 Lỗi "${lateError}" tại "${info.imageName}" — Đang Refresh ${refreshCount} lần...`;
+              this.task2State.step = ` Lỗi "${lateError}" tại "${info.imageName}" — Đang Refresh ${refreshCount} lần...`;
               emitCounters();
               await drainInFlightBeforeReload(15000);
               for (let r = 1; r <= refreshCount; r++) {
@@ -4050,7 +4452,7 @@ export class GoogleFlowService {
 
       // Chờ tối đa 30s cho ảnh cuối trong inFlightMap lưu xong xuống máy
       if (inFlightMap.size > 0) {
-        this.task2State.step = `⏳ Đang chờ tối đa 30s cho ${inFlightMap.size} ảnh cuối cùng lưu xong xuống máy...`;
+        this.task2State.step = `Đang chờ tối đa 30s cho ${inFlightMap.size} ảnh cuối cùng lưu xong xuống máy...`;
         emitCounters();
         const drainDeadline = Date.now() + 30000;
         while (Date.now() < drainDeadline && inFlightMap.size > 0) {
@@ -4096,7 +4498,7 @@ export class GoogleFlowService {
         this.addLog(
           'task2',
           'warn',
-          `🔁 Phát hiện ${missedItems.length} ảnh chưa về file ${resolution}, đang tự động quay lại tải bù từng ảnh...`,
+          `Phát hiện ${missedItems.length} ảnh chưa về file ${resolution}, đang tự động quay lại tải bù từng ảnh...`,
         );
 
         for (let idx = 0; idx < missedItems.length; idx++) {
@@ -4122,7 +4524,7 @@ export class GoogleFlowService {
           }
 
           this.task2State.currentItemName = missed.imageName;
-          this.task2State.step = `🔁 Vòng vét (${idx + 1}/${missedItems.length}): Đang tải bù "${missed.imageName}"...`;
+          this.task2State.step = ` Vòng vét (${idx + 1}/${missedItems.length}): Đang tải bù "${missed.imageName}"...`;
           emitCounters();
 
           await page
@@ -4206,7 +4608,7 @@ export class GoogleFlowService {
               this.addLog(
                 'task2',
                 'success',
-                `✅ Đã tải bù thành công ${resolution} về máy: ${targetName} (${savedFile})`,
+                `Đã tải bù thành công ${resolution} về máy: ${targetName} (${savedFile})`,
               );
               emitCounters();
             } else {
@@ -4244,7 +4646,7 @@ export class GoogleFlowService {
       this.task2State.saved4KCount = saved4KIds.size;
       this.task2State.processed = saved2KIds.size;
       this.task2State.saved1KCount = saved1KIds.size;
-      this.task2State.step = `🎉 Hoàn thành Công việc 2! Đã tải ${resolution}: ${saved2KIds.size} | Tải 4K thay thế: ${saved4KIds.size} | Chỉ xuất 1K: ${saved1KIds.size} | Bỏ qua/Lỗi: ${this.task2State.skipped + this.task2State.failed}.`;
+      this.task2State.step = `Hoàn thành Công việc 2! Đã tải ${resolution}: ${saved2KIds.size} | Tải 4K thay thế: ${saved4KIds.size} | Chỉ xuất 1K: ${saved1KIds.size} | Bỏ qua/Lỗi: ${this.task2State.skipped + this.task2State.failed}.`;
       this.addLog('task2', 'success', this.task2State.step);
       this.gateway.emitTask2({ ...this.task2State });
       this.gateway.emitComplete({

@@ -17,6 +17,9 @@ export interface MultiStationConfig {
   syncAspectRatioToPrompt: boolean;
   minimalistDeclutter: boolean;
   outputResolution: StudioOutputResolution;
+  nativeResolution: '1K' | '2K';
+  thinkingLevel: 'low' | 'medium' | 'high';
+  mergedOneStepDownload: boolean;
   globalLightingPreset: StudioLightingPreset;
   keepBathroomWarm3200k: boolean;
   routingMode: BananaRoutingMode;
@@ -35,9 +38,12 @@ export const DEFAULT_MULTI_STATION_CONFIG: MultiStationConfig = {
   syncAspectRatioToPrompt: true,
   minimalistDeclutter: true,
   outputResolution: '2K',
+  nativeResolution: '2K',
+  thinkingLevel: 'medium',
+  mergedOneStepDownload: true,
   globalLightingPreset: 'default',
   keepBathroomWarm3200k: true,
-  routingMode: 'smart_hybrid',
+  routingMode: 'banana_3_all',
   fallbackPolicy: 'auto_4k_then_1k',
   task2DownloadMode: 'wait_complete',
   delayMs: 2000,

@@ -128,11 +128,12 @@ const DEFAULT_CDP: CdpStatusResponse = {
 
 const MULTI_STATION_STORAGE_KEY = 'google_flow_ultra_multi_station_enabled';
 const LEGACY_TASK1_SETTINGS_STORAGE_KEYS = [
+  'google_flow_task1_settings_v4_flat_bed_editable',
   'google_flow_task1_settings_v3_minimalist',
   'google_flow_task1_settings_v1',
 ];
 const TASK1_SETTINGS_STORAGE_KEY =
-  'google_flow_task1_settings_v4_flat_bed_editable';
+  'google_flow_task1_settings_v5_nano_banana_3';
 
 function toStudioAspectRatio(
   ratio: FlowTask1Config['aspectRatio'],
@@ -155,6 +156,9 @@ interface SavedTask1Settings {
   prompt?: string;
   model?: string;
   aspectRatio?: FlowTask1Config['aspectRatio'];
+  nativeResolution?: '1K' | '2K';
+  thinkingLevel?: 'low' | 'medium' | 'high';
+  mergedOneStepDownload?: boolean;
   task1DelayMs?: number;
   skipAiAndExisting?: boolean;
   task1StartFromFirst?: boolean;
@@ -172,14 +176,21 @@ function readSavedTask1Settings(): SavedTask1Settings {
     if (raw) {
       return JSON.parse(raw) as SavedTask1Settings;
     }
-    // Di trú cấu hình không phải prompt từ bản cũ (bỏ prompt cũ để nạp bản Bedroom 0 nhăn / 0 gợn sóng mới)
+    // Di tru cau hinh tu ban cu & tu dong chuyen Nano Banana Pro -> Nano Banana 3
     for (const legacyKey of LEGACY_TASK1_SETTINGS_STORAGE_KEYS) {
       const legacyRaw = localStorage.getItem(legacyKey);
       if (legacyRaw) {
         const legacy = JSON.parse(legacyRaw) as SavedTask1Settings;
+        const upgradedModel =
+          !legacy.model || /nano\s*banana\s*pro/i.test(legacy.model)
+            ? 'Nano Banana 3'
+            : legacy.model;
         return {
-          model: legacy.model,
-          aspectRatio: legacy.aspectRatio,
+          model: upgradedModel,
+          aspectRatio: legacy.aspectRatio || '16:9',
+          nativeResolution: legacy.nativeResolution || '2K',
+          thinkingLevel: legacy.thinkingLevel || 'medium',
+          mergedOneStepDownload: legacy.mergedOneStepDownload ?? true,
           task1DelayMs: legacy.task1DelayMs,
           skipAiAndExisting: legacy.skipAiAndExisting,
           task1StartFromFirst: legacy.task1StartFromFirst,
@@ -268,7 +279,17 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
   const [newPresetIcon, setNewPresetIcon] = useState('');
   const [promptLibraryModalOpen, setPromptLibraryModalOpen] = useState(false);
 
-  const [model, setModel] = useState(() => savedTask1.model || 'Nano Banana Pro');
+  const [model, setModel] = useState(() => savedTask1.model || 'Nano Banana 3');
+  const [nativeResolution, setNativeResolution] = useState<'1K' | '2K'>(
+    () => savedTask1.nativeResolution || '2K',
+  );
+  const [thinkingLevel, setThinkingLevel] = useState<'low' | 'medium' | 'high'>(
+    () => savedTask1.thinkingLevel || 'medium',
+  );
+  const [mergedOneStepDownload, setMergedOneStepDownload] = useState<boolean>(
+    () => savedTask1.mergedOneStepDownload ?? true,
+  );
+  const [showDeprecatedModelHint, setShowDeprecatedModelHint] = useState(false);
   const [task1DelayMs, setTask1DelayMs] = useState(
     () => savedTask1.task1DelayMs ?? 2000,
   );
@@ -340,6 +361,9 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
         prompt,
         model,
         aspectRatio,
+        nativeResolution,
+        thinkingLevel,
+        mergedOneStepDownload,
         task1DelayMs,
         skipAiAndExisting,
         task1StartFromFirst,
@@ -358,6 +382,9 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
     prompt,
     model,
     aspectRatio,
+    nativeResolution,
+    thinkingLevel,
+    mergedOneStepDownload,
     task1DelayMs,
     skipAiAndExisting,
     task1StartFromFirst,
@@ -777,7 +804,7 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
           cdpUrl,
           targetTabId: selectedTabId || undefined,
           prompt: effectivePrompt,
-          model: model || 'Nano Banana Pro',
+          model: model || 'Nano Banana 3',
           aspectRatio: aspectRatio || '16:9',
           delayMs: task1DelayMs,
           skipAiAndExisting,
@@ -788,6 +815,12 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
           maxWaitTimeoutSec,
           retryOnGenError,
           delayAfterCompleteMs: 800,
+          nativeResolution,
+          thinkingLevel,
+          mergedOneStepDownload,
+          saveDirectory: mergedOneStepDownload
+            ? saveDirectory.trim() || defaultFolderPath || activeRootFolderPath || undefined
+            : undefined,
         });
       } else {
         await controlFlowTask('task1', action);
@@ -1242,6 +1275,167 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
                 <span>Tự xóa hoa, tranh &amp; đồ trang trí thừa</span>
               </label>
 
+              <div className="space-y-3 rounded-2xl border border-indigo-200/80 bg-indigo-50/40 p-4 text-sm">
+                <label className="block space-y-1">
+                  <span className="font-semibold text-slate-800">Mô hình Nano Banana</span>
+                  <select
+                    disabled={
+                      task1.status === 'running' || task1.status === 'paused'
+                    }
+                    value={model}
+                    onMouseEnter={() => {
+                      if (model === 'Nano Banana Pro') setShowDeprecatedModelHint(true);
+                    }}
+                    onFocus={() => setShowDeprecatedModelHint(true)}
+                    onBlur={() => setShowDeprecatedModelHint(false)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setModel(val);
+                      if (val === 'Nano Banana Pro') {
+                        setShowDeprecatedModelHint(true);
+                      }
+                    }}
+                    className="h-12 w-full rounded-xl border border-slate-200 bg-white px-3 text-base font-medium text-slate-900"
+                  >
+                    <option value="Nano Banana 3">
+                      Nano Banana 3 (Mặc định khuyên dùng)
+                    </option>
+                    <option value="Nano Banana 2.1">Nano Banana 2.1</option>
+                    <option value="Nano Banana 2 Lite">Nano Banana 2 Lite</option>
+                    <option value="Nano Banana Pro">
+                      Nano Banana Pro (Ngừng hoạt động 22/12)
+                    </option>
+                    <option value="Imagen 4">Imagen 4</option>
+                  </select>
+                </label>
+
+                {(model === 'Nano Banana Pro' || showDeprecatedModelHint) && (
+                  <p className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
+                    {BENTO_UI_MASTER_CONFIG.modules.flow.modelDeprecatedWarning}
+                  </p>
+                )}
+
+                <label className="block space-y-1">
+                  <span className="font-semibold text-slate-800">
+                    {BENTO_UI_MASTER_CONFIG.modules.flow.aspectRatioLabel}
+                  </span>
+                  <select
+                    disabled={
+                      task1.status === 'running' || task1.status === 'paused'
+                    }
+                    value={aspectRatio}
+                    onChange={(e) =>
+                      handleAspectRatioChange(
+                        e.target.value as FlowTask1Config['aspectRatio'],
+                      )
+                    }
+                    className="h-12 w-full rounded-xl border border-slate-200 bg-white px-3 text-base font-medium text-slate-900"
+                  >
+                    <option value="16:9">
+                      {BENTO_UI_MASTER_CONFIG.modules.flow.aspectRatio16x9Label}
+                    </option>
+                    <option value="Gốc">Gốc (Original)</option>
+                    <option value="3:2">3:2 Ảnh</option>
+                    <option value="4:3">4:3 TV</option>
+                    <option value="21:9">21:9 Điện ảnh</option>
+                    <option value="1:1">1:1 Vuông</option>
+                    <option value="9:16">9:16 Dọc</option>
+                  </select>
+                </label>
+
+                <div className="space-y-1.5">
+                  <span className="block font-semibold text-slate-800">
+                    {BENTO_UI_MASTER_CONFIG.modules.flow.nativeResolutionLabel}
+                  </span>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(['2K', '1K'] as const).map((resOpt) => (
+                      <button
+                        key={resOpt}
+                        type="button"
+                        disabled={
+                          task1.status === 'running' || task1.status === 'paused'
+                        }
+                        onClick={() => setNativeResolution(resOpt)}
+                        className={`rounded-xl border px-3 py-2 text-xs font-bold transition cursor-pointer disabled:opacity-50 ${
+                          nativeResolution === resOpt
+                            ? 'border-indigo-600 bg-indigo-600 text-white'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        {resOpt === '2K'
+                          ? BENTO_UI_MASTER_CONFIG.modules.flow.nativeResolution2K
+                          : BENTO_UI_MASTER_CONFIG.modules.flow.nativeResolution1K}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className="block font-semibold text-slate-800">
+                    {BENTO_UI_MASTER_CONFIG.modules.flow.thinkingLevelLabel}
+                  </span>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(['low', 'medium', 'high'] as const).map((lvl) => (
+                      <button
+                        key={lvl}
+                        type="button"
+                        disabled={
+                          task1.status === 'running' || task1.status === 'paused'
+                        }
+                        onClick={() => setThinkingLevel(lvl)}
+                        className={`rounded-xl border px-2 py-2 text-xs font-bold transition cursor-pointer disabled:opacity-50 ${
+                          thinkingLevel === lvl
+                            ? 'border-indigo-600 bg-indigo-600 text-white'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        {BENTO_UI_MASTER_CONFIG.modules.flow.thinkingLevels[lvl]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 p-3 space-y-2">
+                  <label className="flex cursor-pointer items-start gap-2.5 text-slate-800 select-none">
+                    <input
+                      type="checkbox"
+                      disabled={
+                        task1.status === 'running' || task1.status === 'paused'
+                      }
+                      checked={mergedOneStepDownload}
+                      onChange={(e) => setMergedOneStepDownload(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-emerald-400 text-emerald-600"
+                    />
+                    <span>
+                      <span className="block text-xs font-bold text-emerald-950">
+                        {BENTO_UI_MASTER_CONFIG.modules.flow.mergedOneStepLabel}
+                      </span>
+                      <span className="mt-0.5 block text-[11px] leading-snug text-emerald-800">
+                        {BENTO_UI_MASTER_CONFIG.modules.flow.mergedOneStepDesc}
+                      </span>
+                    </span>
+                  </label>
+
+                  {mergedOneStepDownload && (
+                    <label className="block space-y-1 pt-1">
+                      <span className="text-[11px] font-semibold text-emerald-900">
+                        Thư mục lưu thẳng ảnh {nativeResolution}:
+                      </span>
+                      <input
+                        type="text"
+                        disabled={
+                          task1.status === 'running' || task1.status === 'paused'
+                        }
+                        value={saveDirectory}
+                        onChange={(e) => setSaveDirectory(e.target.value)}
+                        placeholder="Ví dụ: C:\KhachSan\02_Rooms\Bedroom"
+                        className="h-10 w-full rounded-xl border border-emerald-300 bg-white px-3 text-xs text-slate-900"
+                      />
+                    </label>
+                  )}
+                </div>
+              </div>
+
               <button
                 type="button"
                 onClick={() => setShowTask1Advanced((p) => !p)}
@@ -1249,7 +1443,7 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
               >
                 <span className="flex items-center gap-2">
                   <Settings2 className="h-4 w-4 text-slate-500" />
-                  <span>Cấu hình ({model} • {aspectRatio})</span>
+                  <span>Cấu hình nâng cao ({model} • {nativeResolution} • {aspectRatio})</span>
                 </span>
                 {showTask1Advanced ? (
                   <ChevronUp className="h-4 w-4 text-slate-500" />
@@ -1260,47 +1454,6 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
 
               {showTask1Advanced && (
                 <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm">
-                  <label className="block space-y-1">
-                    <span className="font-semibold text-slate-700">Model</span>
-                    <select
-                      disabled={
-                        task1.status === 'running' || task1.status === 'paused'
-                      }
-                      value={model}
-                      onChange={(e) => setModel(e.target.value)}
-                      className="h-12 w-full rounded-xl border border-slate-200 bg-white px-3 text-base text-slate-900"
-                    >
-                      <option value="Nano Banana Pro">Nano Banana Pro</option>
-                      <option value="Nano Banana 2 Lite">Nano Banana 2 Lite</option>
-                      <option value="Nano Banana 2.1">Nano Banana 2.1</option>
-                      <option value="Imagen 4">Imagen 4</option>
-                    </select>
-                  </label>
-
-                  <label className="block space-y-1">
-                    <span className="font-semibold text-slate-700">Khung hình</span>
-                    <select
-                      disabled={
-                        task1.status === 'running' || task1.status === 'paused'
-                      }
-                      value={aspectRatio}
-                      onChange={(e) =>
-                        handleAspectRatioChange(
-                          e.target.value as FlowTask1Config['aspectRatio'],
-                        )
-                      }
-                      className="h-12 w-full rounded-xl border border-slate-200 bg-white px-3 text-base text-slate-900"
-                    >
-                      <option value="16:9">16:9 Màn hình rộng (Mặc định)</option>
-                      <option value="Gốc">Gốc (Original)</option>
-                      <option value="3:2">3:2 Ảnh</option>
-                      <option value="4:3">4:3 TV</option>
-                      <option value="21:9">21:9 Điện ảnh</option>
-                      <option value="1:1">1:1 Ảnh đại diện</option>
-                      <option value="3:4">3:4 Chân dung</option>
-                      <option value="9:16">9:16 Tin bài</option>
-                    </select>
-                  </label>
 
                   <label className="block space-y-1">
                     <span className="font-semibold text-slate-700">
@@ -1380,7 +1533,7 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
                   }`}
                 >
                   {safeWaitMode ? 'An toàn: Đợi xong 100%' : 'Liên hoàn nhanh'} •{' '}
-                  {model} • {aspectRatio}
+                  {model} • {nativeResolution} • {BENTO_UI_MASTER_CONFIG.modules.flow.thinkingLevels[thinkingLevel]} • {aspectRatio}
                 </span>
               </div>
 

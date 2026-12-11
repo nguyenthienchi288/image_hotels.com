@@ -69,6 +69,26 @@ export const BENTO_UI_MASTER_CONFIG = {
       multiStationTitle: 'Trạm Đa Thư Mục ULTRA',
       multiStationDesc:
         'Chạy song song nhiều thư mục theo link Google Flow riêng biệt.',
+      defaultModelLabel: 'Nano Banana 3',
+      modelDeprecatedWarning:
+        'Nano Banana Pro sẽ ngừng hoạt động từ ngày 22/12 — khuyến nghị dùng Nano Banana 3.',
+      nativeResolutionLabel: 'Độ phân giải gốc: 2K / 1K',
+      nativeResolution2K: '2K (2720x1530 • 0 tín dụng)',
+      nativeResolution1K: '1K (Chuẩn nhanh)',
+      thinkingLevelLabel: 'Cấp độ tư duy',
+      thinkingLevels: {
+        low: 'Thấp',
+        medium: 'Trung bình',
+        high: 'Cao',
+      },
+      mergedOneStepLabel: 'Chế độ Gộp 1 Bước: Tạo & Tải thẳng 2K',
+      mergedOneStepDesc:
+        'Tạo ảnh 2K gốc trên Nano Banana 3 và tải trực tiếp về máy theo tên file gốc, rút ngắn 50% thời gian.',
+      restoreNanoBanana3PromptsLabel: 'Khôi phục bộ Prompt chuẩn Nano Banana 3',
+      aspectRatioLabel: 'Tỷ lệ khung hình',
+      aspectRatio16x9Label: '16:9 (Màn hình rộng)',
+      flowDomainHint:
+        'Mở dự án trên https://flow.google.com/project/... hoặc trang chỉnh sửa /edit/...',
     },
     nearbyMap: {
       scanCta: 'Bắt đầu quét địa điểm',

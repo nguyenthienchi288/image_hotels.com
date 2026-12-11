@@ -59,6 +59,14 @@ import { PromptLibraryService } from './prompt-library.service';
 const SUPPORTED_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
 const MANIFEST_FILENAME = '.banana-2k-manifest.json';
 
+const BANANA_3_CANDIDATES = [
+  'gemini-3.5-pro-image-preview',
+  'nano-banana-3-preview',
+  'nano-banana-3',
+  'gemini-3-pro-image-preview',
+  'nano-banana-pro',
+];
+
 const BANANA_PRO_CANDIDATES = [
   'gemini-3-pro-image-preview',
   'nano-banana-pro-preview',
@@ -89,6 +97,7 @@ interface ImageModelKeyCache {
   knownModels: Set<string>;
   disabledProviders: Set<GeminiProviderType>;
   preferredProvider?: GeminiProviderType;
+  banana3ModelsOrder: string[];
   proModelsOrder: string[];
   eco21ModelsOrder: string[];
   unsupportedModels: Set<string>;
@@ -114,6 +123,7 @@ export class NanoBananaApiService {
 
   private readonly keyCaches = new Map<string, ImageModelKeyCache>();
   private slotCooldownUntil: Record<BananaSlot, number> = {
+    banana_3: 0,
     banana_pro: 0,
     banana_2_1: 0,
   };
@@ -196,7 +206,7 @@ export class NanoBananaApiService {
       rootDirPath: '',
       outputRootDir: '',
       saveMode: 'in_place_backup',
-      routingMode: 'smart_hybrid',
+      routingMode: 'banana_3_all',
       config: { ...DEFAULT_STUDIO_GENERATION_CONFIG },
       total: 0,
       processed: 0,
@@ -318,6 +328,12 @@ export class NanoBananaApiService {
       )
         ? (c.outputResolution as StudioOutputResolution)
         : DEFAULT_STUDIO_GENERATION_CONFIG.outputResolution,
+      thinkingLevel:
+        c.thinkingLevel === 'low' ||
+        c.thinkingLevel === 'medium' ||
+        c.thinkingLevel === 'high'
+          ? c.thinkingLevel
+          : DEFAULT_STUDIO_GENERATION_CONFIG.thinkingLevel,
       globalLightingPreset: validPresets.includes(
         c.globalLightingPreset as StudioLightingPreset,
       )
@@ -375,6 +391,7 @@ export class NanoBananaApiService {
         syncedModels: false,
         knownModels: new Set<string>(),
         disabledProviders: new Set<GeminiProviderType>(),
+        banana3ModelsOrder: [...BANANA_3_CANDIDATES],
         proModelsOrder: [...BANANA_PRO_CANDIDATES],
         eco21ModelsOrder: [...BANANA_2_1_CANDIDATES],
         unsupportedModels: new Set<string>(),
@@ -423,6 +440,7 @@ export class NanoBananaApiService {
           const absent = base.filter((m) => !cache.knownModels.has(m));
           return [...present, ...absent];
         };
+        cache.banana3ModelsOrder = reorder(BANANA_3_CANDIDATES);
         cache.proModelsOrder = reorder(BANANA_PRO_CANDIDATES);
         cache.eco21ModelsOrder = reorder(BANANA_2_1_CANDIDATES);
       }
@@ -681,9 +699,11 @@ export class NanoBananaApiService {
     await this.syncAvailableImageModels(params.apiKey);
 
     const candidates =
-      params.slot === 'banana_pro'
-        ? cache.proModelsOrder
-        : cache.eco21ModelsOrder;
+      params.slot === 'banana_3'
+        ? cache.banana3ModelsOrder
+        : params.slot === 'banana_pro'
+          ? cache.proModelsOrder
+          : cache.eco21ModelsOrder;
     const providers = this.buildProviderOrder(params.apiKey, cache);
     const errors: string[] = [];
     let sawFreeTierZero = false;
@@ -884,19 +904,24 @@ export class NanoBananaApiService {
       }
     };
 
-    const [banana21, bananaPro] = await Promise.all([
+    const [banana3, banana21, bananaPro] = await Promise.all([
+      probeSlot('banana_3'),
       probeSlot('banana_2_1'),
       probeSlot('banana_pro'),
     ]);
 
     const freeTierBlocked =
-      (!banana21.ok && Boolean(banana21.freeTierBlocked)) &&
-      (!bananaPro.ok && Boolean(bananaPro.freeTierBlocked));
+      !banana3.ok &&
+      Boolean(banana3.freeTierBlocked) &&
+      !banana21.ok &&
+      Boolean(banana21.freeTierBlocked) &&
+      !bananaPro.ok &&
+      Boolean(bananaPro.freeTierBlocked);
 
     const warningMessage = freeTierBlocked
       ? 'Tài khoản Gemini hiện đang ở gói Free Tier (hạn mức 0/0 RPM cho model tạo ảnh Gemini Image / Nano Banana). Vui lòng bật Pay-as-you-go Billing / kích hoạt gói tín dụng trên Google AI Studio hoặc chuyển sang Tab 2 để chạy qua trình duyệt Google Flow ULTRA (Port 9222).'
-      : !banana21.ok && !bananaPro.ok
-        ? 'Không thể gọi cả hai model tạo ảnh Nano Banana 2.1 và Nano Banana Pro. Kiểm tra lại kết nối, Billing hoặc chuyển sang Tab 2 (Chrome Port 9222).'
+      : !banana3.ok && !banana21.ok && !bananaPro.ok
+        ? 'Không thể gọi các model tạo ảnh Nano Banana 3, Nano Banana 2.1 và Nano Banana Pro. Kiểm tra lại kết nối, Billing hoặc chuyển sang Tab 2 (Chrome Port 9222).'
         : undefined;
 
     return {
@@ -904,6 +929,7 @@ export class NanoBananaApiService {
       maskedKey,
       freeTierBlocked,
       warningMessage,
+      banana3,
       banana21,
       bananaPro,
     };
@@ -1027,7 +1053,7 @@ export class NanoBananaApiService {
       }
       const effectivePrompt = this.promptLibrary.getEffectivePromptByCategory(category);
       const recommendedSlot: BananaSlot = PRO_CORE_CATEGORIES.has(category)
-        ? 'banana_pro'
+        ? 'banana_3'
         : 'banana_2_1';
 
       let completedCount = 0;
@@ -1086,6 +1112,12 @@ export class NanoBananaApiService {
     ) {
       return 'banana_2_1';
     }
+    if (task.folderConfig.modelOverride === 'banana_3') {
+      if (Date.now() < this.slotCooldownUntil.banana_3) {
+        return 'banana_2_1';
+      }
+      return 'banana_3';
+    }
     if (task.folderConfig.modelOverride === 'banana_pro') {
       if (Date.now() < this.slotCooldownUntil.banana_pro) {
         return 'banana_2_1';
@@ -1096,18 +1128,23 @@ export class NanoBananaApiService {
     if (routingMode === 'eco_2_1' || routingMode === 'eco_2_lite') {
       return 'banana_2_1';
     }
+    if (routingMode === 'banana_3_all') {
+      return Date.now() < this.slotCooldownUntil.banana_3
+        ? 'banana_2_1'
+        : 'banana_3';
+    }
     if (routingMode === 'quality_pro') {
       return Date.now() < this.slotCooldownUntil.banana_pro
         ? 'banana_2_1'
         : 'banana_pro';
     }
 
-    // smart_hybrid: Pro cho 4 nhóm chủ lực, 2.1 cho 9 nhóm còn lại
-    const wantsPro = PRO_CORE_CATEGORIES.has(task.folderConfig.category);
-    if (!wantsPro) return 'banana_2_1';
-    return Date.now() < this.slotCooldownUntil.banana_pro
+    // smart_hybrid: Nano Banana 3 cho nhóm chủ lực, 2.1 cho nhóm còn lại
+    const wantsBanana3 = PRO_CORE_CATEGORIES.has(task.folderConfig.category);
+    if (!wantsBanana3) return 'banana_2_1';
+    return Date.now() < this.slotCooldownUntil.banana_3
       ? 'banana_2_1'
-      : 'banana_pro';
+      : 'banana_3';
   }
 
   private async standardizeOutputImage(
@@ -1154,7 +1191,7 @@ export class NanoBananaApiService {
     }
 
     const config = this.mergeConfig(req.config);
-    const routingMode: BananaRoutingMode = req.routingMode || 'smart_hybrid';
+    const routingMode: BananaRoutingMode = req.routingMode || 'banana_3_all';
     const saveMode: StudioSaveMode =
       req.saveMode === 'parallel_2k_flow'
         ? 'parallel_2k_flow'
@@ -1252,7 +1289,7 @@ export class NanoBananaApiService {
 
     this.stopRequested = false;
     this.activeAbortController = new AbortController();
-    this.slotCooldownUntil = { banana_pro: 0, banana_2_1: 0 };
+    this.slotCooldownUntil = { banana_3: 0, banana_pro: 0, banana_2_1: 0 };
 
     const jobId = `banana_${Date.now()}`;
     this.state = {
@@ -1329,7 +1366,7 @@ export class NanoBananaApiService {
         this.state.skipped += 1;
         this.state.currentFileName = task.fileName;
         this.state.currentFolder = task.folderRelPath;
-        this.state.step = `⏭️ Bỏ qua ảnh đã xong (${this.state.processed}/${this.state.total}): ${task.fileName}`;
+        this.state.step = `Bỏ qua ảnh đã xong (${this.state.processed}/${this.state.total}): ${task.fileName}`;
         this.emitState();
         return;
       }
@@ -1362,8 +1399,10 @@ export class NanoBananaApiService {
 
         let slot = this.resolveSlotForTask(task, this.state.routingMode);
         const compressInput = async (chosenSlot: BananaSlot) => {
-          const maxSide = chosenSlot === 'banana_pro' ? 1536 : 1280;
-          const q = chosenSlot === 'banana_pro' ? 88 : 85;
+          const maxSide =
+            chosenSlot === 'banana_3' || chosenSlot === 'banana_pro' ? 1536 : 1280;
+          const q =
+            chosenSlot === 'banana_3' || chosenSlot === 'banana_pro' ? 88 : 85;
           const buf = await sharp(srcBuf, { failOn: 'none' })
             .rotate()
             .toColorspace('srgb')
@@ -1395,11 +1434,15 @@ export class NanoBananaApiService {
             Boolean((err as { isCongestion?: boolean })?.isCongestion) ||
             /429|409|500|503|timeout|aborted/i.test(msg);
 
-          if (slot === 'banana_pro' && isCongestion && !this.stopRequested) {
-            this.slotCooldownUntil.banana_pro = Date.now() + 30_000;
+          if (
+            (slot === 'banana_3' || slot === 'banana_pro') &&
+            isCongestion &&
+            !this.stopRequested
+          ) {
+            this.slotCooldownUntil[slot] = Date.now() + 30_000;
             this.addLog(
               'warn',
-              `Banana Pro nghẽn (${task.fileName}) -> nghỉ 30s & chuyển ngay sang Nano Banana 2.1.`,
+              `${slot === 'banana_3' ? 'Nano Banana 3' : 'Banana Pro'} nghẽn (${task.fileName}) -> nghỉ 30s & chuyển ngay sang Nano Banana 2.1.`,
             );
             slot = 'banana_2_1';
             const b64Eco = await compressInput('banana_2_1');
@@ -1479,14 +1522,16 @@ export class NanoBananaApiService {
 
         this.state.processed += 1;
         this.state.succeeded += 1;
-        if (slot === 'banana_pro') this.state.proCount += 1;
+        if (slot === 'banana_3' || slot === 'banana_pro') this.state.proCount += 1;
         else this.state.eco21Count += 1;
 
         this.state.promptTokens += result.usage.promptTokens;
         this.state.candidatesTokens += result.usage.candidatesTokens;
         this.state.thoughtsTokens += result.usage.thoughtsTokens;
         this.state.usedTokens += result.usage.totalTokens;
-        this.state.currentModel = `${slot === 'banana_pro' ? 'Pro' : '2.1'} (${result.modelUsed})`;
+        this.state.currentModel = `${
+          slot === 'banana_3' ? 'Banana 3' : slot === 'banana_pro' ? 'Pro' : '2.1'
+        } (${result.modelUsed})`;
 
         if (
           this.state.maxTokenBudget &&
@@ -1526,10 +1571,10 @@ export class NanoBananaApiService {
           completedAt: tsBust,
         };
 
-        this.state.step = `✅ (${this.state.processed}/${this.state.total}) ${task.fileName} • ${targetDim.width}×${targetDim.height} (${task.aspectRatio}) • ${result.modelUsed}`;
+        this.state.step = `(${this.state.processed}/${this.state.total}) ${task.fileName} • ${targetDim.width}x${targetDim.height} (${task.aspectRatio}) • ${result.modelUsed}`;
         this.addLog(
           'success',
-          `${task.relativePath} -> ${targetDim.width}×${targetDim.height} (${result.modelUsed}, +${result.usage.totalTokens.toLocaleString()} tok)`,
+          `${task.relativePath} -> ${targetDim.width}x${targetDim.height} (${result.modelUsed}, +${result.usage.totalTokens.toLocaleString()} tok)`,
         );
         this.emitState();
       } catch (err) {
@@ -1538,7 +1583,7 @@ export class NanoBananaApiService {
         this.state.processed += 1;
         this.state.failed += 1;
         this.addLog('error', `Lỗi ${task.relativePath}: ${msg}`);
-        this.state.step = `⚠️ Lỗi ${task.fileName} (${this.state.processed}/${this.state.total})`;
+        this.state.step = `Lỗi ${task.fileName} (${this.state.processed}/${this.state.total})`;
         this.emitState();
       }
 
@@ -1583,13 +1628,13 @@ export class NanoBananaApiService {
 
       if (this.stopRequested) {
         this.state.status = 'stopped';
-        this.state.step = `⏹ Đã dừng an toàn (${this.state.succeeded} thành công, ${this.state.skipped} bỏ qua, ${this.state.failed} lỗi).`;
+        this.state.step = `Đã dừng an toàn (${this.state.succeeded} thành công, ${this.state.skipped} bỏ qua, ${this.state.failed} lỗi).`;
         this.addLog('warn', this.state.step);
       } else {
         this.state.status = 'completed';
         this.state.step = this.state.budgetStopped
-          ? `🛑 Đã đạt trần ngân sách Token (${this.state.usedTokens.toLocaleString()}): ${this.state.succeeded} thành công, ${this.state.skipped} bỏ qua.`
-          : `🎉 Hoàn tất Nano Banana API Studio: ${this.state.succeeded} thành công, ${this.state.skipped} bỏ qua, ${this.state.failed} lỗi (${this.state.usedTokens.toLocaleString()} tokens).`;
+          ? `Đã đạt trần ngân sách Token (${this.state.usedTokens.toLocaleString()}): ${this.state.succeeded} thành công, ${this.state.skipped} bỏ qua.`
+          : `Hoàn tất Nano Banana API Studio: ${this.state.succeeded} thành công, ${this.state.skipped} bỏ qua, ${this.state.failed} lỗi (${this.state.usedTokens.toLocaleString()} tokens).`;
         this.addLog('success', this.state.step);
       }
 
@@ -1597,7 +1642,7 @@ export class NanoBananaApiService {
         step: 'step3',
         toolName: 'Nano Banana 2K API Studio',
         targetName: path.basename(this.state.rootDirPath),
-        inputSummary: `${this.state.config.aspectRatio} • ${this.state.config.outputResolution} • Pro: ${this.state.proCount} | 2.1: ${this.state.eco21Count}`,
+        inputSummary: `${this.state.config.aspectRatio} • ${this.state.config.outputResolution} • ${this.state.config.thinkingLevel} • Banana3/Pro: ${this.state.proCount} | 2.1: ${this.state.eco21Count}`,
         outputDir: this.state.outputRootDir,
         statsText: `${this.state.succeeded}/${this.state.total} ảnh • Bỏ qua: ${this.state.skipped} • ${this.state.usedTokens.toLocaleString()} tokens`,
         durationSec,
@@ -1623,7 +1668,7 @@ export class NanoBananaApiService {
     if (this.state.status === 'running') {
       this.stopRequested = true;
       this.activeAbortController?.abort();
-      this.state.step = '⏳ Đang dừng an toàn sau các request đang chạy...';
+      this.state.step = 'Đang dừng an toàn sau các request đang chạy...';
       this.addLog('warn', 'Đã nhận lệnh Dừng an toàn.');
       this.emitState();
     }

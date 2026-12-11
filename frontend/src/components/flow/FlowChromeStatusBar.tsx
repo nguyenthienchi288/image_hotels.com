@@ -1,5 +1,6 @@
 import React from 'react';
 import { Bell, Chrome, Loader2, RefreshCw, Settings2 } from 'lucide-react';
+import { BENTO_UI_MASTER_CONFIG } from '../../config/bentoUiMasterConfig';
 import { CdpStatusResponse, FlowTabInfo, FlowTaskState } from '../../types';
 
 interface FlowChromeStatusBarProps {
@@ -73,10 +74,10 @@ export const FlowChromeStatusBar: React.FC<FlowChromeStatusBarProps> = ({
           )}
 
           {selectedTabObj && (
-            <span className="hidden max-w-sm truncate rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[13px] font-medium text-slate-600 lg:inline-block">
+            <span className="max-w-full truncate sm:max-w-sm rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[13px] font-medium text-slate-600">
               {selectedTabObj.isCollection
-                ? `Thư mục: ${task1.lockedCollectionName || task2.lockedCollectionName || selectedTabObj.collectionName || selectedTabObj.title}`
-                : 'Hãy mở vào 1 thư mục hoặc /edit/ trên Chrome'}
+                ? `Dự án / Thư mục: ${task1.lockedCollectionName || task2.lockedCollectionName || selectedTabObj.collectionName || selectedTabObj.title}`
+                : BENTO_UI_MASTER_CONFIG.modules.flow.flowDomainHint}
             </span>
           )}
 

@@ -4,25 +4,25 @@ import {
   StudioAspectRatio,
 } from '../types';
 
-export const PROMPT_PRESET_VERSION = 'v4_flat_bed_editable';
+export const PROMPT_PRESET_VERSION = 'v5_nano_banana_3';
 
 export const PROMPT_LIBRARY_UPDATED_EVENT =
   'image-hotels:prompt-library-updated';
 
 export const PROMPT_LIBRARY_CACHE_KEY =
-  'google_flow_prompt_library_cache_v4_flat_bed_editable';
+  'google_flow_prompt_library_cache_v5_nano_banana_3';
 
 export const CONDITIONAL_FLAT_BEDDING_RULE =
-  'If any bed or pillows appear in the frame, render all sheets, duvets, and pillowcases pulled drum-tight and razor-flat with zero wrinkles, zero creases, and zero wavy ripples.';
+  'Pull all bedsheets, duvet cover, and pillows razor-flat with zero wrinkles, folds, or creases.';
 
 export const MINIMALIST_DECLUTTER_RULE =
-  'Cleanly remove all non-essential decorative items, wall art, and visual clutter from the room—completely eliminate any flowers, floral arrangements, vases, decorative plants, framed paintings, wall pictures, posters, hanging artworks, sculptures, figurines, candles, decorative trays, books, magazines, plush toys, promotional signs/cards, and loose tabletop or countertop knick-knacks. Seamlessly reconstruct clean, bare, unadorned walls and tidy, empty surfaces in their place matching the exact surrounding wall, wood, tile, or stone texture.';
+  'Remove all text overlays, watermarks, OTA logos, signage, framed wall art, vases, flowers, candles, loose cables, clutter, and personal items, restoring clean uniform surfaces.';
 
 export const ESSENTIAL_ONLY_PRESERVATION_RULE =
-  'Strictly preserve 100% of the exact room architecture (walls, floor, ceiling, windows, doors, built-in cabinets, curtains/blinds, permanent light fixtures) and ONLY the essential, core functional furniture, major appliances, and sanitaryware in their exact original positions, proportions, and colors (such as beds, mattresses, plain pillows, nightstands, wardrobes, desks, essential chairs, sofas, TVs; core kitchen counters, stove, sink, refrigerator; core bathroom toilet, sink vanity, plain mirror, shower partition, bathtub, and plain neatly folded towels).';
+  'Preserve 100% of the exact room architecture, camera angle, materials, windows, and core functional fixtures in their exact positions and scale.';
 
 export const STANDARD_PRESERVATION_RULE =
-  'Preserve 100% of the exact original room geometry, furniture placement, wall textures, fixtures, and architectural proportions without adding or removing objects.';
+  'Preserve 100% of exact room architecture, camera angle, structural layout, and core furniture proportions without inventing extra objects.';
 
 export const INDOOR_DECLUTTER_CATEGORIES = new Set<SceneCategoryKey>([
   'bedroom',
@@ -38,18 +38,48 @@ export const INDOOR_DECLUTTER_CATEGORIES = new Set<SceneCategoryKey>([
   'other',
 ]);
 
-const INDOOR_CAMERA_PREFIX =
-  'Create an authentic, unedited horizontal 16:9 photograph captured on an iPhone 18 Pro Max (24mm main camera, natural optical depth, Smart HDR balance, no CGI look, no plastic AI smoothing). Keep vertical lines razor-straight and level the horizon cleanly.';
+const LAYER1_INDOOR =
+  'Preserve 100% of the exact room architecture, camera angle, materials, windows, and core functional fixtures in their exact positions and scale. Frame a balanced horizontal 16:9 widescreen shot, seamlessly extending side walls, floor, and ceiling along perspective without stretching or inventing objects.';
 
-const EXTERIOR_CAMERA_PREFIX =
-  'Create an authentic, unedited horizontal 16:9 photograph captured on an iPhone 18 Pro Max (24mm main camera, natural optical depth, Smart HDR balance, no CGI look, no plastic AI smoothing). Preserve 100% of the exact real-world architecture and scenery, cleanly removing any distracting text overlays, promo banners, or watermarks if present. Keep vertical lines razor-straight and level the horizon cleanly.';
+const LAYER1_EXTERIOR =
+  'Preserve 100% of the exact building architecture, camera angle, materials, roofline, and surroundings in their exact scale. Frame a balanced horizontal 16:9 widescreen shot, seamlessly extending side edges along true perspective without stretching, cropping structures, or inventing objects.';
 
-const INDOOR_MINIMALIST_BASE = `${INDOOR_CAMERA_PREFIX} ${ESSENTIAL_ONLY_PRESERVATION_RULE} ${MINIMALIST_DECLUTTER_RULE}`;
+const LAYER2_INDOOR =
+  'Remove all text overlays, watermarks, OTA logos, signage, framed wall art, vases, flowers, figurines, candles, trays, loose cables, clutter, and personal items, restoring clean uniform wall and furniture surfaces.';
 
-export const BEDROOM_RAZOR_FLAT_PROMPT =
-  'Create an authentic, unedited horizontal 16:9 photograph captured on an iPhone 18 Pro Max (24mm main camera, natural optical depth, Smart HDR window balance, straight vertical architectural lines, level horizon, zero CGI look). CRITICAL BEDDING RULE: Every bed in the frame—including all bed sheets, fitted sheets, flat sheets, duvet covers, comforters, blankets, bed runners, and pillows/pillowcases—MUST be freshly ironed razor-flat and pulled drum-tight with crisp, tailored 5-star hotel corners. Render the entire top and side surfaces of the mattress, bedding, and pillows 100% planar, taut, and ultra-smooth with ABSOLUTELY ZERO wrinkles, ZERO creases, ZERO ripples, ZERO waves, ZERO surface undulations, ZERO sags, ZERO dents, and ZERO fabric bunching or wavy shadows anywhere, while strictly keeping their exact original colors and bedding design. Strictly preserve 100% of the exact room architecture (walls, floor, ceiling, windows, doors, built-in cabinets, curtains/blinds, permanent light fixtures) and ONLY the essential core functional furniture and appliances in their exact original positions, proportions, and colors (beds, plain pillows, nightstands, wardrobes, desks, essential chairs, sofas, TVs). Cleanly remove all non-essential decorative items, wall art, and visual clutter—completely eliminate any flowers, vases, decorative plants, framed paintings, wall pictures, posters, sculptures, candles, trays, books, signs, and loose tabletop knick-knacks, seamlessly reconstructing clean, bare walls and tidy empty surfaces matching the surrounding material. Render realistic wood, wall, and glass reflections with crisp taut hotel linen finish and subtle natural camera sensor grain.';
+const LAYER2_OUTDOOR =
+  'Remove all text overlays, watermarks, OTA logos, temporary signage, tangled overhead cables, stray towels, plastic bottles, debris, and construction barriers, restoring clean natural surfaces.';
 
-export const SINGLE_FLOW_DEFAULT_MINIMALIST_PROMPT = `${INDOOR_MINIMALIST_BASE} Clean minimalist editorial hotel room photograph. ${CONDITIONAL_FLAT_BEDDING_RULE} Smooth any sofa cushions cleanly, keep walls bare and all tables/counters empty and spotless, balance natural window daylight with warm indoor lighting, and Frame the 16:9 widescreen shot cleanly.`;
+const LAYER4_OPTICS =
+  'Render as a genuine optical photograph shot on an iPhone 18 Pro Max 24mm main camera with natural Smart HDR, true material micro-texture, straight verticals, zero CGI or plastic smoothing.';
+
+function composeNanoBanana3Prompt(
+  layer1: string,
+  layer2: string,
+  layer3: string,
+): string {
+  return `${layer1} ${layer2} ${layer3} ${LAYER4_OPTICS}`
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export const BEDROOM_RAZOR_FLAT_PROMPT = composeNanoBanana3Prompt(
+  LAYER1_INDOOR,
+  LAYER2_INDOOR,
+  'Keep bed, nightstands, desk, wardrobe, and white linens exact; pull bedsheets, duvet, and pillows razor-flat with zero wrinkles under soft early-morning or late-afternoon sunlight.',
+);
+
+export const BEDDING_FLAT_PROMPT = composeNanoBanana3Prompt(
+  LAYER1_INDOOR,
+  LAYER2_INDOOR,
+  'Keep bedroom layout exact; tension all bedsheets, duvet cover, bed runner, and pillowcases razor-flat with zero wrinkles or creases and symmetrical pillows under gentle daylight.',
+);
+
+export const SINGLE_FLOW_DEFAULT_MINIMALIST_PROMPT = composeNanoBanana3Prompt(
+  LAYER1_INDOOR,
+  LAYER2_INDOOR,
+  'Keep only core functional furniture spotlessly neat on bare surfaces, lit evenly by gentle natural early-morning or late-afternoon window daylight.',
+);
 
 export interface SingleFlowQuickPreset {
   id: string;
@@ -61,7 +91,7 @@ export interface SingleFlowQuickPreset {
 export const SINGLE_FLOW_QUICK_PRESETS: SingleFlowQuickPreset[] = [
   {
     id: 'general_indoor',
-    labelVi: 'Phòng tổng quát (Tối giản)',
+    labelVi: 'Tổng quát (Tối giản)',
     category: 'other',
     prompt: SINGLE_FLOW_DEFAULT_MINIMALIST_PROMPT,
   },
@@ -72,46 +102,80 @@ export const SINGLE_FLOW_QUICK_PRESETS: SingleFlowQuickPreset[] = [
     prompt: BEDROOM_RAZOR_FLAT_PROMPT,
   },
   {
-    id: 'living_room',
-    labelVi: 'Phòng khách',
-    category: 'living_room',
-    prompt: `${INDOOR_MINIMALIST_BASE} Balanced wide-angle minimalist hotel living room & suite lounge photograph free of edge distortion. Smooth sofa upholstery cushions neatly while keeping the exact sofa, TV, and essential seating untouched. ${CONDITIONAL_FLAT_BEDDING_RULE} Clear the coffee table, side tables, and shelves so surfaces are completely empty, and leave walls bare without paintings, posters, flowers, or plants. Maintain clean window daylight balanced against warm indoor ambient lights, and Frame the 16:9 widescreen shot naturally.`,
+    id: 'bedding_flat',
+    labelVi: 'Phẳng ga giường',
+    category: 'bedroom',
+    prompt: BEDDING_FLAT_PROMPT,
   },
   {
     id: 'bathroom',
     labelVi: 'Phòng tắm (3200K)',
     category: 'bathroom',
-    prompt: `${INDOOR_MINIMALIST_BASE} Clean minimalist boutique spa bathroom interior illuminated by soft 3200K warm ceiling and vanity mirror lighting from existing fixtures only. Keep white ceramic porcelain toilets/sinks, plain mirror, glass shower partition, bathtub, marble/stone surfaces, and neatly folded plain towels crisp and spotless, while clearing away shampoo bottles, toothbrush cups, soap dispensers, flowers, candles, and signage from vanity counters. Keep vertical tile grout lines razor-straight without orange cast, physically accurate mirror reflections with zero camera or person reflection, and Frame the 16:9 widescreen shot.`,
+    prompt: composeNanoBanana3Prompt(
+      LAYER1_INDOOR,
+      LAYER2_INDOOR,
+      'Keep toilet, vanity sink, plain mirror, glass shower, tub, faucets, and folded white towels spotless without toiletries or water spots, bathed in warm 3200K lighting.',
+    ),
+  },
+  {
+    id: 'living_room',
+    labelVi: 'Phòng khách',
+    category: 'living_room',
+    prompt: composeNanoBanana3Prompt(
+      LAYER1_INDOOR,
+      LAYER2_INDOOR,
+      'Keep sofa, coffee table, TV unit, and curtains exact; smooth sofa cushions crisp and crease-free, clear all tables bare, illuminated by natural window sunlight.',
+    ),
   },
   {
     id: 'kitchen',
     labelVi: 'Nhà bếp',
     category: 'kitchen',
-    prompt: `${INDOOR_MINIMALIST_BASE} Clean minimalist suite kitchen & kitchenette photograph highlighting spotless empty stone/laminate countertops, built-in cabinets, induction cooktop, sink faucet, microwave, and refrigerator. Remove all loose cookware, dishes, cups, utensils, condiment bottles, flowers, and countertop clutter so surfaces look crisp and uncluttered. Deliver natural metallic and stone specular reflections without artificial glare, balanced lighting, and Frame the 16:9 widescreen shot squarely.`,
+    prompt: composeNanoBanana3Prompt(
+      LAYER1_INDOOR,
+      LAYER2_INDOOR,
+      'Keep cabinets, stone counters, sink, cooktop, range hood, and fridge intact; clear dish racks, sponges, bottles, and food clutter under bright natural daylight.',
+    ),
   },
   {
     id: 'dining_area',
-    labelVi: 'Nhà ăn',
+    labelVi: 'Nhà hàng / Ăn uống',
     category: 'dining_area',
-    prompt: `${INDOOR_MINIMALIST_BASE} Inviting symmetrical minimalist in-room dining area photograph showcasing the essential dining table, chairs, and surrounding floor/wall architecture with completely clear, empty tabletops and bare unadorned walls (zero floral centerpieces, zero tableware clutter, zero wall pictures). Balance soft indoor warmth and clean window light cleanly, and Frame the 16:9 widescreen shot with crisp focus.`,
+    prompt: composeNanoBanana3Prompt(
+      LAYER1_INDOOR,
+      LAYER2_INDOOR,
+      'Keep dining tables, chairs, and counters in true wood and stone tones; clear table menus, QR cards, condiment jars, and glass posters under warm daylight.',
+    ),
   },
   {
     id: 'public_areas',
-    labelVi: 'Sảnh / Chung',
+    labelVi: 'Sảnh lễ tân / Chung',
     category: 'public_areas',
-    prompt: `${INDOOR_MINIMALIST_BASE} Polished minimalist hotel lobby, reception desk, elevator foyer, or corridor interior photograph showcasing clean polished stone/wood flooring reflections, balanced architectural downlights, tidy core seating, completely clear reception counters and bare walls free of flower arrangements, signage stands, posters, or decorative clutter, straight vertical door frames, and Frame the 16:9 widescreen shot cleanly.`,
+    prompt: composeNanoBanana3Prompt(
+      LAYER1_INDOOR,
+      LAYER2_INDOOR,
+      'Keep reception desk, lounge seating, and lobby lines crisp; clear brochures, standees, and counter clutter under early-morning or warm late-afternoon natural sunlight.',
+    ),
   },
   {
     id: 'exterior',
-    labelVi: 'Ngoại thất',
+    labelVi: 'Mặt tiền / Tòa nhà',
     category: 'exterior',
-    prompt: `${EXTERIOR_CAMERA_PREFIX} Architectural hotel exterior facade captured cleanly from street/entrance angle with deep sharp focus across the entire building structure. Keep all authentic building signage, structure, trees, pavement, and entrance geometry in their exact original places. Render clear crisp natural daylight sky, realistic stone/glass/metal facade textures, and Frame the 16:9 widescreen shot with perfectly plumb vertical edges.`,
+    prompt: composeNanoBanana3Prompt(
+      LAYER1_EXTERIOR,
+      LAYER2_OUTDOOR,
+      'Straighten vertical architectural lines strictly across the building facade, roof, and entrance under a clear natural sky with warm early-morning or golden late-afternoon sunlight.',
+    ),
   },
   {
     id: 'surrounding_views',
-    labelVi: 'View ngoài trời',
+    labelVi: 'Hồ bơi / Ngoại cảnh',
     category: 'surrounding_views',
-    prompt: `${EXTERIOR_CAMERA_PREFIX} Crisp panoramic outdoor ocean, beach, harbor, bridge, or city skyline view captured with deep edge-to-edge sharpness all the way to the natural horizon. Maintain clear realistic atmosphere and faithful sea/sky colors. STRICTLY keep the pure outdoor scenery — do NOT invent, draw, or overlay any window frame, balcony railing, glass reflection, or curtains over the exterior scene. Frame the 16:9 widescreen shot with a level horizon.`,
+    prompt: composeNanoBanana3Prompt(
+      LAYER1_EXTERIOR,
+      LAYER2_OUTDOOR,
+      'Keep pool deck, terrace, greenery, sea or city panorama truthful with natural water reflections and crisp foliage under clear early-morning or warm late-afternoon natural sunlight.',
+    ),
   },
 ];
 
@@ -139,28 +203,28 @@ export interface PromptQuickSnippet {
 export const PROMPT_QUICK_INSERT_SNIPPETS: PromptQuickSnippet[] = [
   {
     id: 'flat_bed',
-    label: '+ Phẳng ga giường tuyệt đối (0 nhăn, 0 gợn sóng)',
-    text: 'CRITICAL BEDDING RULE: Every bed in the frame—including all bed sheets, fitted sheets, flat sheets, duvet covers, comforters, blankets, bed runners, and pillows/pillowcases—MUST be freshly ironed razor-flat and pulled drum-tight with crisp, tailored 5-star hotel corners, 100% planar and ultra-smooth with ABSOLUTELY ZERO wrinkles, ZERO creases, ZERO ripples, ZERO waves, ZERO surface undulations, ZERO sags, and ZERO wavy shadows anywhere.',
+    label: '+ Phẳng ga giường (0 nhăn)',
+    text: CONDITIONAL_FLAT_BEDDING_RULE,
   },
   {
     id: 'minimalist_declutter',
-    label: '+ Xóa hoa/tranh/đồ trang trí',
+    label: '+ Xóa hoa, tranh và rác chi tiết',
     text: MINIMALIST_DECLUTTER_RULE,
   },
   {
     id: 'iphone_16_9',
-    label: '+ Khung ngang 16:9 iPhone 18 Pro Max',
-    text: 'Create an authentic, unedited horizontal 16:9 photograph captured on an iPhone 18 Pro Max (24mm main camera, natural optical depth, Smart HDR window balance, straight vertical architectural lines, level horizon, zero CGI look).',
+    label: '+ Quang học iPhone 18 Pro Max 16:9',
+    text: `${LAYER4_OPTICS}`,
   },
   {
     id: 'warm_3200k',
-    label: '+ Đèn vàng nhẹ 3200K',
-    text: 'Illuminated by soft 3200K warm ceiling and vanity mirror lighting from existing fixtures only, keeping white porcelain and tile grout crisp without orange cast.',
+    label: '+ Đèn vàng ấm 3200K phòng tắm',
+    text: 'Uniform warm 3200K luxury hotel bathroom lighting with zero cool blue or green cast.',
   },
   {
-    id: 'exterior_deep_focus',
-    label: '+ Ngoại cảnh lấy nét sâu',
-    text: 'Captured with deep edge-to-edge sharpness to the horizon, keeping pure real-world scenery without inventing any window frame, balcony railing, glass reflection, or curtains.',
+    id: 'expand_16_9',
+    label: '+ Mở rộng biên khung ngang 16:9 tự nhiên',
+    text: 'Expand side walls, floor, and ceiling seamlessly along true perspective to fill 16:9 widescreen without stretching or inventing objects.',
   },
 ];
 
@@ -221,15 +285,15 @@ const ASPECT_PHRASES: Record<
   StudioAspectRatio,
   { photoDesc: string; frameDesc: string }
 > = {
-  '16:9': { photoDesc: 'horizontal 16:9 photograph', frameDesc: '16:9 widescreen shot' },
-  '4:3': { photoDesc: 'horizontal 4:3 photograph', frameDesc: 'balanced 4:3 horizontal shot' },
-  '3:2': { photoDesc: 'horizontal 3:2 photograph', frameDesc: 'classic 3:2 horizontal shot' },
-  '1:1': { photoDesc: 'square 1:1 photograph', frameDesc: 'balanced 1:1 square shot' },
-  '9:16': { photoDesc: 'vertical 9:16 portrait photograph', frameDesc: '9:16 vertical portrait shot' },
-  '3:4': { photoDesc: 'vertical 3:4 portrait photograph', frameDesc: 'balanced 3:4 vertical shot' },
+  '16:9': { photoDesc: 'horizontal 16:9 widescreen shot', frameDesc: '16:9 widescreen frame' },
+  '4:3': { photoDesc: 'horizontal 4:3 photograph', frameDesc: '4:3 horizontal frame' },
+  '3:2': { photoDesc: 'horizontal 3:2 photograph', frameDesc: '3:2 horizontal frame' },
+  '1:1': { photoDesc: 'square 1:1 photograph', frameDesc: '1:1 square frame' },
+  '9:16': { photoDesc: 'vertical 9:16 portrait photograph', frameDesc: '9:16 vertical portrait frame' },
+  '3:4': { photoDesc: 'vertical 3:4 portrait photograph', frameDesc: '3:4 vertical frame' },
   original: {
-    photoDesc: 'authentic photograph preserving the exact original aspect ratio',
-    frameDesc: 'well-balanced shot faithful to the original frame proportions',
+    photoDesc: 'authentic photograph preserving original proportions',
+    frameDesc: 'original aspect ratio frame',
   },
 };
 
@@ -240,6 +304,7 @@ function escapeRegExp(s: string): string {
 const PHOTO_PHRASE_RE = new RegExp(
   Object.values(ASPECT_PHRASES)
     .map((p) => escapeRegExp(p.photoDesc))
+    .concat(['horizontal 16:9 photograph', '16:9 widescreen shot'])
     .sort((a, b) => b.length - a.length)
     .join('|'),
   'gi',
@@ -284,46 +349,24 @@ export function applyMinimalistDeclutterToPrompt(
   category: SceneCategoryKey,
   enabled: boolean,
 ): string {
-  let text = (prompt || '').trim();
-  if (!text) return text;
+  const clean = (prompt || '').trim();
+  if (!clean) return clean;
   if (!INDOOR_DECLUTTER_CATEGORIES.has(category)) {
-    return text;
+    return clean;
   }
-
-  const hasMinimalist = text.includes(
-    'Cleanly remove all non-essential decorative items',
-  );
-  const hasEssential = text.includes(
-    'Strictly preserve 100% of the exact room architecture',
-  );
 
   if (enabled) {
-    text = text
-      .replace(STANDARD_PRESERVATION_RULE, '')
-      .replace(/\s{2,}/g, ' ')
-      .trim();
-    if (!hasEssential && !hasMinimalist) {
-      return `${text} ${ESSENTIAL_ONLY_PRESERVATION_RULE} ${MINIMALIST_DECLUTTER_RULE}`.trim();
+    if (/Remove all text overlays|framed wall art/i.test(clean)) {
+      return clean;
     }
-    if (!hasMinimalist) {
-      return `${text} ${MINIMALIST_DECLUTTER_RULE}`.trim();
-    }
-    if (!hasEssential) {
-      return `${text} ${ESSENTIAL_ONLY_PRESERVATION_RULE}`.trim();
-    }
-    return text;
+    return `${clean} ${MINIMALIST_DECLUTTER_RULE}`.trim();
   }
 
-  return text
+  return clean
     .replace(MINIMALIST_DECLUTTER_RULE, '')
     .replace(
-      /Cleanly remove all non-essential decorative items[^.]*\.\s*(?:Seamlessly reconstruct clean, bare[^.]*\.\s*)?/gi,
+      /Remove all text overlays[^.]*personal items,\s*restoring clean uniform[^.]*\./gi,
       '',
-    )
-    .replace(ESSENTIAL_ONLY_PRESERVATION_RULE, STANDARD_PRESERVATION_RULE)
-    .replace(
-      /Strictly preserve 100% of the exact room architecture[^.]*\./gi,
-      STANDARD_PRESERVATION_RULE,
     )
     .replace(/\s{2,}/g, ' ')
     .trim();

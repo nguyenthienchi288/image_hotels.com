@@ -142,9 +142,17 @@ interface RawPsInspectOutput {
 
 const TARGET_WINDOW_LEFT = 70;
 const TARGET_WINDOW_TOP = 50;
-const TARGET_WINDOW_WIDTH = 1280;
-const TARGET_WINDOW_HEIGHT = 790;
+const TARGET_WINDOW_WIDTH = 1320;
+const TARGET_WINDOW_HEIGHT = 860;
 const FALLBACK_DEBUG_PORTS = [9225, 9226, 9227, 9228, 9229, 9230] as const;
+
+export function isGoogleFlowUrl(url: string): boolean {
+  const lower = (url || '').toLowerCase();
+  return (
+    lower.includes('flow.google.com') ||
+    lower.includes('labs.google/fx/tools/flow')
+  );
+}
 
 const WIN32_INSPECT_PORT_9222_PS = `
 param([int]$Port, [string]$ProfileDir)
@@ -1268,7 +1276,7 @@ export class Chrome9222ManagerService {
           ? (parsed.browser as Record<string, unknown>)
           : {};
       browserSection.window_placement = {
-        bottom: 840,
+        bottom: TARGET_WINDOW_TOP + TARGET_WINDOW_HEIGHT,
         left: TARGET_WINDOW_LEFT,
         maximized: false,
         right: TARGET_WINDOW_LEFT + TARGET_WINDOW_WIDTH,
@@ -1368,6 +1376,9 @@ export class Chrome9222ManagerService {
         let targetPage: Page | undefined =
           (params.preferredUrlMatcher &&
             pages.find((p) => !p.isClosed() && params.preferredUrlMatcher!(p.url()))) ||
+          (isGoogleFlowUrl(params.targetUrl)
+            ? pages.find((p) => !p.isClosed() && isGoogleFlowUrl(p.url()))
+            : undefined) ||
           (targetHostname
             ? pages.find(
                 (p) =>

@@ -245,6 +245,19 @@ export class MultiFolderUltraService {
         DEFAULT_MULTI_STATION_CONFIG.minimalistDeclutter,
       outputResolution:
         c.outputResolution || DEFAULT_MULTI_STATION_CONFIG.outputResolution,
+      nativeResolution:
+        c.nativeResolution === '1K' || c.nativeResolution === '2K'
+          ? c.nativeResolution
+          : DEFAULT_MULTI_STATION_CONFIG.nativeResolution,
+      thinkingLevel:
+        c.thinkingLevel === 'low' ||
+        c.thinkingLevel === 'medium' ||
+        c.thinkingLevel === 'high'
+          ? c.thinkingLevel
+          : DEFAULT_MULTI_STATION_CONFIG.thinkingLevel,
+      mergedOneStepDownload:
+        c.mergedOneStepDownload ??
+        DEFAULT_MULTI_STATION_CONFIG.mergedOneStepDownload,
       globalLightingPreset:
         c.globalLightingPreset ||
         DEFAULT_MULTI_STATION_CONFIG.globalLightingPreset,
@@ -385,7 +398,7 @@ export class MultiFolderUltraService {
         connected: true,
         url,
         title,
-        isCollection: /\/collection\//i.test(url),
+        isCollection: /\/(collection|project)\//i.test(url),
         isEdit: /\/edit\//i.test(url),
       };
     } finally {
@@ -619,7 +632,7 @@ export class MultiFolderUltraService {
       }
       const effectivePrompt = this.promptLibrary.getEffectivePromptByCategory(category);
       const recommendedSlot: BananaSlot = PRO_CORE_CATEGORIES.has(category)
-        ? 'banana_pro'
+        ? 'banana_3'
         : 'banana_2_1';
       const savedEntry = linksFile[folderRel] || {};
       const mEntry = manifest[folderRel] || {};
@@ -678,6 +691,8 @@ export class MultiFolderUltraService {
     page: Page,
     targetModel: string,
     targetAspectRatio: string,
+    targetResolution: '1K' | '2K' = '2K',
+    thinkingLevel: 'low' | 'medium' | 'high' = 'medium',
   ): Promise<void> {
     if (!/\/edit\//i.test(page.url())) return;
     const res = await this.googleFlowService.configureEditorModelAndAspectRatio(
@@ -685,6 +700,8 @@ export class MultiFolderUltraService {
       {
         targetModel,
         targetAspectRatio,
+        targetResolution,
+        thinkingLevel,
         isFirstImage: true,
         enforceAspectRatio: true,
       },
@@ -692,11 +709,11 @@ export class MultiFolderUltraService {
     if (res.summaryStepLog) {
       this.addLog(
         res.ratioConfirmed ? 'info' : 'warn',
-        `🎛️ [Chuẩn bị khung] ${res.summaryStepLog}`,
+        `[Chuẩn bị khung] ${res.summaryStepLog}`,
       );
     }
     if (res.warning) {
-      this.addLog('warn', `⚠️ ${res.warning}`);
+      this.addLog('warn', res.warning);
     }
   }
 
@@ -706,19 +723,25 @@ export class MultiFolderUltraService {
       const clicked = await page
         .evaluate(() => {
           const candidates = Array.from(
-            document.querySelectorAll('a[href*="/edit/"], img, [role="gridcell"]'),
+            document.querySelectorAll(
+              'flow-tile-container, flow-image-tile, img[data-media-id], a[href*="/edit/"], img, [role="gridcell"]',
+            ),
           );
           for (const el of candidates) {
             const h = el as HTMLElement;
             const r = h.getBoundingClientRect();
             if (r.width < 60 || r.height < 60) continue;
-            if (h.closest('nav, aside, header, flow-editor-header')) continue;
+            if (h.closest('nav, aside, header, flow-editor-header, flow-navigation-header')) continue;
             const link = h.closest('a[href*="/edit/"]') as HTMLElement | null;
             if (link) {
               link.click();
               return true;
             }
-            if (h.tagName === 'IMG') {
+            if (
+              h.tagName === 'FLOW-TILE-CONTAINER' ||
+              h.tagName === 'FLOW-IMAGE-TILE' ||
+              h.tagName === 'IMG'
+            ) {
               h.click();
               return true;
             }
@@ -745,6 +768,8 @@ export class MultiFolderUltraService {
     folder: MultiStationFolderRunItem;
     targetModel: string;
     targetAspectRatio: string;
+    targetResolution?: '1K' | '2K';
+    thinkingLevel?: 'low' | 'medium' | 'high';
   }): Promise<void> {
     let browser: Browser | null = null;
     try {
@@ -848,6 +873,8 @@ export class MultiFolderUltraService {
         page,
         params.targetModel,
         params.targetAspectRatio,
+        params.targetResolution || '2K',
+        params.thinkingLevel || 'medium',
       );
     } finally {
       if (browser) await browser.close().catch(() => undefined);
@@ -858,14 +885,16 @@ export class MultiFolderUltraService {
     folder: MultiStationFolderRunItem,
     config: MultiStationConfig,
   ): string {
+    if (folder.modelOverride === 'banana_3') return 'Nano Banana 3';
     if (folder.modelOverride === 'banana_pro') return 'Nano Banana Pro';
     if (folder.modelOverride === 'banana_2_lite') return 'Nano Banana 2 Lite';
     if (folder.modelOverride === 'banana_2_1') return 'Nano Banana 2.1';
+    if (config.routingMode === 'banana_3_all') return 'Nano Banana 3';
     if (config.routingMode === 'quality_pro') return 'Nano Banana Pro';
     if (config.routingMode === 'eco_2_lite') return 'Nano Banana 2 Lite';
     if (config.routingMode === 'eco_2_1') return 'Nano Banana 2.1';
     return PRO_CORE_CATEGORIES.has(folder.category)
-      ? 'Nano Banana Pro'
+      ? 'Nano Banana 3'
       : 'Nano Banana 2.1';
   }
 
@@ -959,7 +988,7 @@ export class MultiFolderUltraService {
         rejectedCount += 1;
         this.addLog(
           'warn',
-          `⚠️ [Overnight Sharp 2K Audit] Xóa file lỗi "${e.name}": ${check.reason}`,
+          `[Overnight Sharp 2K Audit] Xóa file lỗi "${e.name}": ${check.reason}`,
         );
         await fs.promises.unlink(fullPath).catch(() => undefined);
       } else {
@@ -994,7 +1023,7 @@ export class MultiFolderUltraService {
         if (!preCheck.ok) {
           this.addLog(
             'warn',
-            `⚠️ [Overnight 2K Verification] Bỏ qua file lỗi từ Flow "${entry.name}": ${preCheck.reason}`,
+            `[Overnight 2K Verification] Bỏ qua file lỗi từ Flow "${entry.name}": ${preCheck.reason}`,
           );
           continue;
         }
@@ -1196,18 +1225,24 @@ export class MultiFolderUltraService {
 
         if (skipTask1 && skipTask2) {
           prog.status = 'skipped';
-          prog.message = '⏭️ Đã hoàn tất trước đó (Resume)';
+          prog.message = 'Đã hoàn tất trước đó (Resume)';
           this.state.skippedFolders += 1;
           this.addLog('info', `Bỏ qua ${folder.displayName} (đã xong theo manifest).`);
           this.emitState();
           continue;
         }
 
+        const useMergedOneStep =
+          this.state.runMode === 'full_auto' &&
+          config.mergedOneStepDownload &&
+          needTask1 &&
+          !skipTask1;
+
         this.state.currentFolder = folder.displayName;
         prog.status = 'navigating';
         prog.message = folder.flowUrl?.trim()
-          ? '🔗 Đang mở link Google Flow trực tiếp...'
-          : '🧭 Đang dò cột Thư viện trên Chrome...';
+          ? 'Đang mở link Google Flow trực tiếp...'
+          : 'Đang dò cột Thư viện trên Chrome...';
         this.state.step = `(${i + 1}/${folders.length}) ${prog.message} [${folder.displayName}]`;
         this.emitState();
 
@@ -1218,120 +1253,13 @@ export class MultiFolderUltraService {
             folder,
             targetModel,
             targetAspectRatio: targetFlowRatio,
+            targetResolution: config.nativeResolution,
+            thinkingLevel: config.thinkingLevel,
           });
 
           if (this.stopRequested) break;
 
-          // Chạy Task 1 nếu cần
-          if (!skipTask1) {
-            let prompt =
-              (folder.customPrompt || '').trim() ||
-              this.promptLibrary.getEffectivePromptByCategory(folder.category);
-            prompt = applyMinimalistDeclutterToPrompt(
-              prompt,
-              folder.category,
-              config.minimalistDeclutter,
-            );
-            if (config.syncAspectRatioToPrompt) {
-              prompt = syncPromptAspectRatio(prompt, effRatio);
-            }
-            prompt = applyLightingPresetToPrompt(
-              prompt,
-              effLight,
-              folder.category,
-              config.keepBathroomWarm3200k,
-              isFromGlobalLight,
-              this.promptLibrary.getEffectiveLightingOverrides(),
-            );
-
-            prog.status = 'task1';
-            prog.message = config.safeWaitMode
-              ? `🛡️ Đang gửi Prompt An Toàn (${targetModel} • ${targetFlowRatio})...`
-              : `✍️ Đang gửi Prompt (${targetModel} • ${targetFlowRatio})...`;
-            this.state.step = `(${i + 1}/${folders.length}) Task 1: ${folder.displayName}`;
-            this.emitState();
-
-            await this.googleFlowService.startTask1({
-              cdpUrl: req.cdpUrl,
-              targetTabId: req.targetTabId,
-              prompt,
-              model: targetModel,
-              aspectRatio: targetFlowRatio,
-              delayMs: config.delayMs,
-              skipAiAndExisting: true,
-              startFromFirstInFilmstrip: true,
-              smartBoundaryStop: true,
-              enforceAspectRatioPerImage: true,
-              safeWaitMode: config.safeWaitMode,
-              maxWaitTimeoutSec: config.maxWaitTimeoutSec,
-              retryOnGenError: config.retryOnGenError,
-            });
-
-            const t1Res = await this.waitForSingleTaskDone(
-              'task1',
-              (step, processed) => {
-                if (step) {
-                  prog.message = step;
-                  prog.processedTask1 = processed;
-                  this.state.step = `(${i + 1}/${folders.length}) ${folder.displayName}: ${step}`;
-                  this.emitState();
-                }
-              },
-            );
-            prog.processedTask1 = t1Res.processed;
-            this.state.totalTask1Processed += t1Res.processed;
-
-            if (t1Res.status === 'stopped' || this.stopRequested) break;
-            if (t1Res.status === 'error') {
-              throw new Error(t1Res.error || 'Task 1 gặp lỗi.');
-            }
-
-            manifest[folder.relativePath] = {
-              ...manifest[folder.relativePath],
-              task1Done: true,
-              task1At: Date.now(),
-              aspectRatio: effRatio,
-            };
-            await fs.promises.mkdir(path.dirname(manifestPath), { recursive: true });
-            await fs.promises.writeFile(
-              manifestPath,
-              JSON.stringify(manifest, null, 2),
-              'utf-8',
-            );
-            this.addLog(
-              'success',
-              `Task 1 xong "${folder.displayName}": đã gửi ${t1Res.processed} ảnh (${targetModel}${config.safeWaitMode ? ' • An toàn 100%' : ''}).`,
-            );
-          }
-
-          if (this.stopRequested) break;
-
-          // Chờ ảnh gen xong nếu chạy trọn gói (khi bật Chế độ An Toàn chỉ cần nghỉ đệm ngắn vì từng ảnh đã đợi xong 100%)
-          if (!skipTask1 && !skipTask2 && config.waitAfterTask1Sec > 0) {
-            const settleSec = config.safeWaitMode
-              ? Math.min(3, config.waitAfterTask1Sec)
-              : config.waitAfterTask1Sec;
-            prog.status = 'waiting';
-            prog.message = config.safeWaitMode
-              ? `🛡️ Đã đợi toàn bộ ảnh tạo xong 100%, nghỉ đệm ${settleSec}s trước khi tải ${config.outputResolution}...`
-              : `⏳ Đợi ${settleSec}s để ảnh sinh xong trước khi tải ${config.outputResolution}...`;
-            this.state.step = `(${i + 1}/${folders.length}) ${prog.message}`;
-            this.emitState();
-            for (let s = 0; s < settleSec; s++) {
-              if (this.stopRequested) break;
-              await new Promise((r) => setTimeout(r, 1000));
-            }
-          }
-
-          if (this.stopRequested) break;
-
-          // Chạy Task 2 nếu cần
-          if (!skipTask2) {
-            prog.status = 'task2';
-            prog.message = `📥 Đang tải ảnh ${config.outputResolution} về "${folder.displayName}"...`;
-            this.state.step = `(${i + 1}/${folders.length}) Task 2: ${folder.displayName}`;
-            this.emitState();
-
+          const prepareSaveTarget = async () => {
             const targetDir = path.resolve(
               this.state.outputRootDir,
               folder.relativePath,
@@ -1360,6 +1288,159 @@ export class MultiFolderUltraService {
             } else {
               await fs.promises.mkdir(targetDir, { recursive: true });
             }
+            return { targetDir, saveDirectory, stagingDir };
+          };
+
+          // Chạy Task 1 nếu cần
+          if (!skipTask1) {
+            let prompt =
+              (folder.customPrompt || '').trim() ||
+              this.promptLibrary.getEffectivePromptByCategory(folder.category);
+            prompt = applyMinimalistDeclutterToPrompt(
+              prompt,
+              folder.category,
+              config.minimalistDeclutter,
+            );
+            if (config.syncAspectRatioToPrompt) {
+              prompt = syncPromptAspectRatio(prompt, effRatio);
+            }
+            prompt = applyLightingPresetToPrompt(
+              prompt,
+              effLight,
+              folder.category,
+              config.keepBathroomWarm3200k,
+              isFromGlobalLight,
+              this.promptLibrary.getEffectiveLightingOverrides(),
+            );
+
+            const preparedOut = useMergedOneStep
+              ? await prepareSaveTarget()
+              : null;
+
+            prog.status = 'task1';
+            prog.message = useMergedOneStep
+              ? `Chế độ Gộp 1 Bước: Tạo & Tải thẳng ${config.nativeResolution} (${targetModel} • ${targetFlowRatio} • Tư duy: ${config.thinkingLevel})...`
+              : config.safeWaitMode
+                ? `Đang gửi Prompt An Toàn (${targetModel} • ${targetFlowRatio})...`
+                : `Đang gửi Prompt (${targetModel} • ${targetFlowRatio})...`;
+            this.state.step = `(${i + 1}/${folders.length}) ${useMergedOneStep ? 'Gộp 1 Bước' : 'Task 1'}: ${folder.displayName}`;
+            this.emitState();
+
+            await this.googleFlowService.startTask1({
+              cdpUrl: req.cdpUrl,
+              targetTabId: req.targetTabId,
+              prompt,
+              model: targetModel,
+              aspectRatio: targetFlowRatio,
+              delayMs: config.delayMs,
+              skipAiAndExisting: true,
+              startFromFirstInFilmstrip: true,
+              smartBoundaryStop: true,
+              enforceAspectRatioPerImage: true,
+              safeWaitMode: config.safeWaitMode,
+              maxWaitTimeoutSec: config.maxWaitTimeoutSec,
+              retryOnGenError: config.retryOnGenError,
+              nativeResolution: config.nativeResolution,
+              thinkingLevel: config.thinkingLevel,
+              mergedOneStepDownload: useMergedOneStep,
+              saveDirectory: preparedOut?.saveDirectory,
+            });
+
+            const t1Res = await this.waitForSingleTaskDone(
+              'task1',
+              (step, processed) => {
+                if (step) {
+                  prog.message = step;
+                  prog.processedTask1 = processed;
+                  this.state.step = `(${i + 1}/${folders.length}) ${folder.displayName}: ${step}`;
+                  this.emitState();
+                }
+              },
+            );
+            prog.processedTask1 = t1Res.processed;
+            this.state.totalTask1Processed += t1Res.processed;
+
+            if (t1Res.status === 'stopped' || this.stopRequested) break;
+            if (t1Res.status === 'error') {
+              throw new Error(t1Res.error || 'Task 1 gặp lỗi.');
+            }
+
+            if (useMergedOneStep && preparedOut) {
+              if (this.state.saveMode === 'in_place_backup' && preparedOut.stagingDir) {
+                const moved = await this.mergeStagingToTargetJpg(
+                  preparedOut.stagingDir,
+                  preparedOut.targetDir,
+                  config.jpegQuality,
+                );
+                prog.downloadedTask2 = Math.max(t1Res.processed, moved);
+              } else {
+                prog.downloadedTask2 = t1Res.processed;
+              }
+              this.state.totalTask2Downloaded += prog.downloadedTask2;
+              manifest[folder.relativePath] = {
+                ...manifest[folder.relativePath],
+                task1Done: true,
+                task1At: Date.now(),
+                aspectRatio: effRatio,
+                task2Done: true,
+                task2At: Date.now(),
+                task2Files: prog.downloadedTask2,
+                outputResolution: config.nativeResolution,
+              };
+            } else {
+              manifest[folder.relativePath] = {
+                ...manifest[folder.relativePath],
+                task1Done: true,
+                task1At: Date.now(),
+                aspectRatio: effRatio,
+              };
+            }
+            await fs.promises.mkdir(path.dirname(manifestPath), { recursive: true });
+            await fs.promises.writeFile(
+              manifestPath,
+              JSON.stringify(manifest, null, 2),
+              'utf-8',
+            );
+            this.addLog(
+              'success',
+              useMergedOneStep
+                ? `Gộp 1 Bước xong "${folder.displayName}": đã tạo & tải ${prog.downloadedTask2} ảnh ${config.nativeResolution} (${targetModel}).`
+                : `Task 1 xong "${folder.displayName}": đã gửi ${t1Res.processed} ảnh (${targetModel}${config.safeWaitMode ? ' • An toàn 100%' : ''}).`,
+            );
+          }
+
+          if (this.stopRequested) break;
+
+          const effectiveSkipTask2 = skipTask2 || useMergedOneStep;
+
+          // Chờ ảnh gen xong nếu chạy trọn gói 2 bước tách rời
+          if (!skipTask1 && !effectiveSkipTask2 && config.waitAfterTask1Sec > 0) {
+            const settleSec = config.safeWaitMode
+              ? Math.min(3, config.waitAfterTask1Sec)
+              : config.waitAfterTask1Sec;
+            prog.status = 'waiting';
+            prog.message = config.safeWaitMode
+              ? `Đã đợi toàn bộ ảnh tạo xong 100%, nghỉ đệm ${settleSec}s trước khi tải ${config.outputResolution}...`
+              : `Đợi ${settleSec}s để ảnh sinh xong trước khi tải ${config.outputResolution}...`;
+            this.state.step = `(${i + 1}/${folders.length}) ${prog.message}`;
+            this.emitState();
+            for (let s = 0; s < settleSec; s++) {
+              if (this.stopRequested) break;
+              await new Promise((r) => setTimeout(r, 1000));
+            }
+          }
+
+          if (this.stopRequested) break;
+
+          // Chạy Task 2 nếu cần
+          if (!effectiveSkipTask2) {
+            prog.status = 'task2';
+            prog.message = `Đang tải ảnh ${config.outputResolution} về "${folder.displayName}"...`;
+            this.state.step = `(${i + 1}/${folders.length}) Task 2: ${folder.displayName}`;
+            this.emitState();
+
+            const { targetDir, saveDirectory, stagingDir } =
+              await prepareSaveTarget();
 
             await this.googleFlowService.startTask2({
               cdpUrl: req.cdpUrl,
@@ -1428,13 +1509,13 @@ export class MultiFolderUltraService {
           }
 
           prog.status = 'done';
-          prog.message = `✅ Hoàn tất (${prog.processedTask1} prompt • ${prog.downloadedTask2} ảnh ${config.outputResolution})`;
+          prog.message = `Hoàn tất (${prog.processedTask1} prompt • ${prog.downloadedTask2} ảnh ${useMergedOneStep ? config.nativeResolution : config.outputResolution})`;
           this.state.completedFolders += 1;
           this.emitState();
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           prog.status = 'error';
-          prog.message = `❌ ${msg}`;
+          prog.message = msg;
           this.state.failedFolders += 1;
           this.addLog('error', `Lỗi tại "${folder.displayName}": ${msg}`);
           this.emitState();
@@ -1447,10 +1528,10 @@ export class MultiFolderUltraService {
 
       if (this.stopRequested) {
         this.state.status = 'stopped';
-        this.state.step = `⏹ Đã dừng an toàn (${this.state.completedFolders}/${this.state.totalFolders} thư mục xong).`;
+        this.state.step = `Đã dừng an toàn (${this.state.completedFolders}/${this.state.totalFolders} thư mục xong).`;
       } else {
         this.state.status = 'completed';
-        this.state.step = `🎉 Hoàn tất Trạm Đa Thư Mục ULTRA: ${this.state.completedFolders} xong, ${this.state.skippedFolders} bỏ qua, ${this.state.failedFolders} lỗi.`;
+        this.state.step = `Hoàn tất Trạm Đa Thư Mục ULTRA: ${this.state.completedFolders} xong, ${this.state.skippedFolders} bỏ qua, ${this.state.failedFolders} lỗi.`;
       }
       this.addLog('info', this.state.step);
 
@@ -1483,7 +1564,7 @@ export class MultiFolderUltraService {
       this.stopRequested = true;
       this.googleFlowService.stopTask1();
       this.googleFlowService.stopTask2();
-      this.state.step = '⏳ Đang dừng an toàn...';
+      this.state.step = 'Đang dừng an toàn...';
       this.addLog('warn', 'Đã nhận lệnh Dừng an toàn Trạm Đa Thư Mục.');
       this.emitState();
     }

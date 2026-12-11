@@ -1,11 +1,12 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { Locator, Page } from 'playwright-core';
 import sharp from 'sharp';
 import { SelectorRegistryService } from '../../selectors/selector-registry.service';
 import { FlowNavigationSubservice } from './flow-navigation.subservice';
-import { FlowHostCallbacks } from './flow-subservice.types';
+import { FlowHostCallbacks, FlowTaskController } from './flow-subservice.types';
 
 @Injectable()
 export class FlowUpscaleDownloaderSubservice {
@@ -191,7 +192,7 @@ export class FlowUpscaleDownloaderSubservice {
           ok: false,
           alreadySaved: false,
           savedFileName: '',
-          reason: 'Không tìm thấy nút Tải xuống (↓) khi xuất 4K',
+          reason: 'Không tìm thấy nút Tải xuống khi xuất 4K',
         };
       }
 
@@ -626,7 +627,7 @@ export class FlowUpscaleDownloaderSubservice {
         }
         if (!downloadBtn) {
           throw new Error(
-            'Không tìm thấy nút Tải xuống (↓) trên thanh công cụ header /edit/',
+            'Không tìm thấy nút Tải xuống trên thanh công cụ header /edit/',
           );
         }
 
@@ -903,5 +904,309 @@ export class FlowUpscaleDownloaderSubservice {
         reason: err instanceof Error ? err.message : String(err),
       };
     }
+  }
+
+  /**
+   * 3-layer resilient download for the currently opened /edit/<mediaId> frame:
+   * - Layer 1A (Desktop > 900px): `.header-right-container` or `.selected flow-image-edit-history-hotbar` download button.
+   * - Layer 1B (Compact `.is-mobile` <= 900px): `button[aria-label="Tuỳ chọn khác"]` (`more_vert`) -> `Tải xuống` / `Download`.
+   * - Layer 2 (Authenticated `=s0` stream fallback): after 8s if UI triggers no file, fetch `flow-image-editor img.read-only-image`
+   *   with `credentials: 'include'` inside browser context, verify via `sharp`, and export high-quality JPEG under original filename.
+   */
+  async downloadCurrentEditorImageMultiLayer(
+    page: Page,
+    options: {
+      originalFileName: string;
+      saveDirectory?: string;
+      targetResolution?: '1K' | '2K' | '4K';
+      require16x9?: boolean;
+      skipUiClickForFallbackTest?: boolean;
+      uiWaitTimeoutMs?: number;
+    },
+    ctrl?: FlowTaskController,
+    host?: FlowHostCallbacks,
+  ): Promise<{
+    ok: boolean;
+    savedPath: string;
+    savedFileName: string;
+    width: number;
+    height: number;
+    layerUsed: 'desktop_ui' | 'mobile_more_menu' | 'direct_s0_fetch' | 'none';
+    reason?: string;
+  }> {
+    const targetRes = options.targetResolution || '2K';
+    const saveDir = (options.saveDirectory || '').trim()
+      ? path.resolve(options.saveDirectory!.trim())
+      : path.join(os.homedir(), 'Downloads');
+    await fs.promises.mkdir(saveDir, { recursive: true });
+
+    const cleanRawName = (options.originalFileName || 'flow_image.jpg')
+      .replace(/[<>:"/\\|?*]+/g, '_')
+      .trim();
+    const baseName = cleanRawName.replace(/\.(jpe?g|png|webp|avif)$/i, '') || 'flow_image';
+    const targetFileName = `${baseName}.jpg`;
+    const targetOutPath = path.join(saveDir, targetFileName);
+    const minWidth = targetRes === '4K' ? 3200 : targetRes === '2K' ? 1920 : 900;
+
+    const finalizeBufferToTargetJpg = async (
+      rawBuffer: Buffer,
+    ): Promise<{ ok: boolean; width: number; height: number; reason?: string }> => {
+      const meta = await sharp(rawBuffer, { failOn: 'none' }).metadata();
+      const orient = meta.orientation || 1;
+      const w = orient >= 5 && orient <= 8 ? meta.height || 0 : meta.width || 0;
+      const h = orient >= 5 && orient <= 8 ? meta.width || 0 : meta.height || 0;
+      if (!w || !h) {
+        return { ok: false, width: w, height: h, reason: 'Không đọc được kích thước ảnh' };
+      }
+      if (w < minWidth) {
+        return {
+          ok: false,
+          width: w,
+          height: h,
+          reason: `Chiều ngang ${w}px nhỏ hơn chuẩn ${targetRes} (${minWidth}px)`,
+        };
+      }
+      if (options.require16x9 && h > 0 && w / h < 1.2) {
+        return {
+          ok: false,
+          width: w,
+          height: h,
+          reason: `Ảnh tải về có tỷ lệ ${w}x${h} (không phải khung ngang 16:9)`,
+        };
+      }
+      const jpgBuffer = await sharp(rawBuffer, { failOn: 'none' })
+        .rotate()
+        .toColorspace('srgb')
+        .flatten({ background: '#ffffff' })
+        .removeAlpha()
+        .jpeg({ quality: 94, mozjpeg: true, chromaSubsampling: '4:4:4' })
+        .toBuffer();
+
+      const tmpPath = `${targetOutPath}.tmp_${Date.now()}`;
+      await fs.promises.writeFile(tmpPath, jpgBuffer);
+      await fs.promises.rename(tmpPath, targetOutPath);
+      return { ok: true, width: w, height: h };
+    };
+
+    if (!options.skipUiClickForFallbackTest) {
+      await this.nav.closeFloatingMenusIfOpen(page);
+      if (ctrl && host) {
+        await this.nav.dismissFlowSnackbarViaJs(page, ctrl, host);
+      }
+
+      const isMobileMode = await page
+        .evaluate(() => {
+          const vw = window.innerWidth || 1280;
+          const editor = document.querySelector('flow-editor-page');
+          return vw <= 900 || Boolean(editor?.classList.contains('is-mobile'));
+        })
+        .catch(() => false);
+
+      let downloadedBuf: Buffer | null = null;
+      let layerUsed: 'desktop_ui' | 'mobile_more_menu' = isMobileMode
+        ? 'mobile_more_menu'
+        : 'desktop_ui';
+
+      let pwDownloadHandled = false;
+      const onDownload = (dl: any) => {
+        if (pwDownloadHandled) return;
+        pwDownloadHandled = true;
+        const tempSave = path.join(
+          saveDir,
+          `__tmp_dl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        );
+        Promise.resolve(dl.saveAs(tempSave))
+          .then(async () => {
+            if (fs.existsSync(tempSave)) {
+              downloadedBuf = await fs.promises.readFile(tempSave);
+              await fs.promises.unlink(tempSave).catch(() => undefined);
+            }
+          })
+          .catch(() => undefined);
+      };
+      page.on('download', onDownload);
+
+      try {
+        let uiTriggered = false;
+        if (isMobileMode) {
+          const moreBtn = await this.nav.findMobileMoreOptionsButton(page);
+          if (moreBtn && (await moreBtn.isVisible().catch(() => false))) {
+            await moreBtn.click({ force: true, timeout: 3000 }).catch(() => undefined);
+            await page.waitForTimeout(220);
+            const dlItem = page
+              .locator(
+                '.cdk-overlay-container flow-menu-item, .cdk-overlay-container .mat-mdc-menu-item, .cdk-overlay-container [role="menuitem"], .cdk-overlay-container button',
+              )
+              .filter({ hasText: /Tải xuống|Download/i })
+              .first();
+            if (await dlItem.isVisible().catch(() => false)) {
+              await dlItem.click({ force: true, timeout: 3000 }).catch(() => undefined);
+              uiTriggered = true;
+            }
+          }
+        } else {
+          const dlBtn = await this.nav.findEditorDownloadButton(page);
+          if (dlBtn && (await dlBtn.isVisible().catch(() => false))) {
+            await dlBtn.click({ force: true, timeout: 3000 }).catch(() => undefined);
+            uiTriggered = true;
+          }
+        }
+
+        if (uiTriggered) {
+          await page.waitForTimeout(250);
+          // If a resolution submenu popped up (2K / 4K / 1K / Gốc), prefer targetRes (2K)
+          const resSubOption = page
+            .locator(
+              '.cdk-overlay-container flow-menu-item, .cdk-overlay-container .mat-mdc-menu-item, .cdk-overlay-container [role="menuitem"], .cdk-overlay-container button',
+            )
+            .filter({
+              hasText: new RegExp(
+                `\\b${targetRes}\\b|Kích thước gốc|Original`,
+                'i',
+              ),
+            })
+            .first();
+          if (await resSubOption.isVisible().catch(() => false)) {
+            const exactResOpt = page
+              .locator(
+                '.cdk-overlay-container flow-menu-item, .cdk-overlay-container .mat-mdc-menu-item, .cdk-overlay-container [role="menuitem"], .cdk-overlay-container button',
+              )
+              .filter({ hasText: new RegExp(`\\b${targetRes}\\b`, 'i') })
+              .first();
+            if (await exactResOpt.isVisible().catch(() => false)) {
+              await exactResOpt.click({ force: true, timeout: 2500 }).catch(() => undefined);
+            } else {
+              await resSubOption.click({ force: true, timeout: 2500 }).catch(() => undefined);
+            }
+          }
+
+          const uiDeadline = Date.now() + (options.uiWaitTimeoutMs ?? 8000);
+          while (Date.now() < uiDeadline) {
+            if (ctrl) await host?.checkPauseOrStop(ctrl);
+            if (downloadedBuf) break;
+            await page.waitForTimeout(200);
+          }
+        }
+      } finally {
+        page.off('download', onDownload);
+      }
+
+      if (downloadedBuf) {
+        const fin = await finalizeBufferToTargetJpg(downloadedBuf);
+        if (fin.ok) {
+          return {
+            ok: true,
+            savedPath: targetOutPath,
+            savedFileName: targetFileName,
+            width: fin.width,
+            height: fin.height,
+            layerUsed,
+          };
+        }
+      }
+      await this.nav.closeFloatingMenusIfOpen(page);
+    }
+
+    // Layer 2: Authenticated `=s0` fetch directly inside browser session
+    const fetched = await page
+      .evaluate(async () => {
+        const readOnlyImg =
+          (document.querySelector(
+            'flow-image-editor img.read-only-image',
+          ) as HTMLImageElement | null) ||
+          (Array.from(document.querySelectorAll('img')).find((im) => {
+            if (
+              im.closest(
+                'flow-navigation-rail, flow-editor-history-panel, flow-editor-header, .cdk-overlay-container',
+              )
+            ) {
+              return false;
+            }
+            const r = im.getBoundingClientRect();
+            return r.width >= 180 && r.height >= 120 && Boolean(im.currentSrc || im.src);
+          }) as HTMLImageElement | undefined) ||
+          null;
+
+        const rawUrl = readOnlyImg
+          ? (readOnlyImg.currentSrc || readOnlyImg.src || '').trim()
+          : '';
+        if (!rawUrl) {
+          return { ok: false, b64: '', reason: 'Không tìm thấy URL img.read-only-image' };
+        }
+
+        let targetUrl = rawUrl;
+        if (/=s\d+/i.test(targetUrl)) {
+          targetUrl = targetUrl.replace(/=s\d+[^&#?]*/i, '=s0');
+        } else if (/=w\d+-h\d+/i.test(targetUrl)) {
+          targetUrl = targetUrl.replace(/=w\d+-h\d+[^&#?]*/i, '=s0');
+        } else if (/\/asb\//i.test(targetUrl) && !/=s0\b/i.test(targetUrl)) {
+          targetUrl = `${targetUrl}=s0`;
+        }
+
+        try {
+          const resp = await fetch(targetUrl, { credentials: 'include' });
+          if (!resp.ok) {
+            return {
+              ok: false,
+              b64: '',
+              reason: `HTTP ${resp.status} khi tải ${targetUrl}`,
+            };
+          }
+          const buf = await resp.arrayBuffer();
+          const bytes = new Uint8Array(buf);
+          let binary = '';
+          const chunkSize = 0x8000;
+          for (let i = 0; i < bytes.length; i += chunkSize) {
+            binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+          }
+          return { ok: true, b64: btoa(binary), reason: '' };
+        } catch (err) {
+          return {
+            ok: false,
+            b64: '',
+            reason: err instanceof Error ? err.message : String(err),
+          };
+        }
+      })
+      .catch((err) => ({
+        ok: false,
+        b64: '',
+        reason: err instanceof Error ? err.message : String(err),
+      }));
+
+    if (!fetched.ok || !fetched.b64) {
+      return {
+        ok: false,
+        savedPath: '',
+        savedFileName: targetFileName,
+        width: 0,
+        height: 0,
+        layerUsed: 'none',
+        reason: fetched.reason || 'Không tải được luồng ảnh gốc =s0',
+      };
+    }
+
+    const rawBuf = Buffer.from(fetched.b64, 'base64');
+    const fin = await finalizeBufferToTargetJpg(rawBuf);
+    if (!fin.ok) {
+      return {
+        ok: false,
+        savedPath: '',
+        savedFileName: targetFileName,
+        width: fin.width,
+        height: fin.height,
+        layerUsed: 'direct_s0_fetch',
+        reason: fin.reason,
+      };
+    }
+
+    return {
+      ok: true,
+      savedPath: targetOutPath,
+      savedFileName: targetFileName,
+      width: fin.width,
+      height: fin.height,
+      layerUsed: 'direct_s0_fetch',
+    };
   }
 }

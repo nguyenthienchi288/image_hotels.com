@@ -50,6 +50,18 @@ export interface EditorImageInfo {
   isLoading: boolean;
   hasShareButton: boolean;
   rightSidebarThumbs: number;
+  aiStepsCount?: number;
+  totalHistorySteps?: number;
+  readOnlyImgSrc?: string;
+}
+
+export interface ProjectGridMediaItem {
+  mediaId: string;
+  editUrl: string;
+  fileName: string;
+  index: number;
+  clickX: number;
+  clickY: number;
 }
 
 export interface FlowHostCallbacks {
