@@ -1,4 +1,5 @@
 import { SceneCategoryKey } from '../image-tools/scene-classifier.types';
+import { PromptTimeSelectionMode } from './prompt-library.types';
 
 export type BananaSlot = 'banana_3' | 'banana_pro' | 'banana_2_1';
 
@@ -43,6 +44,7 @@ export interface StudioGenerationConfig {
   outputResolution: StudioOutputResolution;
   thinkingLevel: 'low' | 'medium' | 'high';
   globalLightingPreset: StudioLightingPreset;
+  timeOfDayMode?: PromptTimeSelectionMode;
   keepBathroomWarm3200k: boolean;
   jpegQuality: number;
   concurrency: number;
@@ -57,6 +59,7 @@ export const DEFAULT_STUDIO_GENERATION_CONFIG: StudioGenerationConfig = {
   outputResolution: '2K',
   thinkingLevel: 'medium',
   globalLightingPreset: 'default',
+  timeOfDayMode: 'morning_sun',
   keepBathroomWarm3200k: true,
   jpegQuality: 95,
   concurrency: 2,

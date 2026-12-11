@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { createContext, useContext, useState } from 'react';
 import {
   Archive,
   CheckCircle2,
@@ -10,6 +10,20 @@ import {
 import { FOLDER_DUAL_ACTION_UI_CONFIG } from '../../config/folderDualActionUiConfig';
 import { useActiveFolder } from '../../context/ActiveFolderContext';
 import { FolderOutputMode } from '../../types';
+
+const DualActionBarScopeContext = createContext<boolean>(true);
+
+export const DualActionBarScope: React.FC<{
+  active: boolean;
+  children: React.ReactNode;
+}> = ({ active, children }) => {
+  const parentActive = useContext(DualActionBarScopeContext);
+  return (
+    <DualActionBarScopeContext.Provider value={parentActive && active}>
+      {children}
+    </DualActionBarScopeContext.Provider>
+  );
+};
 
 export interface FolderDualActionBarProps {
   title?: string;
@@ -44,6 +58,7 @@ export const FolderDualActionBar: React.FC<FolderDualActionBarProps> = ({
   inPlaceButtonLabel,
   className = '',
 }) => {
+  const isScopeActive = useContext(DualActionBarScopeContext);
   const ui = FOLDER_DUAL_ACTION_UI_CONFIG.dualBar;
   const modalUi = FOLDER_DUAL_ACTION_UI_CONFIG.confirmModal;
   const requireConfirm =
@@ -57,6 +72,10 @@ export const FolderDualActionBar: React.FC<FolderDualActionBarProps> = ({
   } = useActiveFolder();
 
   const [confirmOpen, setConfirmOpen] = useState(false);
+
+  if (!isScopeActive) {
+    return null;
+  }
 
   const effectiveTarget = (targetRootPath || activeRootFolderPath || '').trim();
   const isBusy = busyMode !== null;
@@ -81,6 +100,7 @@ export const FolderDualActionBar: React.FC<FolderDualActionBarProps> = ({
 
   return (
     <div
+      data-folder-dual-action-bar="true"
       className={`rounded-3xl border border-slate-200/90 bg-slate-50/80 p-5 ${className}`}
     >
       <div className="mb-4 space-y-1">

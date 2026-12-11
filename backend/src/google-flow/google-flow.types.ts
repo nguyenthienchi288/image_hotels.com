@@ -50,6 +50,7 @@ export interface FlowTask1Config {
     | '2:3';
   delayMs: number;
   skipAiAndExisting: boolean;
+  skipAlreadyEdited?: boolean;
   startFromFirstInFilmstrip?: boolean;
   smartBoundaryStop?: boolean;
   enforceAspectRatioPerImage?: boolean;
@@ -61,6 +62,8 @@ export interface FlowTask1Config {
   thinkingLevel?: FlowThinkingLevel;
   mergedOneStepDownload?: boolean;
   saveDirectory?: string;
+  timeOfDayMode?: 'morning_sun' | 'twilight_dusk' | 'blue_hour_night' | 'per_folder';
+  autoMatchPromptByFileName?: boolean;
 }
 
 export type FallbackResolutionPolicy =

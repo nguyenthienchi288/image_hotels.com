@@ -5,6 +5,7 @@ import * as path from 'path';
 import { Locator, Page } from 'playwright-core';
 import sharp from 'sharp';
 import { SelectorRegistryService } from '../../selectors/selector-registry.service';
+import { clickAngularMaterialButton } from '../flow-popover.utils';
 import { FlowNavigationSubservice } from './flow-navigation.subservice';
 import { FlowHostCallbacks, FlowTaskController } from './flow-subservice.types';
 
@@ -906,12 +907,142 @@ export class FlowUpscaleDownloaderSubservice {
     }
   }
 
+  normalizeAsbUrlToMasterS0(rawUrl: string): string {
+    let targetUrl = (rawUrl || '').trim();
+    if (!targetUrl) return '';
+    if (/=s\d+(?:-[a-z0-9_-]+)*/i.test(targetUrl)) {
+      targetUrl = targetUrl.replace(/=s\d+(?:-[a-z0-9_-]+)*(?=[&#?]|$)/i, '=s0');
+    } else if (/=w\d+[^/?&#]*/i.test(targetUrl)) {
+      targetUrl = targetUrl.replace(/=w\d+[^/?&#]*(?=[&#?]|$)/i, '=s0');
+    } else if (/\/asb\//i.test(targetUrl) && !/=s0\b/i.test(targetUrl)) {
+      targetUrl = `${targetUrl}=s0`;
+    }
+    return targetUrl;
+  }
+
+  /**
+   * Resolves the master `=s0` 2K image URL from either:
+   * 1) `flow-editor-history-panel flow-editor-history-step-image` (even when `.hidden` in Edit Mode),
+   * 2) `flow-image-editor img.read-only-image` in View Mode, or
+   * 3) main stage `img[src*="/asb/"]`.
+   */
+  async extractLatestGeneratedMasterUrl(
+    page: Page,
+    prevStepCount?: number,
+  ): Promise<{
+    url: string;
+    source: 'history_panel' | 'read_only_image' | 'stage_img' | 'none';
+  }> {
+    return page
+      .evaluate((prevCount: number) => {
+        const toMasterS0 = (rawUrl: string): string => {
+          let targetUrl = (rawUrl || '').trim();
+          if (!targetUrl) return '';
+          if (/=s\d+(?:-[a-z0-9_-]+)*/i.test(targetUrl)) {
+            targetUrl = targetUrl.replace(/=s\d+(?:-[a-z0-9_-]+)*(?=[&#?]|$)/i, '=s0');
+          } else if (/=w\d+[^/?&#]*/i.test(targetUrl)) {
+            targetUrl = targetUrl.replace(/=w\d+[^/?&#]*(?=[&#?]|$)/i, '=s0');
+          } else if (/\/asb\//i.test(targetUrl) && !/=s0\b/i.test(targetUrl)) {
+            targetUrl = `${targetUrl}=s0`;
+          }
+          return targetUrl;
+        };
+
+        // Priority 1: Scan flow-editor-history-panel even when .hidden (Edit canvas mode)
+        const histPanel = document.querySelector('flow-editor-history-panel');
+        if (histPanel) {
+          const steps = Array.from(
+            histPanel.querySelectorAll('flow-editor-history-step-image'),
+          ).filter((el) => !el.querySelector('flow-error-tile'));
+          if (steps.length > 0) {
+            const promptSteps = steps.filter((el) =>
+              Boolean(el.querySelector('flow-expandable-prompt')),
+            );
+            const selectedPromptStep = promptSteps.find(
+              (el) =>
+                el.classList.contains('selected') ||
+                Boolean(el.querySelector('.selected')) ||
+                Boolean(el.closest('.selected')),
+            );
+            const chosenStep =
+              (prevCount > 0 && steps.length > prevCount
+                ? steps[steps.length - 1]
+                : selectedPromptStep ||
+                  (promptSteps.length > 0
+                    ? steps[0] === promptSteps[0] &&
+                      !promptSteps.includes(steps[steps.length - 1])
+                      ? promptSteps[0]
+                      : promptSteps[promptSteps.length - 1]
+                    : steps[steps.length - 1])) || null;
+
+            if (chosenStep) {
+              const imgEl =
+                (chosenStep.querySelector('img.image[src*="/asb/"]') as HTMLImageElement | null) ||
+                (chosenStep.querySelector('img[data-media-id]') as HTMLImageElement | null) ||
+                (chosenStep.querySelector('img[src*="/asb/"]') as HTMLImageElement | null) ||
+                (chosenStep.querySelector('img') as HTMLImageElement | null);
+              const raw = imgEl ? (imgEl.currentSrc || imgEl.src || '').trim() : '';
+              if (raw && /\/asb\//i.test(raw)) {
+                return {
+                  url: toMasterS0(raw),
+                  source: 'history_panel' as const,
+                };
+              }
+            }
+          }
+        }
+
+        // Priority 2: View-mode read-only image
+        const readOnlyImg = document.querySelector(
+          'flow-image-editor img.read-only-image',
+        ) as HTMLImageElement | null;
+        const readOnlyRaw = readOnlyImg
+          ? (readOnlyImg.currentSrc || readOnlyImg.src || '').trim()
+          : '';
+        if (readOnlyRaw) {
+          return {
+            url: toMasterS0(readOnlyRaw),
+            source: 'read_only_image' as const,
+          };
+        }
+
+        // Priority 3: Any main stage image
+        const stageImg = Array.from(document.querySelectorAll('img')).find((im) => {
+          if (
+            im.closest(
+              'flow-navigation-rail, flow-editor-history-panel, flow-editor-header, .cdk-overlay-container',
+            )
+          ) {
+            return false;
+          }
+          const r = im.getBoundingClientRect();
+          return (
+            r.width >= 180 &&
+            r.height >= 120 &&
+            Boolean(im.currentSrc || im.src)
+          );
+        }) as HTMLImageElement | undefined;
+        const stageRaw = stageImg
+          ? (stageImg.currentSrc || stageImg.src || '').trim()
+          : '';
+        if (stageRaw) {
+          return {
+            url: toMasterS0(stageRaw),
+            source: 'stage_img' as const,
+          };
+        }
+
+        return { url: '', source: 'none' as const };
+      }, prevStepCount ?? 0)
+      .catch(() => ({ url: '', source: 'none' as const }));
+  }
+
   /**
    * 3-layer resilient download for the currently opened /edit/<mediaId> frame:
-   * - Layer 1A (Desktop > 900px): `.header-right-container` or `.selected flow-image-edit-history-hotbar` download button.
-   * - Layer 1B (Compact `.is-mobile` <= 900px): `button[aria-label="Tuỳ chọn khác"]` (`more_vert`) -> `Tải xuống` / `Download`.
-   * - Layer 2 (Authenticated `=s0` stream fallback): after 8s if UI triggers no file, fetch `flow-image-editor img.read-only-image`
-   *   with `credentials: 'include'` inside browser context, verify via `sharp`, and export high-quality JPEG under original filename.
+   * - Priority Direct `=s0`: resolves `flow-editor-history-panel` (even when `.hidden` in `<canvas>` Edit Mode)
+   *   or `img.read-only-image`, converts `=s1600-rw` -> `=s0`, fetches with `credentials: 'include'`, verifies via `sharp`.
+   * - Fallback Layer 1A/1B: Desktop Header / History Hotbar / Mobile `more_vert` download button via `clickAngularMaterialButton`.
+   * - Fallback Layer 2: Authenticated `=s0` fetch retry.
    */
   async downloadCurrentEditorImageMultiLayer(
     page: Page,
@@ -922,6 +1053,8 @@ export class FlowUpscaleDownloaderSubservice {
       require16x9?: boolean;
       skipUiClickForFallbackTest?: boolean;
       uiWaitTimeoutMs?: number;
+      prevStepCount?: number;
+      preferUiDownloadFirst?: boolean;
     },
     ctrl?: FlowTaskController,
     host?: FlowHostCallbacks,
@@ -988,6 +1121,95 @@ export class FlowUpscaleDownloaderSubservice {
       return { ok: true, width: w, height: h };
     };
 
+    const tryDirectS0Fetch = async (): Promise<{
+      ok: boolean;
+      width: number;
+      height: number;
+      reason: string;
+    }> => {
+      const master = await this.extractLatestGeneratedMasterUrl(
+        page,
+        options.prevStepCount,
+      );
+      if (!master.url) {
+        return {
+          ok: false,
+          width: 0,
+          height: 0,
+          reason:
+            'Không tìm thấy URL ảnh trong flow-editor-history-panel hoặc read-only-image',
+        };
+      }
+      const fetched = await page
+        .evaluate(async (targetUrl: string) => {
+          try {
+            const resp = await fetch(targetUrl, { credentials: 'include' });
+            if (!resp.ok) {
+              return {
+                ok: false,
+                b64: '',
+                reason: `HTTP ${resp.status} khi tải ${targetUrl}`,
+              };
+            }
+            const buf = await resp.arrayBuffer();
+            const bytes = new Uint8Array(buf);
+            let binary = '';
+            const chunkSize = 0x8000;
+            for (let i = 0; i < bytes.length; i += chunkSize) {
+              binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+            }
+            return { ok: true, b64: btoa(binary), reason: '' };
+          } catch (err) {
+            return {
+              ok: false,
+              b64: '',
+              reason: err instanceof Error ? err.message : String(err),
+            };
+          }
+        }, master.url)
+        .catch((err) => ({
+          ok: false,
+          b64: '',
+          reason: err instanceof Error ? err.message : String(err),
+        }));
+
+      if (!fetched.ok || !fetched.b64) {
+        return {
+          ok: false,
+          width: 0,
+          height: 0,
+          reason: fetched.reason || 'Không tải được luồng ảnh gốc =s0',
+        };
+      }
+      const rawBuf = Buffer.from(fetched.b64, 'base64');
+      const fin = await finalizeBufferToTargetJpg(rawBuf);
+      if (!fin.ok) {
+        return {
+          ok: false,
+          width: fin.width,
+          height: fin.height,
+          reason: fin.reason || 'Ảnh =s0 không đạt chuẩn kích thước',
+        };
+      }
+      return { ok: true, width: fin.width, height: fin.height, reason: '' };
+    };
+
+    // Fast path in Edit/Canvas mode (or whenever preferUiDownloadFirst is false & not testing slow UI):
+    // fetch directly from history panel's `=s0` master URL (~1s, zero duplicate downloads)
+    if (!options.skipUiClickForFallbackTest && !options.preferUiDownloadFirst) {
+      const directFirst = await tryDirectS0Fetch();
+      if (directFirst.ok) {
+        return {
+          ok: true,
+          savedPath: targetOutPath,
+          savedFileName: targetFileName,
+          width: directFirst.width,
+          height: directFirst.height,
+          layerUsed: 'direct_s0_fetch',
+        };
+      }
+    }
+
     if (!options.skipUiClickForFallbackTest) {
       await this.nav.closeFloatingMenusIfOpen(page);
       if (ctrl && host) {
@@ -1007,22 +1229,51 @@ export class FlowUpscaleDownloaderSubservice {
         ? 'mobile_more_menu'
         : 'desktop_ui';
 
+      const exclusiveTempDir = path.join(
+        saveDir,
+        `.flow_item_dl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      );
+      await fs.promises.mkdir(exclusiveTempDir, { recursive: true });
+
+      const cdpDl = await page
+        .context()
+        .newCDPSession(page)
+        .catch(() => null);
+      if (cdpDl) {
+        await (cdpDl as any)
+          .send('Browser.setDownloadBehavior', {
+            behavior: 'allow',
+            downloadPath: exclusiveTempDir,
+            eventsEnabled: true,
+          })
+          .catch(() => undefined);
+      }
+
+      let pwDownloadStarted = false;
+      let pwDownloadFinished = false;
       let pwDownloadHandled = false;
       const onDownload = (dl: any) => {
         if (pwDownloadHandled) return;
         pwDownloadHandled = true;
+        pwDownloadStarted = true;
         const tempSave = path.join(
-          saveDir,
+          exclusiveTempDir,
           `__tmp_dl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         );
         Promise.resolve(dl.saveAs(tempSave))
           .then(async () => {
             if (fs.existsSync(tempSave)) {
-              downloadedBuf = await fs.promises.readFile(tempSave);
+              const buf = await fs.promises.readFile(tempSave);
+              if (!downloadedBuf && buf.length > 0) {
+                downloadedBuf = buf;
+              }
               await fs.promises.unlink(tempSave).catch(() => undefined);
             }
           })
-          .catch(() => undefined);
+          .catch(() => undefined)
+          .finally(() => {
+            pwDownloadFinished = true;
+          });
       };
       page.on('download', onDownload);
 
@@ -1031,64 +1282,230 @@ export class FlowUpscaleDownloaderSubservice {
         if (isMobileMode) {
           const moreBtn = await this.nav.findMobileMoreOptionsButton(page);
           if (moreBtn && (await moreBtn.isVisible().catch(() => false))) {
-            await moreBtn.click({ force: true, timeout: 3000 }).catch(() => undefined);
+            await clickAngularMaterialButton(page, moreBtn, {
+              verifyCondition: async () =>
+                page
+                  .evaluate(() =>
+                    Boolean(
+                      document.querySelector(
+                        '.cdk-overlay-container flow-menu-item, .cdk-overlay-container .mat-mdc-menu-panel, .cdk-overlay-container [role="menu"]',
+                      ),
+                    ),
+                  )
+                  .catch(() => false),
+              verifyWaitMs: 450,
+              fallbackVerifyWaitMs: 450,
+            });
             await page.waitForTimeout(220);
-            const dlItem = page
-              .locator(
-                '.cdk-overlay-container flow-menu-item, .cdk-overlay-container .mat-mdc-menu-item, .cdk-overlay-container [role="menuitem"], .cdk-overlay-container button',
-              )
-              .filter({ hasText: /Tải xuống|Download/i })
-              .first();
-            if (await dlItem.isVisible().catch(() => false)) {
-              await dlItem.click({ force: true, timeout: 3000 }).catch(() => undefined);
+            const dlItemClick = await clickAngularMaterialButton(
+              page,
+              async (tok) =>
+                page
+                  .evaluate((t) => {
+                    const cleanLabel = (root: Element): string => {
+                      const parts: string[] = [];
+                      const walk = (n: Node) => {
+                        if (n.nodeType === 3) {
+                          if (n.textContent) parts.push(n.textContent);
+                          return;
+                        }
+                        if (n.nodeType !== 1) return;
+                        const el = n as Element;
+                        const tag = el.tagName;
+                        if (
+                          tag === 'MAT-ICON' ||
+                          tag === 'SVG' ||
+                          el.classList.contains('mat-icon') ||
+                          el.classList.contains('google-symbols') ||
+                          el.classList.contains('cdk-visually-hidden') ||
+                          el.classList.contains('mat-mdc-button-touch-target') ||
+                          el.classList.contains('mat-mdc-button-ripple')
+                        ) {
+                          return;
+                        }
+                        el.childNodes.forEach(walk);
+                      };
+                      walk(root);
+                      return parts
+                        .join(' ')
+                        .replace(/[^\p{L}\p{N}\s.:\-/]/gu, ' ')
+                        .replace(/\s+/g, ' ')
+                        .trim();
+                    };
+                    const nodes = Array.from(
+                      document.querySelectorAll(
+                        '.cdk-overlay-container flow-menu-item button, .cdk-overlay-container .mat-mdc-menu-item, .cdk-overlay-container [role="menuitem"], .cdk-overlay-container flow-menu-item, .cdk-overlay-container button',
+                      ),
+                    ) as HTMLElement[];
+                    for (const n of nodes) {
+                      const btn =
+                        (n.closest(
+                          'button, [role="button"], [role="menuitemradio"], [role="menuitem"]',
+                        ) as HTMLElement | null) || n;
+                      const r = btn.getBoundingClientRect();
+                      if (r.width <= 0 || r.height <= 0) continue;
+                      const lbl = cleanLabel(btn);
+                      if (/Tải xuống|Download/i.test(lbl)) {
+                        btn.setAttribute('data-agy-mdc-click', t);
+                        return true;
+                      }
+                    }
+                    return false;
+                  }, tok)
+                  .catch(() => false),
+            );
+            if (dlItemClick.clicked) {
               uiTriggered = true;
             }
           }
         } else {
           const dlBtn = await this.nav.findEditorDownloadButton(page);
           if (dlBtn && (await dlBtn.isVisible().catch(() => false))) {
-            await dlBtn.click({ force: true, timeout: 3000 }).catch(() => undefined);
-            uiTriggered = true;
+            const dlClick = await clickAngularMaterialButton(page, dlBtn);
+            uiTriggered = dlClick.clicked;
           }
         }
 
         if (uiTriggered) {
           await page.waitForTimeout(250);
-          // If a resolution submenu popped up (2K / 4K / 1K / Gốc), prefer targetRes (2K)
-          const resSubOption = page
-            .locator(
-              '.cdk-overlay-container flow-menu-item, .cdk-overlay-container .mat-mdc-menu-item, .cdk-overlay-container [role="menuitem"], .cdk-overlay-container button',
-            )
-            .filter({
-              hasText: new RegExp(
-                `\\b${targetRes}\\b|Kích thước gốc|Original`,
-                'i',
-              ),
-            })
-            .first();
-          if (await resSubOption.isVisible().catch(() => false)) {
-            const exactResOpt = page
-              .locator(
-                '.cdk-overlay-container flow-menu-item, .cdk-overlay-container .mat-mdc-menu-item, .cdk-overlay-container [role="menuitem"], .cdk-overlay-container button',
-              )
-              .filter({ hasText: new RegExp(`\\b${targetRes}\\b`, 'i') })
-              .first();
-            if (await exactResOpt.isVisible().catch(() => false)) {
-              await exactResOpt.click({ force: true, timeout: 2500 }).catch(() => undefined);
-            } else {
-              await resSubOption.click({ force: true, timeout: 2500 }).catch(() => undefined);
-            }
-          }
+          // Chon menu con do phan giai (2K / 4K / 1K / Goc) bang clickAngularMaterialButton
+          await clickAngularMaterialButton(
+            page,
+            async (tok) =>
+              page
+                .evaluate(
+                  ({ resTarget, t }) => {
+                    const cleanLabel = (root: Element): string => {
+                      const parts: string[] = [];
+                      const walk = (n: Node) => {
+                        if (n.nodeType === 3) {
+                          if (n.textContent) parts.push(n.textContent);
+                          return;
+                        }
+                        if (n.nodeType !== 1) return;
+                        const el = n as Element;
+                        const tag = el.tagName;
+                        if (
+                          tag === 'MAT-ICON' ||
+                          tag === 'SVG' ||
+                          el.classList.contains('mat-icon') ||
+                          el.classList.contains('google-symbols') ||
+                          el.classList.contains('cdk-visually-hidden') ||
+                          el.classList.contains('mat-mdc-button-touch-target') ||
+                          el.classList.contains('mat-mdc-button-ripple')
+                        ) {
+                          return;
+                        }
+                        el.childNodes.forEach(walk);
+                      };
+                      walk(root);
+                      return parts
+                        .join(' ')
+                        .replace(/[^\p{L}\p{N}\s.:\-/]/gu, ' ')
+                        .replace(/\s+/g, ' ')
+                        .trim();
+                    };
+                    const nodes = Array.from(
+                      document.querySelectorAll(
+                        '.cdk-overlay-container flow-menu-item button, .cdk-overlay-container .mat-mdc-menu-item, .cdk-overlay-container [role="menuitem"], .cdk-overlay-container flow-menu-item, .cdk-overlay-container button',
+                      ),
+                    ) as HTMLElement[];
+                    const exactRe = new RegExp(`\\b${resTarget}\\b`, 'i');
+                    const fallbackRe = new RegExp(
+                      `\\b${resTarget}\\b|Kích thước gốc|Original`,
+                      'i',
+                    );
+                    let chosen: HTMLElement | null = null;
+                    let fallbackEl: HTMLElement | null = null;
+                    for (const n of nodes) {
+                      const btn =
+                        (n.closest(
+                          'button, [role="button"], [role="menuitemradio"], [role="menuitem"]',
+                        ) as HTMLElement | null) || n;
+                      const r = btn.getBoundingClientRect();
+                      if (r.width <= 0 || r.height <= 0) continue;
+                      const lbl = cleanLabel(btn);
+                      if (exactRe.test(lbl)) {
+                        chosen = btn;
+                        break;
+                      }
+                      if (!fallbackEl && fallbackRe.test(lbl)) {
+                        fallbackEl = btn;
+                      }
+                    }
+                    const targetEl = chosen || fallbackEl;
+                    if (!targetEl) return false;
+                    targetEl.setAttribute('data-agy-mdc-click', t);
+                    return true;
+                  },
+                  { resTarget: targetRes, t: tok },
+                )
+                .catch(() => false),
+          );
 
-          const uiDeadline = Date.now() + (options.uiWaitTimeoutMs ?? 8000);
-          while (Date.now() < uiDeadline) {
+          // Cho Lop 1: neu co .crdownload dang tai hoac pwDownloadStarted, gia han den 60s cho den khi xong
+          const baseWaitMs = options.uiWaitTimeoutMs ?? 12000;
+          let uiDeadline = Date.now() + baseWaitMs;
+          const maxAbsoluteDeadline = Date.now() + 60000;
+          let lastTempSize = -1;
+
+          while (Date.now() < maxAbsoluteDeadline) {
             if (ctrl) await host?.checkPauseOrStop(ctrl);
             if (downloadedBuf) break;
+
+            const entries = fs.readdirSync(exclusiveTempDir, { withFileTypes: true });
+            const activePartial = entries.find(
+              (e) => e.isFile() && /\.(crdownload|part|tmp)$/i.test(e.name),
+            );
+            const completedDisk = entries.find(
+              (e) =>
+                e.isFile() &&
+                !/\.(crdownload|part|tmp)$/i.test(e.name) &&
+                !e.name.startsWith('__tmp_dl_'),
+            );
+
+            if (completedDisk) {
+              const p = path.join(exclusiveTempDir, completedDisk.name);
+              const buf = await fs.promises.readFile(p).catch(() => null);
+              if (buf && buf.length > 0) {
+                downloadedBuf = buf;
+                break;
+              }
+            }
+
+            if (activePartial) {
+              const st = fs.statSync(path.join(exclusiveTempDir, activePartial.name));
+              if (st.size !== lastTempSize) {
+                lastTempSize = st.size;
+              }
+              uiDeadline = Math.max(uiDeadline, Math.min(maxAbsoluteDeadline, Date.now() + 8000));
+            } else if (pwDownloadStarted && !pwDownloadFinished) {
+              uiDeadline = Math.max(uiDeadline, Math.min(maxAbsoluteDeadline, Date.now() + 8000));
+            } else if (Date.now() >= uiDeadline) {
+              break;
+            }
+
             await page.waitForTimeout(200);
           }
         }
       } finally {
         page.off('download', onDownload);
+        if (cdpDl) {
+          if (!downloadedBuf) {
+            // Chan tai tre tu Lop 1 truoc khi sang Lop 2 (chong tao file trung thu 2)
+            await (cdpDl as any)
+              .send('Browser.setDownloadBehavior', { behavior: 'deny' })
+              .catch(() => undefined);
+          } else {
+            await (cdpDl as any)
+              .send('Browser.setDownloadBehavior', { behavior: 'default' })
+              .catch(() => undefined);
+          }
+          await cdpDl.detach().catch(() => undefined);
+        }
+        await fs.promises
+          .rm(exclusiveTempDir, { recursive: true, force: true })
+          .catch(() => undefined);
       }
 
       if (downloadedBuf) {
@@ -1105,98 +1522,30 @@ export class FlowUpscaleDownloaderSubservice {
         }
       }
       await this.nav.closeFloatingMenusIfOpen(page);
+    } else {
+      const cdpDeny = await page
+        .context()
+        .newCDPSession(page)
+        .catch(() => null);
+      if (cdpDeny) {
+        await (cdpDeny as any)
+          .send('Browser.setDownloadBehavior', { behavior: 'deny' })
+          .catch(() => undefined);
+        await cdpDeny.detach().catch(() => undefined);
+      }
     }
 
-    // Layer 2: Authenticated `=s0` fetch directly inside browser session
-    const fetched = await page
-      .evaluate(async () => {
-        const readOnlyImg =
-          (document.querySelector(
-            'flow-image-editor img.read-only-image',
-          ) as HTMLImageElement | null) ||
-          (Array.from(document.querySelectorAll('img')).find((im) => {
-            if (
-              im.closest(
-                'flow-navigation-rail, flow-editor-history-panel, flow-editor-header, .cdk-overlay-container',
-              )
-            ) {
-              return false;
-            }
-            const r = im.getBoundingClientRect();
-            return r.width >= 180 && r.height >= 120 && Boolean(im.currentSrc || im.src);
-          }) as HTMLImageElement | undefined) ||
-          null;
-
-        const rawUrl = readOnlyImg
-          ? (readOnlyImg.currentSrc || readOnlyImg.src || '').trim()
-          : '';
-        if (!rawUrl) {
-          return { ok: false, b64: '', reason: 'Không tìm thấy URL img.read-only-image' };
-        }
-
-        let targetUrl = rawUrl;
-        if (/=s\d+/i.test(targetUrl)) {
-          targetUrl = targetUrl.replace(/=s\d+[^&#?]*/i, '=s0');
-        } else if (/=w\d+-h\d+/i.test(targetUrl)) {
-          targetUrl = targetUrl.replace(/=w\d+-h\d+[^&#?]*/i, '=s0');
-        } else if (/\/asb\//i.test(targetUrl) && !/=s0\b/i.test(targetUrl)) {
-          targetUrl = `${targetUrl}=s0`;
-        }
-
-        try {
-          const resp = await fetch(targetUrl, { credentials: 'include' });
-          if (!resp.ok) {
-            return {
-              ok: false,
-              b64: '',
-              reason: `HTTP ${resp.status} khi tải ${targetUrl}`,
-            };
-          }
-          const buf = await resp.arrayBuffer();
-          const bytes = new Uint8Array(buf);
-          let binary = '';
-          const chunkSize = 0x8000;
-          for (let i = 0; i < bytes.length; i += chunkSize) {
-            binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-          }
-          return { ok: true, b64: btoa(binary), reason: '' };
-        } catch (err) {
-          return {
-            ok: false,
-            b64: '',
-            reason: err instanceof Error ? err.message : String(err),
-          };
-        }
-      })
-      .catch((err) => ({
-        ok: false,
-        b64: '',
-        reason: err instanceof Error ? err.message : String(err),
-      }));
-
-    if (!fetched.ok || !fetched.b64) {
+    // Layer 2: Authenticated `=s0` fetch directly inside browser session (reads hidden history panel too)
+    const directFallback = await tryDirectS0Fetch();
+    if (!directFallback.ok) {
       return {
         ok: false,
         savedPath: '',
         savedFileName: targetFileName,
-        width: 0,
-        height: 0,
-        layerUsed: 'none',
-        reason: fetched.reason || 'Không tải được luồng ảnh gốc =s0',
-      };
-    }
-
-    const rawBuf = Buffer.from(fetched.b64, 'base64');
-    const fin = await finalizeBufferToTargetJpg(rawBuf);
-    if (!fin.ok) {
-      return {
-        ok: false,
-        savedPath: '',
-        savedFileName: targetFileName,
-        width: fin.width,
-        height: fin.height,
+        width: directFallback.width,
+        height: directFallback.height,
         layerUsed: 'direct_s0_fetch',
-        reason: fin.reason,
+        reason: directFallback.reason,
       };
     }
 
@@ -1204,8 +1553,8 @@ export class FlowUpscaleDownloaderSubservice {
       ok: true,
       savedPath: targetOutPath,
       savedFileName: targetFileName,
-      width: fin.width,
-      height: fin.height,
+      width: directFallback.width,
+      height: directFallback.height,
       layerUsed: 'direct_s0_fetch',
     };
   }

@@ -1,4 +1,260 @@
-import { Page } from 'playwright-core';
+import { Locator, Page } from 'playwright-core';
+
+export interface ClickMdcButtonOptions {
+  verifyCondition?: () => Promise<boolean>;
+  verifyWaitMs?: number;
+  fallbackVerifyWaitMs?: number;
+}
+
+/**
+ * Checks whether Angular Material CDK currently renders any visible floating overlay pane.
+ * Never send `Escape` blindly when this returns `false`, or `.base-prompt-box` may close.
+ */
+export async function hasVisibleCdkOverlayPane(page: Page): Promise<boolean> {
+  return page
+    .evaluate(() => {
+      const container = document.querySelector('.cdk-overlay-container');
+      if (!container) return false;
+      const panes = Array.from(
+        container.querySelectorAll(
+          '.cdk-overlay-pane, .settings-content-overlay, .flow-model-picker-panel, .aspect-ratio-menu-panel, [role="menu"], [role="dialog"]',
+        ),
+      ) as HTMLElement[];
+      return panes.some((el) => {
+        const st = window.getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        return (
+          st.display !== 'none' &&
+          st.visibility !== 'hidden' &&
+          parseFloat(st.opacity || '1') > 0 &&
+          r.width > 10 &&
+          r.height > 10
+        );
+      });
+    })
+    .catch(() => false);
+}
+
+/**
+ * Clicks an Angular Material MDC button reliably through `.mat-focus-indicator` and
+ * `.mat-mdc-button-touch-target` overlay spans:
+ * 1) Resolves `.closest('button, [role="button"], [role="menuitemradio"], [role="menuitem"]') || el`
+ * 2) Scrolls into view centered, waits 60ms, computes bounding box, performs real CDP mouse click
+ * 3) If `verifyCondition` fails after 450ms, dispatches pointer/mouse events + `HTMLElement.prototype.click.call(btn)` directly on `<button>`.
+ */
+export async function clickAngularMaterialButton(
+  page: Page,
+  target: string | Locator | ((token: string) => Promise<string | boolean | null>),
+  options?: ClickMdcButtonOptions,
+): Promise<{ clicked: boolean; verified: boolean; usedFallback: boolean }> {
+  const defaultToken = `agy_mdc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  let token = defaultToken;
+  let resolved = false;
+
+  if (typeof target === 'function') {
+    const res = await target(defaultToken).catch(() => null);
+    if (typeof res === 'string' && res.trim()) {
+      token = res.trim();
+      resolved = true;
+    } else if (res === true) {
+      resolved = true;
+    }
+  } else if (typeof target === 'string') {
+    resolved = await page
+      .evaluate(
+        ({ sel, tok }) => {
+          const nodes = Array.from(document.querySelectorAll(sel)) as HTMLElement[];
+          for (const raw of nodes) {
+            const btn =
+              (raw.closest(
+                'button, [role="button"], [role="menuitemradio"], [role="menuitem"]',
+              ) as HTMLElement | null) || raw;
+            const st = window.getComputedStyle(btn);
+            const r = btn.getBoundingClientRect();
+            if (
+              st.display !== 'none' &&
+              st.visibility !== 'hidden' &&
+              r.width > 4 &&
+              r.height > 4
+            ) {
+              btn.setAttribute('data-agy-mdc-click', tok);
+              return true;
+            }
+          }
+          return false;
+        },
+        { sel: target, tok: token },
+      )
+      .catch(() => false);
+  } else {
+    resolved = await target
+      .evaluate((raw, tok) => {
+        const el = raw as HTMLElement;
+        const btn =
+          (el.closest(
+            'button, [role="button"], [role="menuitemradio"], [role="menuitem"]',
+          ) as HTMLElement | null) || el;
+        const r = btn.getBoundingClientRect();
+        if (r.width <= 4 || r.height <= 4) return false;
+        btn.setAttribute('data-agy-mdc-click', tok);
+        return true;
+      }, token)
+      .catch(() => false);
+  }
+
+  if (!resolved) {
+    return { clicked: false, verified: false, usedFallback: false };
+  }
+
+  try {
+    const coords = await page
+      .evaluate((tok) => {
+        const btn = document.querySelector(
+          `[data-agy-mdc-click="${tok}"]`,
+        ) as HTMLElement | null;
+        if (!btn) return null;
+        btn.scrollIntoView({
+          block: 'center',
+          behavior: 'instant' as ScrollBehavior,
+        });
+        return { found: true };
+      }, token)
+      .catch(() => null);
+
+    if (!coords) {
+      return { clicked: false, verified: false, usedFallback: false };
+    }
+
+    await page.waitForTimeout(60);
+
+    const rect = await page
+      .evaluate((tok) => {
+        const btn = document.querySelector(
+          `[data-agy-mdc-click="${tok}"]`,
+        ) as HTMLElement | null;
+        if (!btn) return null;
+        const r = btn.getBoundingClientRect();
+        if (r.width <= 4 || r.height <= 4) return null;
+        return { cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+      }, token)
+      .catch(() => null);
+
+    if (!rect) {
+      return { clicked: false, verified: false, usedFallback: false };
+    }
+
+    await page.mouse.move(rect.cx, rect.cy).catch(() => undefined);
+    await page.waitForTimeout(30);
+    await page.mouse.down().catch(() => undefined);
+    await page.waitForTimeout(55);
+    await page.mouse.up().catch(() => undefined);
+
+    if (!options?.verifyCondition) {
+      return { clicked: true, verified: true, usedFallback: false };
+    }
+
+    const verifyWaitMs = options.verifyWaitMs ?? 450;
+    const deadline1 = Date.now() + verifyWaitMs;
+    while (Date.now() < deadline1) {
+      if (await options.verifyCondition().catch(() => false)) {
+        return { clicked: true, verified: true, usedFallback: false };
+      }
+      await page.waitForTimeout(90);
+    }
+
+    if (await options.verifyCondition().catch(() => false)) {
+      return { clicked: true, verified: true, usedFallback: false };
+    }
+
+    // Fallback: Dispatch native pointer/mouse events + HTMLElement.prototype.click directly on <button>
+    await page
+      .evaluate((tok) => {
+        const btn = document.querySelector(
+          `[data-agy-mdc-click="${tok}"]`,
+        ) as HTMLElement | null;
+        if (!btn) return;
+        const r = btn.getBoundingClientRect();
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        try {
+          btn.dispatchEvent(
+            new PointerEvent('pointerdown', {
+              bubbles: true,
+              cancelable: true,
+              composed: true,
+              isPrimary: true,
+              pointerId: 1,
+              pointerType: 'mouse',
+              button: 0,
+              buttons: 1,
+              clientX: cx,
+              clientY: cy,
+            }),
+          );
+          btn.dispatchEvent(
+            new MouseEvent('mousedown', {
+              bubbles: true,
+              cancelable: true,
+              composed: true,
+              button: 0,
+              buttons: 1,
+              clientX: cx,
+              clientY: cy,
+            }),
+          );
+          btn.dispatchEvent(
+            new PointerEvent('pointerup', {
+              bubbles: true,
+              cancelable: true,
+              composed: true,
+              isPrimary: true,
+              pointerId: 1,
+              pointerType: 'mouse',
+              button: 0,
+              buttons: 0,
+              clientX: cx,
+              clientY: cy,
+            }),
+          );
+          btn.dispatchEvent(
+            new MouseEvent('mouseup', {
+              bubbles: true,
+              cancelable: true,
+              composed: true,
+              button: 0,
+              buttons: 0,
+              clientX: cx,
+              clientY: cy,
+            }),
+          );
+        } catch {
+          // Ignore synthetic event construction limits
+        }
+        HTMLElement.prototype.click.call(btn);
+      }, token)
+      .catch(() => undefined);
+
+    const fallbackWaitMs = options.fallbackVerifyWaitMs ?? 450;
+    const deadline2 = Date.now() + fallbackWaitMs;
+    while (Date.now() < deadline2) {
+      if (await options.verifyCondition().catch(() => false)) {
+        return { clicked: true, verified: true, usedFallback: true };
+      }
+      await page.waitForTimeout(90);
+    }
+
+    const finalCheck = await options.verifyCondition().catch(() => false);
+    return { clicked: true, verified: finalCheck, usedFallback: true };
+  } finally {
+    await page
+      .evaluate((tok) => {
+        document.querySelectorAll(`[data-agy-mdc-click="${tok}"]`).forEach((el) => {
+          el.removeAttribute('data-agy-mdc-click');
+        });
+      }, token)
+      .catch(() => undefined);
+  }
+}
 
 export type FlowCanonicalModelId =
   | 'nano_banana_3'
@@ -295,12 +551,48 @@ export async function ensureBanana3SettingsConfigured(
   const readTriggerSummary = async (): Promise<{
     found: boolean;
     summaryText: string;
+    summaryIcons: string[];
+    hasCropOriginalIcon: boolean;
   }> => {
     return page
       .evaluate(() => {
+        const cleanLabel = (root: Element): string => {
+          const parts: string[] = [];
+          const walk = (n: Node) => {
+            if (n.nodeType === 3) {
+              if (n.textContent) parts.push(n.textContent);
+              return;
+            }
+            if (n.nodeType !== 1) return;
+            const el = n as Element;
+            const tag = el.tagName;
+            if (
+              tag === 'MAT-ICON' ||
+              tag === 'SVG' ||
+              el.classList.contains('mat-icon') ||
+              el.classList.contains('google-symbols') ||
+              el.classList.contains('google-material-icons') ||
+              el.classList.contains('cdk-visually-hidden') ||
+              el.classList.contains('mat-mdc-button-touch-target') ||
+              el.classList.contains('mat-mdc-button-ripple')
+            ) {
+              return;
+            }
+            el.childNodes.forEach(walk);
+          };
+          walk(root);
+          return parts
+            .join(' ')
+            .replace(/[^\p{L}\p{N}\s.:\-/]/gu, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        };
+
         const selectors = [
+          'div.base-prompt-box button.settings-trigger-button',
           'flow-base-prompt-box button.settings-trigger-button',
           'flow-edit-image-prompt-box button.settings-trigger-button',
+          'flow-stage-edit-image-prompt-box button.settings-trigger-button',
           'button[aria-label="Điều kiện kích hoạt cài đặt"]',
           'button[aria-label="Settings trigger"]',
         ];
@@ -312,12 +604,33 @@ export async function ensureBanana3SettingsConfigured(
           const summaryEl =
             (btn.querySelector('.settings-summary') as HTMLElement | null) ||
             btn;
-          const txt = (summaryEl.innerText || summaryEl.textContent || '').trim();
-          return { found: true, summaryText: txt };
+          const summaryText = cleanLabel(summaryEl);
+          const summaryIcons = Array.from(
+            summaryEl.querySelectorAll('mat-icon, .mat-icon, .google-symbols'),
+          )
+            .map((m) => (m.textContent || '').trim().toLowerCase())
+            .filter(Boolean);
+          const hasCropOriginalIcon = summaryIcons.includes('crop_original');
+          return {
+            found: true,
+            summaryText,
+            summaryIcons,
+            hasCropOriginalIcon,
+          };
         }
-        return { found: false, summaryText: '' };
+        return {
+          found: false,
+          summaryText: '',
+          summaryIcons: [] as string[],
+          hasCropOriginalIcon: false,
+        };
       })
-      .catch(() => ({ found: false, summaryText: '' }));
+      .catch(() => ({
+        found: false,
+        summaryText: '',
+        summaryIcons: [] as string[],
+        hasCropOriginalIcon: false,
+      }));
   };
 
   const triggerInfo = await readTriggerSummary();
@@ -342,20 +655,21 @@ export async function ensureBanana3SettingsConfigured(
     };
   }
 
-  // Fast-path cache check: only skip opening when cache matches AND summary visibly confirms settings
+  // Fast-path cache check: NEVER skip when summary still shows `crop_original` while targeting non-original ratio (e.g. 16:9)
   const cache = options.sessionConfiguredCache;
   if (
     cache?.configured &&
     matchesTargetModel(cache.model, requestedModel) &&
     cache.aspectRatio === targetRatio &&
     cache.resolution === targetRes &&
-    cache.thinkingLevel === targetThinking
+    cache.thinkingLevel === targetThinking &&
+    (!enforceRatio || wantOriginal || !triggerInfo.hasCropOriginalIcon)
   ) {
     const cleanSummary = normalizePopoverText(triggerInfo.summaryText);
     const summaryModelOk = matchesTargetModel(cleanSummary, requestedModel);
-    const summaryHasOriginal = /(?:^|[\s(])(gốc|original)(?:[\s)]|$)/i.test(
-      cleanSummary,
-    );
+    const summaryHasOriginal =
+      triggerInfo.hasCropOriginalIcon ||
+      /(?:^|[\s(])(gốc|original)(?:[\s)]|$)/i.test(cleanSummary);
     const summaryRatioOk = !enforceRatio
       ? true
       : wantOriginal
@@ -388,92 +702,101 @@ export async function ensureBanana3SettingsConfigured(
     }
   }
 
+  const isSettingsOverlayOpen = async (): Promise<boolean> => {
+    return page
+      .evaluate(() => {
+        const candidates = Array.from(
+          document.querySelectorAll(
+            '.cdk-overlay-container .settings-content-overlay, .cdk-overlay-container [role="dialog"], .cdk-overlay-container .cdk-overlay-pane',
+          ),
+        ) as HTMLElement[];
+        return candidates.some((el) => {
+          const st = window.getComputedStyle(el);
+          const r = el.getBoundingClientRect();
+          if (
+            st.display === 'none' ||
+            st.visibility === 'hidden' ||
+            r.width <= 50 ||
+            r.height <= 50
+          ) {
+            return false;
+          }
+          if (el.classList.contains('settings-content-overlay')) return true;
+          return Boolean(
+            el.querySelector(
+              'button, flow-toggles, .mat-button-toggle-button, mat-button-toggle',
+            ),
+          );
+        });
+      })
+      .catch(() => false);
+  };
+
   const clickSettingsTrigger = async (): Promise<boolean> => {
-    const overlayVisible = await page
-      .evaluate(() => {
-        const ov = document.querySelector(
-          '.cdk-overlay-container .settings-content-overlay',
-        ) as HTMLElement | null;
-        if (!ov) return false;
-        const r = ov.getBoundingClientRect();
-        return r.width > 50 && r.height > 50;
-      })
-      .catch(() => false);
-    if (overlayVisible) return true;
+    if (await isSettingsOverlayOpen()) return true;
 
-    const clicked = await page
-      .evaluate(() => {
-        const selectors = [
-          'flow-base-prompt-box button.settings-trigger-button',
-          'flow-edit-image-prompt-box button.settings-trigger-button',
-          'button[aria-label="Điều kiện kích hoạt cài đặt"]',
-          'button[aria-label="Settings trigger"]',
-        ];
-        for (const sel of selectors) {
-          const btn = document.querySelector(sel) as HTMLElement | null;
-          if (!btn) continue;
-          const r = btn.getBoundingClientRect();
-          if (r.width <= 0 || r.height <= 0) continue;
-          btn.click();
-          return true;
-        }
-        return false;
-      })
-      .catch(() => false);
+    const triggerSelectors = [
+      'div.base-prompt-box button.settings-trigger-button',
+      'flow-base-prompt-box button.settings-trigger-button',
+      'flow-edit-image-prompt-box button.settings-trigger-button',
+      'flow-stage-edit-image-prompt-box button.settings-trigger-button',
+      'button[aria-label="Điều kiện kích hoạt cài đặt"]',
+      'button[aria-label="Settings trigger"]',
+    ].join(', ');
 
-    if (!clicked) return false;
+    const res = await clickAngularMaterialButton(page, triggerSelectors, {
+      verifyCondition: isSettingsOverlayOpen,
+      verifyWaitMs: 650,
+      fallbackVerifyWaitMs: 650,
+    });
+    if (res.verified) return true;
 
-    for (let i = 0; i < 15; i++) {
-      const opened = await page
-        .evaluate(() => {
-          const ov = document.querySelector(
-            '.cdk-overlay-container .settings-content-overlay, .cdk-overlay-container [role="dialog"]',
-          ) as HTMLElement | null;
-          if (!ov) return false;
-          const r = ov.getBoundingClientRect();
-          return r.width > 50 && r.height > 50;
-        })
-        .catch(() => false);
-      if (opened) return true;
+    for (let i = 0; i < 10; i++) {
+      if (await isSettingsOverlayOpen()) return true;
       await page.waitForTimeout(100);
     }
     return false;
   };
 
   const closeOverlayCleanly = async (): Promise<void> => {
-    for (let i = 0; i < 3; i++) {
-      const stillOpen = await page
-        .evaluate(() => {
-          const nodes = Array.from(
-            document.querySelectorAll(
-              '.cdk-overlay-container .settings-content-overlay, .cdk-overlay-container .flow-model-picker-panel, .cdk-overlay-container .aspect-ratio-menu-panel, .cdk-overlay-container [role="menu"]',
-            ),
-          ) as HTMLElement[];
-          return nodes.some((el) => {
-            const st = window.getComputedStyle(el);
-            const r = el.getBoundingClientRect();
-            return (
-              st.display !== 'none' &&
-              st.visibility !== 'hidden' &&
-              r.width > 0 &&
-              r.height > 0
-            );
-          });
-        })
-        .catch(() => false);
-      if (!stillOpen) return;
-      await page.keyboard.press('Escape').catch(() => undefined);
-      await page.waitForTimeout(140);
+    // Strictly never press Escape when no `.cdk-overlay-pane` is open (avoid collapsing `.base-prompt-box`)
+    if (!(await hasVisibleCdkOverlayPane(page))) {
+      return;
     }
+
     await page
       .evaluate(() => {
         const bd = document.querySelector(
-          '.cdk-overlay-container .cdk-overlay-backdrop, .cdk-overlay-backdrop',
+          '.cdk-overlay-container .cdk-overlay-backdrop.cdk-overlay-backdrop-showing, .cdk-overlay-container .cdk-overlay-backdrop, .cdk-overlay-backdrop.cdk-overlay-backdrop-showing, .cdk-overlay-backdrop',
         ) as HTMLElement | null;
         if (bd) bd.click();
       })
       .catch(() => undefined);
-    await page.waitForTimeout(120);
+    await page.waitForTimeout(180);
+
+    if (!(await hasVisibleCdkOverlayPane(page))) {
+      return;
+    }
+
+    // Re-click settings-trigger-button to toggle overlay off without sending Escape
+    const triggerSelectors = [
+      'div.base-prompt-box button.settings-trigger-button',
+      'flow-base-prompt-box button.settings-trigger-button',
+      'flow-edit-image-prompt-box button.settings-trigger-button',
+      'button[aria-label="Điều kiện kích hoạt cài đặt"]',
+      'button[aria-label="Settings trigger"]',
+    ].join(', ');
+    await clickAngularMaterialButton(page, triggerSelectors, {
+      verifyCondition: async () => !(await hasVisibleCdkOverlayPane(page)),
+      verifyWaitMs: 350,
+      fallbackVerifyWaitMs: 350,
+    });
+    await page.waitForTimeout(160);
+
+    if (await hasVisibleCdkOverlayPane(page)) {
+      await page.keyboard.press('Escape').catch(() => undefined);
+      await page.waitForTimeout(150);
+    }
   };
 
   const opened = await clickSettingsTrigger();
@@ -498,7 +821,7 @@ export async function ensureBanana3SettingsConfigured(
     };
   }
 
-  // 1. Model Selection (`Nano Banana 3` default, fallback 2.1 -> Pro if unavailable)
+  // 1. Model Selection (`Nano Banana 3` default, fallback `Nano Banana 2.1` -> `Nano Banana Pro`)
   let modelChanged = false;
   let modelConfirmed = false;
   let effectiveModelLabel = requestedModel;
@@ -513,6 +836,37 @@ export async function ensureBanana3SettingsConfigured(
   const readCurrentModelTriggerText = async (): Promise<string> => {
     return page
       .evaluate(() => {
+        const cleanLabel = (root: Element): string => {
+          const parts: string[] = [];
+          const walk = (n: Node) => {
+            if (n.nodeType === 3) {
+              if (n.textContent) parts.push(n.textContent);
+              return;
+            }
+            if (n.nodeType !== 1) return;
+            const el = n as Element;
+            const tag = el.tagName;
+            if (
+              tag === 'MAT-ICON' ||
+              tag === 'SVG' ||
+              el.classList.contains('mat-icon') ||
+              el.classList.contains('google-symbols') ||
+              el.classList.contains('google-material-icons') ||
+              el.classList.contains('cdk-visually-hidden') ||
+              el.classList.contains('mat-mdc-button-touch-target') ||
+              el.classList.contains('mat-mdc-button-ripple')
+            ) {
+              return;
+            }
+            el.childNodes.forEach(walk);
+          };
+          walk(root);
+          return parts
+            .join(' ')
+            .replace(/[^\p{L}\p{N}\s.:\-/]/gu, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        };
         const overlay =
           document.querySelector('.cdk-overlay-container .settings-content-overlay') ||
           document.querySelector('.cdk-overlay-container');
@@ -523,7 +877,7 @@ export async function ensureBanana3SettingsConfigured(
         for (const b of btns) {
           const r = b.getBoundingClientRect();
           if (r.width <= 0 || r.height <= 0) continue;
-          const txt = (b.innerText || b.textContent || '').trim();
+          const txt = cleanLabel(b);
           if (/Nano\s*Banana|Imagen/i.test(txt)) {
             return txt;
           }
@@ -533,111 +887,214 @@ export async function ensureBanana3SettingsConfigured(
       .catch(() => '');
   };
 
+  const isModelMenuOpen = async (): Promise<boolean> => {
+    return page
+      .evaluate(() => {
+        const p =
+          document.querySelector(
+            '.cdk-overlay-container .flow-model-picker-panel',
+          ) ||
+          Array.from(
+            document.querySelectorAll(
+              '.cdk-overlay-container .mat-mdc-menu-panel, .cdk-overlay-container [role="menu"]',
+            ),
+          ).find((el) => /Nano\s*Banana|Imagen/i.test(el.textContent || ''));
+        if (!p) return false;
+        const r = (p as HTMLElement).getBoundingClientRect();
+        return r.width > 40 && r.height > 30;
+      })
+      .catch(() => false);
+  };
+
   const initialModelTrig = await readCurrentModelTriggerText();
   if (initialModelTrig && matchesTargetModel(initialModelTrig, requestedModel)) {
     modelConfirmed = true;
     effectiveModelLabel =
       normalizePopoverText(initialModelTrig) || requestedModel;
   } else {
-    const clickedModelTrig = await page
-      .evaluate(() => {
-        const overlay =
-          document.querySelector('.cdk-overlay-container .settings-content-overlay') ||
-          document.querySelector('.cdk-overlay-container');
-        if (!overlay) return false;
-        const btns = Array.from(
-          overlay.querySelectorAll('button, [role="button"], [role="combobox"]'),
-        ) as HTMLElement[];
-        for (const b of btns) {
-          const r = b.getBoundingClientRect();
-          if (r.width <= 0 || r.height <= 0) continue;
-          const txt = (b.innerText || b.textContent || '').trim();
-          if (/Nano\s*Banana|Imagen/i.test(txt)) {
-            b.click();
-            return true;
-          }
-        }
-        return false;
-      })
-      .catch(() => false);
-
-    if (clickedModelTrig) {
-      await page.waitForTimeout(180);
-      const picked = await page
-        .evaluate((priorityList: string[]) => {
-          const norm = (s: string) =>
-            String(s || '')
+    const modelTrigClick = await clickAngularMaterialButton(
+      page,
+      async (tok) =>
+        page.evaluate((t) => {
+          const cleanLabel = (root: Element): string => {
+            const parts: string[] = [];
+            const walk = (n: Node) => {
+              if (n.nodeType === 3) {
+                if (n.textContent) parts.push(n.textContent);
+                return;
+              }
+              if (n.nodeType !== 1) return;
+              const el = n as Element;
+              const tag = el.tagName;
+              if (
+                tag === 'MAT-ICON' ||
+                tag === 'SVG' ||
+                el.classList.contains('mat-icon') ||
+                el.classList.contains('google-symbols') ||
+                el.classList.contains('google-material-icons') ||
+                el.classList.contains('cdk-visually-hidden') ||
+                el.classList.contains('mat-mdc-button-touch-target') ||
+                el.classList.contains('mat-mdc-button-ripple')
+              ) {
+                return;
+              }
+              el.childNodes.forEach(walk);
+            };
+            walk(root);
+            return parts
+              .join(' ')
               .replace(/[^\p{L}\p{N}\s.:\-/]/gu, ' ')
-              .replace(
-                /\b(keyboard_arrow_down|arrow_drop_down|arrow_drop_up|expand_more|expand_less|check|crop|crop_original|aspect_ratio|photo_size_select_large|crop_landscape|crop_portrait|crop_square|tune|settings)\b/gi,
-                ' ',
-              )
               .replace(/\s+/g, ' ')
               .trim();
-
-          const panel =
-            document.querySelector(
-              '.cdk-overlay-container .flow-model-picker-panel.mat-mdc-menu-panel',
-            ) ||
-            document.querySelector(
-              '.cdk-overlay-container .flow-model-picker-panel',
-            ) ||
-            document.querySelector('.cdk-overlay-container [role="menu"]');
-          if (!panel) return { picked: false, label: '' };
-
-          const items = Array.from(
-            panel.querySelectorAll(
-              'flow-menu-item, .mat-mdc-menu-item, [role="menuitem"], [role="option"], button',
-            ),
-          ) as HTMLElement[];
-
-          const matchModel = (actualRaw: string, target: string): boolean => {
-            const a = norm(actualRaw).toLowerCase();
-            const t = norm(target).toLowerCase();
-            if (!a || !t) return false;
-            if (/\bnano\s*banana\s*3\b/i.test(t)) {
-              return /\bnano\s*banana\s*3\b/i.test(a);
-            }
-            if (/\bnano\s*banana\s*2\s*lite\b/i.test(t)) {
-              return /\bnano\s*banana\s*2\s*lite\b/i.test(a);
-            }
-            if (/\bnano\s*banana\s*2\.1\b/i.test(t)) {
-              return /\bnano\s*banana\s*2\.1\b/i.test(a);
-            }
-            if (/\bnano\s*banana\s*pro\b/i.test(t)) {
-              return /\bnano\s*banana\s*pro\b/i.test(a);
-            }
-            return a.includes(t);
           };
-
-          for (const candidateModel of priorityList) {
-            for (const item of items) {
-              const r = item.getBoundingClientRect();
-              if (r.width <= 0 || r.height <= 0) continue;
-              if (
-                (item as HTMLButtonElement).disabled ||
-                item.getAttribute('aria-disabled') === 'true'
-              ) {
-                continue;
-              }
-              const labelEl = item.querySelector('.label') as HTMLElement | null;
-              const rawTxt =
-                (labelEl?.innerText || labelEl?.textContent || '').trim() ||
-                (item.innerText || item.textContent || '').trim();
-              if (matchModel(rawTxt, candidateModel)) {
-                item.click();
-                return { picked: true, label: norm(rawTxt) };
-              }
+          const overlay =
+            document.querySelector('.cdk-overlay-container .settings-content-overlay') ||
+            document.querySelector('.cdk-overlay-container');
+          if (!overlay) return false;
+          const btns = Array.from(
+            overlay.querySelectorAll('button, [role="button"], [role="combobox"]'),
+          ) as HTMLElement[];
+          for (const b of btns) {
+            const r = b.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) continue;
+            if (/Nano\s*Banana|Imagen/i.test(cleanLabel(b))) {
+              const btn =
+                (b.closest('button, [role="button"]') as HTMLElement | null) || b;
+              btn.setAttribute('data-agy-mdc-click', t);
+              return true;
             }
           }
-          return { picked: false, label: '' };
-        }, modelPriority)
-        .catch(() => ({ picked: false, label: '' }));
+          return false;
+        }, tok),
+      {
+        verifyCondition: isModelMenuOpen,
+        verifyWaitMs: 500,
+        fallbackVerifyWaitMs: 500,
+      },
+    );
 
-      if (picked.picked) {
+    if (modelTrigClick.clicked) {
+      let pickedLabel = '';
+      const optClick = await clickAngularMaterialButton(
+        page,
+        async (tok) => {
+          const res = await page
+            .evaluate(
+              ({ priorityList, t }) => {
+                const cleanLabel = (root: Element): string => {
+                  const parts: string[] = [];
+                  const walk = (n: Node) => {
+                    if (n.nodeType === 3) {
+                      if (n.textContent) parts.push(n.textContent);
+                      return;
+                    }
+                    if (n.nodeType !== 1) return;
+                    const el = n as Element;
+                    const tag = el.tagName;
+                    if (
+                      tag === 'MAT-ICON' ||
+                      tag === 'SVG' ||
+                      el.classList.contains('mat-icon') ||
+                      el.classList.contains('google-symbols') ||
+                      el.classList.contains('google-material-icons') ||
+                      el.classList.contains('cdk-visually-hidden') ||
+                      el.classList.contains('mat-mdc-button-touch-target') ||
+                      el.classList.contains('mat-mdc-button-ripple')
+                    ) {
+                      return;
+                    }
+                    el.childNodes.forEach(walk);
+                  };
+                  walk(root);
+                  return parts
+                    .join(' ')
+                    .replace(/[^\p{L}\p{N}\s.:\-/]/gu, ' ')
+                    .replace(/\s+/g, ' ')
+                    .trim();
+                };
+
+                const panel =
+                  document.querySelector(
+                    '.cdk-overlay-container .flow-model-picker-panel.mat-mdc-menu-panel',
+                  ) ||
+                  document.querySelector(
+                    '.cdk-overlay-container .flow-model-picker-panel',
+                  ) ||
+                  Array.from(
+                    document.querySelectorAll(
+                      '.cdk-overlay-container .mat-mdc-menu-panel, .cdk-overlay-container [role="menu"]',
+                    ),
+                  ).find((el) => /Nano\s*Banana|Imagen/i.test(el.textContent || ''));
+                if (!panel) return { found: false, label: '' };
+
+                const items = Array.from(
+                  panel.querySelectorAll(
+                    'flow-menu-item button, button[role="menuitemradio"], button[role="menuitem"], .mat-mdc-menu-item, [role="menuitemradio"], [role="menuitem"], [role="option"], flow-menu-item, button',
+                  ),
+                ) as HTMLElement[];
+
+                const matchModel = (actualRaw: string, target: string): boolean => {
+                  const a = actualRaw.toLowerCase();
+                  const tStr = target.toLowerCase();
+                  if (!a || !tStr) return false;
+                  if (/\bnano\s*banana\s*3\b/i.test(tStr)) {
+                    return /\bnano\s*banana\s*3\b/i.test(a);
+                  }
+                  if (/\bnano\s*banana\s*2\s*lite\b/i.test(tStr)) {
+                    return /\bnano\s*banana\s*2\s*lite\b/i.test(a);
+                  }
+                  if (/\bnano\s*banana\s*2\.1\b/i.test(tStr)) {
+                    return /\bnano\s*banana\s*2\.1\b/i.test(a);
+                  }
+                  if (/\bnano\s*banana\s*pro\b/i.test(tStr)) {
+                    return /\bnano\s*banana\s*pro\b/i.test(a);
+                  }
+                  return a.includes(tStr);
+                };
+
+                for (const candidateModel of priorityList) {
+                  for (const item of items) {
+                    const btn =
+                      (item.closest(
+                        'button, [role="menuitemradio"], [role="menuitem"]',
+                      ) as HTMLElement | null) || item;
+                    const r = btn.getBoundingClientRect();
+                    if (r.width <= 0 || r.height <= 0) continue;
+                    if (
+                      (btn as HTMLButtonElement).disabled ||
+                      btn.getAttribute('aria-disabled') === 'true'
+                    ) {
+                      continue;
+                    }
+                    const labelEl =
+                      (btn.querySelector('.item-text .label') as HTMLElement | null) ||
+                      (btn.querySelector('.label') as HTMLElement | null);
+                    const rawTxt = labelEl ? cleanLabel(labelEl) : cleanLabel(btn);
+                    if (matchModel(rawTxt, candidateModel)) {
+                      btn.setAttribute('data-agy-mdc-click', t);
+                      return { found: true, label: rawTxt };
+                    }
+                  }
+                }
+                return { found: false, label: '' };
+              },
+              { priorityList: modelPriority, t: tok },
+            )
+            .catch(() => ({ found: false, label: '' }));
+          pickedLabel = res.label;
+          return res.found;
+        },
+        {
+          verifyCondition: async () => !(await isModelMenuOpen()),
+          verifyWaitMs: 450,
+          fallbackVerifyWaitMs: 450,
+        },
+      );
+
+      if (optClick.clicked) {
         modelChanged = true;
         modelConfirmed = true;
-        effectiveModelLabel = picked.label || requestedModel;
+        effectiveModelLabel = pickedLabel || requestedModel;
         if (!matchesTargetModel(effectiveModelLabel, requestedModel)) {
           options.onLog?.(
             'warn',
@@ -649,271 +1106,740 @@ export async function ensureBanana3SettingsConfigured(
     }
   }
 
-  // Ensure settings-content-overlay is open for ratio, resolution, and thinking level
-  await clickSettingsTrigger();
+  // Wait up to 600ms for model picker panel to finish closing before Aspect Ratio phase
+  const pickerCloseDeadline = Date.now() + 600;
+  while (Date.now() < pickerCloseDeadline) {
+    if (!(await isModelMenuOpen())) break;
+    await page.waitForTimeout(80);
+  }
 
-  // 2. Aspect Ratio (`Gốc` -> `16:9 Màn hình rộng`)
+  // 2. Independent Aspect Ratio Phase (`Gốc` / `crop_original` -> `16:9 Màn hình rộng`, up to 3 attempts)
   let ratioConfirmed = false;
   let ratioPrevLabel = '';
 
   const inspectRatioTrigger = async (): Promise<{
     found: boolean;
     text: string;
+    hasCropOriginal: boolean;
+    hasAspectIcon: boolean;
   }> => {
     return page
       .evaluate(() => {
+        const cleanLabel = (root: Element): string => {
+          const parts: string[] = [];
+          const walk = (n: Node) => {
+            if (n.nodeType === 3) {
+              if (n.textContent) parts.push(n.textContent);
+              return;
+            }
+            if (n.nodeType !== 1) return;
+            const el = n as Element;
+            const tag = el.tagName;
+            if (
+              tag === 'MAT-ICON' ||
+              tag === 'SVG' ||
+              el.classList.contains('mat-icon') ||
+              el.classList.contains('google-symbols') ||
+              el.classList.contains('google-material-icons') ||
+              el.classList.contains('cdk-visually-hidden') ||
+              el.classList.contains('mat-mdc-button-touch-target') ||
+              el.classList.contains('mat-mdc-button-ripple')
+            ) {
+              return;
+            }
+            el.childNodes.forEach(walk);
+          };
+          walk(root);
+          return parts
+            .join(' ')
+            .replace(/[^\p{L}\p{N}\s.:\-/]/gu, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        };
         const overlay =
           document.querySelector('.cdk-overlay-container .settings-content-overlay') ||
           document.querySelector('.cdk-overlay-container');
-        if (!overlay) return { found: false, text: '' };
+        if (!overlay) {
+          return { found: false, text: '', hasCropOriginal: false, hasAspectIcon: false };
+        }
         const btns = Array.from(
-          overlay.querySelectorAll('button, [role="button"], [role="combobox"]'),
+          overlay.querySelectorAll(
+            'button, [role="button"], [role="combobox"], .mat-mdc-menu-trigger',
+          ),
         ) as HTMLElement[];
         for (const b of btns) {
           const r = b.getBoundingClientRect();
           if (r.width <= 0 || r.height <= 0) continue;
-          const txt = (b.innerText || b.textContent || '').trim();
+          const txt = cleanLabel(b);
           if (/Nano\s*Banana|Imagen/i.test(txt)) continue;
           if (/^(1K|2K|Thấp|Trung bình|Cao|Low|Medium|High)$/i.test(txt)) {
             continue;
           }
-          const icons = Array.from(b.querySelectorAll('mat-icon'))
+          const icons = Array.from(
+            b.querySelectorAll('mat-icon, .mat-icon, .google-symbols'),
+          )
             .map((m) => (m.textContent || '').trim().toLowerCase())
             .join(' ');
-          if (
-            /\b(crop_original|crop_landscape|crop_portrait|crop_square|aspect_ratio|crop)\b/.test(
+          const hasAspectIcon = Boolean(b.querySelector('flow-aspect-ratio-icon'));
+          const hasCropOriginal = /\bcrop_original\b/.test(icons);
+          const hasRatioIconLigature =
+            /\b(crop_original|image|aspect_ratio|crop_16_9|crop_landscape|crop_portrait|crop_square|crop)\b/.test(
               icons,
-            ) ||
-            /(gốc|original|\d{1,2}:\d{1,2}|màn hình rộng|widescreen)/i.test(txt)
+            );
+          const exactRatioLabelRe =
+            /^(Gốc|Original|16:9|9:16|4:3|3:2|1:1|21:9|8:1|1:8|4:1|1:4|2:3|3:4|4:5|5:4)$/i;
+          if (
+            hasCropOriginal ||
+            hasAspectIcon ||
+            hasRatioIconLigature ||
+            exactRatioLabelRe.test(txt) ||
+            /(gốc|original|\d{1,2}:\d{1,2}|màn hình rộng|widescreen|toàn cảnh|điện ảnh|chân dung|ảnh|tv|in|áp phích|tin bài)/i.test(
+              txt,
+            )
           ) {
-            return { found: true, text: txt };
+            return {
+              found: true,
+              text: txt || (hasCropOriginal ? 'Gốc' : ''),
+              hasCropOriginal,
+              hasAspectIcon,
+            };
           }
         }
-        return { found: false, text: '' };
+        return { found: false, text: '', hasCropOriginal: false, hasAspectIcon: false };
       })
-      .catch(() => ({ found: false, text: '' }));
+      .catch(() => ({
+        found: false,
+        text: '',
+        hasCropOriginal: false,
+        hasAspectIcon: false,
+      }));
+  };
+
+  const isAspectRatioMenuOpen = async (): Promise<boolean> => {
+    return page
+      .evaluate(() => {
+        const panel =
+          document.querySelector(
+            '.cdk-overlay-container .aspect-ratio-menu-panel.mat-mdc-menu-panel',
+          ) ||
+          document.querySelector(
+            '.cdk-overlay-container .aspect-ratio-menu-panel',
+          ) ||
+          Array.from(
+            document.querySelectorAll(
+              '.cdk-overlay-container .mat-mdc-menu-panel, .cdk-overlay-container [role="menu"]',
+            ),
+          ).find((el) =>
+            Boolean(
+              el.querySelector(
+                'flow-menu-item button[role="menuitemradio"], flow-aspect-ratio-icon',
+              ),
+            ) ||
+            /\b16:9\b|Màn hình rộng|Widescreen/i.test(el.textContent || ''),
+          );
+        if (!panel) return false;
+        const r = (panel as HTMLElement).getBoundingClientRect();
+        return r.width > 40 && r.height > 30;
+      })
+      .catch(() => false);
   };
 
   if (!enforceRatio) {
     ratioConfirmed = true;
   } else {
-    const ratioTrig = await inspectRatioTrigger();
-    ratioPrevLabel = normalizePopoverText(ratioTrig.text) || 'Gốc';
-    if (ratioTrig.found && matchesTargetAspectRatio(ratioTrig.text, targetRatio)) {
-      ratioConfirmed = true;
-    } else if (ratioTrig.found) {
-      await page
-        .evaluate(() => {
-          const overlay =
-            document.querySelector(
-              '.cdk-overlay-container .settings-content-overlay',
-            ) || document.querySelector('.cdk-overlay-container');
-          if (!overlay) return;
-          const btns = Array.from(
-            overlay.querySelectorAll('button, [role="button"], [role="combobox"]'),
-          ) as HTMLElement[];
-          for (const b of btns) {
-            const r = b.getBoundingClientRect();
-            if (r.width <= 0 || r.height <= 0) continue;
-            const txt = (b.innerText || b.textContent || '').trim();
-            if (/Nano\s*Banana|Imagen/i.test(txt)) continue;
-            if (/^(1K|2K|Thấp|Trung bình|Cao|Low|Medium|High)$/i.test(txt)) {
-              continue;
-            }
-            const icons = Array.from(b.querySelectorAll('mat-icon'))
-              .map((m) => (m.textContent || '').trim().toLowerCase())
-              .join(' ');
-            if (
-              /\b(crop_original|crop_landscape|crop_portrait|crop_square|aspect_ratio|crop)\b/.test(
-                icons,
-              ) ||
-              /(gốc|original|\d{1,2}:\d{1,2}|màn hình rộng|widescreen)/i.test(
-                txt,
-              )
-            ) {
-              b.click();
-              return;
-            }
-          }
-        })
-        .catch(() => undefined);
+    const preTriggerCheck = await readTriggerSummary();
+    ratioPrevLabel = normalizePopoverText(preTriggerCheck.summaryText) || 'Gốc';
 
-      await page.waitForTimeout(180);
+    const summaryAlreadyTarget =
+      !wantOriginal &&
+      !preTriggerCheck.hasCropOriginalIcon &&
+      !/\b(gốc|original)\b/i.test(preTriggerCheck.summaryText) &&
+      matchesTargetAspectRatio(preTriggerCheck.summaryText, targetRatio);
 
-      const ratioClicked = await page
-        .evaluate((target) => {
-          const norm = (s: string) =>
-            String(s || '')
-              .replace(/[^\p{L}\p{N}\s.:\-/]/gu, ' ')
-              .replace(
-                /\b(keyboard_arrow_down|arrow_drop_down|arrow_drop_up|expand_more|expand_less|check|crop|crop_original|aspect_ratio|photo_size_select_large|crop_landscape|crop_portrait|crop_square)\b/gi,
-                ' ',
-              )
-              .replace(/\s+/g, ' ')
-              .trim();
+    if (summaryAlreadyTarget) {
+      await clickSettingsTrigger();
+      const overlayCheck = await inspectRatioTrigger();
+      if (
+        overlayCheck.found &&
+        !overlayCheck.hasCropOriginal &&
+        matchesTargetAspectRatio(overlayCheck.text, targetRatio)
+      ) {
+        ratioConfirmed = true;
+      }
+    }
 
-          const panel =
-            document.querySelector(
-              '.cdk-overlay-container .aspect-ratio-menu-panel.mat-mdc-menu-panel',
-            ) ||
-            document.querySelector(
-              '.cdk-overlay-container .aspect-ratio-menu-panel',
-            ) ||
-            Array.from(
-              document.querySelectorAll(
-                '.cdk-overlay-container .mat-mdc-menu-panel, .cdk-overlay-container [role="menu"]',
+    for (let ratioAttempt = 1; ratioAttempt <= 3 && !ratioConfirmed; ratioAttempt++) {
+      // If model picker panel is somehow still open, close just the sub-menu or wait
+      if (await isModelMenuOpen()) {
+        await page.waitForTimeout(200);
+      }
+
+      // Ensure .settings-content-overlay is open (Model selection on real flow.google.com can close it)
+      if (!(await isSettingsOverlayOpen())) {
+        await clickSettingsTrigger();
+        await page.waitForTimeout(300);
+      } else {
+        await clickSettingsTrigger();
+      }
+
+      const ratioTrig = await inspectRatioTrigger();
+      if (ratioAttempt === 1 && ratioTrig.found) {
+        ratioPrevLabel = normalizePopoverText(ratioTrig.text) || ratioPrevLabel || 'Gốc';
+      }
+
+      const ratioAlreadyMatched =
+        ratioTrig.found &&
+        (wantOriginal
+          ? ratioTrig.hasCropOriginal ||
+            matchesTargetAspectRatio(ratioTrig.text, targetRatio)
+          : !ratioTrig.hasCropOriginal &&
+            matchesTargetAspectRatio(ratioTrig.text, targetRatio));
+
+      if (ratioAlreadyMatched) {
+        ratioConfirmed = true;
+        break;
+      }
+
+      if (!ratioTrig.found) {
+        await page.waitForTimeout(200);
+        continue;
+      }
+
+      const ratioTrigClick = await clickAngularMaterialButton(
+        page,
+        async (tok) =>
+          page.evaluate((t) => {
+            const cleanLabel = (root: Element): string => {
+              const parts: string[] = [];
+              const walk = (n: Node) => {
+                if (n.nodeType === 3) {
+                  if (n.textContent) parts.push(n.textContent);
+                  return;
+                }
+                if (n.nodeType !== 1) return;
+                const el = n as Element;
+                const tag = el.tagName;
+                if (
+                  tag === 'MAT-ICON' ||
+                  tag === 'SVG' ||
+                  el.classList.contains('mat-icon') ||
+                  el.classList.contains('google-symbols') ||
+                  el.classList.contains('google-material-icons') ||
+                  el.classList.contains('cdk-visually-hidden') ||
+                  el.classList.contains('mat-mdc-button-touch-target') ||
+                  el.classList.contains('mat-mdc-button-ripple')
+                ) {
+                  return;
+                }
+                el.childNodes.forEach(walk);
+              };
+              walk(root);
+              return parts
+                .join(' ')
+                .replace(/[^\p{L}\p{N}\s.:\-/]/gu, ' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+            };
+            const overlay =
+              document.querySelector('.cdk-overlay-container .settings-content-overlay') ||
+              document.querySelector('.cdk-overlay-container');
+            if (!overlay) return false;
+            const btns = Array.from(
+              overlay.querySelectorAll(
+                'button, [role="button"], [role="combobox"], .mat-mdc-menu-trigger',
               ),
-            ).find((el) =>
-              /\b16:9\b|Màn hình rộng|Widescreen|Gốc|Original/i.test(
-                el.textContent || '',
-              ),
-            );
-          if (!panel) return false;
-
-          const items = Array.from(
-            panel.querySelectorAll(
-              'flow-menu-item, .mat-mdc-menu-item, [role="menuitem"], [role="option"], button',
-            ),
-          ) as HTMLElement[];
-
-          const wantOrig =
-            !target ||
-            target.toLowerCase() === 'gốc' ||
-            target.toLowerCase() === 'original';
-
-          for (const item of items) {
-            const r = item.getBoundingClientRect();
-            if (r.width <= 0 || r.height <= 0) continue;
-            const txt = norm(item.innerText || item.textContent || '');
-            if (!txt) continue;
-            if (wantOrig) {
-              if (/^(gốc|original)$/i.test(txt)) {
-                item.click();
+            ) as HTMLElement[];
+            const exactRatioLabelRe =
+              /^(Gốc|Original|16:9|9:16|4:3|3:2|1:1|21:9|8:1|1:8|4:1|1:4|2:3|3:4|4:5|5:4)$/i;
+            for (const b of btns) {
+              const r = b.getBoundingClientRect();
+              if (r.width <= 0 || r.height <= 0) continue;
+              const txt = cleanLabel(b);
+              if (/Nano\s*Banana|Imagen/i.test(txt)) continue;
+              if (/^(1K|2K|Thấp|Trung bình|Cao|Low|Medium|High)$/i.test(txt)) {
+                continue;
+              }
+              const icons = Array.from(
+                b.querySelectorAll('mat-icon, .mat-icon, .google-symbols'),
+              )
+                .map((m) => (m.textContent || '').trim().toLowerCase())
+                .join(' ');
+              const hasAspectIcon = Boolean(b.querySelector('flow-aspect-ratio-icon'));
+              if (
+                /\bcrop_original\b/.test(icons) ||
+                hasAspectIcon ||
+                /\b(image|aspect_ratio|crop_16_9|crop_landscape|crop_portrait|crop_square|crop)\b/.test(
+                  icons,
+                ) ||
+                exactRatioLabelRe.test(txt) ||
+                /(gốc|original|\d{1,2}:\d{1,2}|màn hình rộng|widescreen|toàn cảnh|điện ảnh|chân dung|ảnh|tv|in|áp phích|tin bài)/i.test(
+                  txt,
+                )
+              ) {
+                const btn =
+                  (b.closest('button, [role="button"], [role="combobox"]') as HTMLElement | null) ||
+                  b;
+                btn.setAttribute('data-agy-mdc-click', t);
                 return true;
               }
-              continue;
             }
-            const toks = txt.match(/\d{1,2}:\d{1,2}/g) || [];
-            if (toks.length === 1 && toks[0] === target) {
-              item.click();
-              return true;
-            }
-            if (
-              target === '16:9' &&
-              /16:9|màn hình rộng|widescreen/i.test(txt) &&
-              toks.length <= 1
-            ) {
-              item.click();
-              return true;
-            }
-          }
-          return false;
-        }, targetRatio)
-        .catch(() => false);
+            return false;
+          }, tok),
+        {
+          verifyCondition: isAspectRatioMenuOpen,
+          verifyWaitMs: 550,
+          fallbackVerifyWaitMs: 550,
+        },
+      );
 
-      if (ratioClicked) {
-        await page.waitForTimeout(160);
-        await clickSettingsTrigger();
-        const afterRatio = await inspectRatioTrigger();
-        ratioConfirmed =
-          afterRatio.found &&
-          matchesTargetAspectRatio(afterRatio.text, targetRatio);
+      if (ratioTrigClick.clicked && (ratioTrigClick.verified || (await isAspectRatioMenuOpen()))) {
+        const optionClick = await clickAngularMaterialButton(
+          page,
+          async (tok) =>
+            page.evaluate(
+              ({ target, t }) => {
+                const cleanLabel = (root: Element): string => {
+                  const parts: string[] = [];
+                  const walk = (n: Node) => {
+                    if (n.nodeType === 3) {
+                      if (n.textContent) parts.push(n.textContent);
+                      return;
+                    }
+                    if (n.nodeType !== 1) return;
+                    const el = n as Element;
+                    const tag = el.tagName;
+                    if (
+                      tag === 'MAT-ICON' ||
+                      tag === 'SVG' ||
+                      el.classList.contains('mat-icon') ||
+                      el.classList.contains('google-symbols') ||
+                      el.classList.contains('google-material-icons') ||
+                      el.classList.contains('cdk-visually-hidden') ||
+                      el.classList.contains('mat-mdc-button-touch-target') ||
+                      el.classList.contains('mat-mdc-button-ripple')
+                    ) {
+                      return;
+                    }
+                    el.childNodes.forEach(walk);
+                  };
+                  walk(root);
+                  return parts
+                    .join(' ')
+                    .replace(/[^\p{L}\p{N}\s.:\-/]/gu, ' ')
+                    .replace(/\s+/g, ' ')
+                    .trim();
+                };
+
+                const panel =
+                  document.querySelector(
+                    '.cdk-overlay-container .aspect-ratio-menu-panel.mat-mdc-menu-panel',
+                  ) ||
+                  document.querySelector(
+                    '.cdk-overlay-container .aspect-ratio-menu-panel',
+                  ) ||
+                  Array.from(
+                    document.querySelectorAll(
+                      '.cdk-overlay-container .mat-mdc-menu-panel, .cdk-overlay-container [role="menu"]',
+                    ),
+                  ).find((el) =>
+                    Boolean(
+                      el.querySelector(
+                        'flow-menu-item button[role="menuitemradio"], flow-aspect-ratio-icon',
+                      ),
+                    ) ||
+                    /\b16:9\b|Màn hình rộng|Widescreen|Gốc|Original/i.test(
+                      cleanLabel(el),
+                    ),
+                  );
+                if (!panel) return false;
+
+                const buttons = Array.from(
+                  panel.querySelectorAll(
+                    'flow-menu-item button[role="menuitemradio"], button.flow-internal-menu-item, button[role="menuitemradio"], button.mat-mdc-menu-item, .mat-mdc-menu-item, [role="menuitemradio"], [role="menuitem"], flow-menu-item button, flow-menu-item, button',
+                  ),
+                ) as HTMLElement[];
+
+                const wantOrig =
+                  !target ||
+                  target.toLowerCase() === 'gốc' ||
+                  target.toLowerCase() === 'original';
+
+                let chosen: HTMLElement | null = null;
+                for (const item of buttons) {
+                  const btn =
+                    (item.closest(
+                      'button, [role="menuitemradio"], [role="menuitem"]',
+                    ) as HTMLElement | null) || item;
+                  const r = btn.getBoundingClientRect();
+                  if (r.width <= 0 || r.height <= 0) continue;
+
+                  const itemTextLabel = btn.querySelector(
+                    '.item-text .label',
+                  ) as HTMLElement | null;
+                  const anyLabel = btn.querySelector('.label') as HTMLElement | null;
+                  const directLabel = cleanLabel(itemTextLabel || anyLabel || btn);
+
+                  if (wantOrig) {
+                    if (/^(gốc|original)$/i.test(directLabel)) {
+                      chosen = btn;
+                      break;
+                    }
+                    continue;
+                  }
+
+                  if (directLabel === target) {
+                    chosen = btn;
+                    break;
+                  }
+                }
+
+                if (!chosen && !wantOrig) {
+                  for (const item of buttons) {
+                    const btn =
+                      (item.closest(
+                        'button, [role="menuitemradio"], [role="menuitem"]',
+                      ) as HTMLElement | null) || item;
+                    const r = btn.getBoundingClientRect();
+                    if (r.width <= 0 || r.height <= 0) continue;
+                    const fullTxt = cleanLabel(btn);
+                    const toks = fullTxt.match(/\d{1,2}:\d{1,2}/g) || [];
+                    if (toks.length === 1 && toks[0] === target) {
+                      chosen = btn;
+                      break;
+                    }
+                    if (
+                      target === '16:9' &&
+                      toks.length <= 1 &&
+                      /16:9|màn hình rộng|widescreen/i.test(fullTxt)
+                    ) {
+                      chosen = btn;
+                      break;
+                    }
+                  }
+                }
+
+                if (!chosen) return false;
+                chosen.scrollIntoView({
+                  block: 'nearest',
+                  behavior: 'instant' as ScrollBehavior,
+                });
+                chosen.setAttribute('data-agy-mdc-click', t);
+                return true;
+              },
+              { target: targetRatio, t: tok },
+            ),
+          {
+            verifyCondition: async () => !(await isAspectRatioMenuOpen()),
+            verifyWaitMs: 550,
+            fallbackVerifyWaitMs: 550,
+          },
+        );
+
+        if (optionClick.clicked) {
+          await page.waitForTimeout(250);
+          const summaryAfter = await readTriggerSummary();
+          const summaryOk = wantOriginal
+            ? summaryAfter.hasCropOriginalIcon ||
+              /\b(gốc|original)\b/i.test(summaryAfter.summaryText)
+            : !summaryAfter.hasCropOriginalIcon;
+          await clickSettingsTrigger();
+          const afterRatio = await inspectRatioTrigger();
+          ratioConfirmed =
+            summaryOk &&
+            (!afterRatio.found ||
+              (wantOriginal
+                ? afterRatio.hasCropOriginal ||
+                  matchesTargetAspectRatio(afterRatio.text, targetRatio)
+                : !afterRatio.hasCropOriginal &&
+                  matchesTargetAspectRatio(afterRatio.text, targetRatio)));
+        }
       }
     }
   }
 
-  // 3. Native Resolution (`1K` | `2K`)
+  // 3. Native Resolution (`1K` | `2K`) - optional per model (e.g. Nano Banana 2 Lite has no toggle)
   await clickSettingsTrigger();
-  const resolutionConfirmed = await page
-    .evaluate((resTarget: string) => {
+  const hasResolutionToggle = await page
+    .evaluate(() => {
       const overlay =
         document.querySelector('.cdk-overlay-container .settings-content-overlay') ||
         document.querySelector('.cdk-overlay-container');
       if (!overlay) return false;
-
       const btns = Array.from(
         overlay.querySelectorAll(
           'flow-toggles button, .mat-button-toggle-button, mat-button-toggle button, [role="radio"], button',
         ),
       ) as HTMLElement[];
-      const re = new RegExp(`^\\s*${resTarget}\\s*$`, 'i');
-      const targetBtn = btns.find((b) => {
+      return btns.some((b) => {
         const r = b.getBoundingClientRect();
         if (r.width <= 0 || r.height <= 0) return false;
-        const txt = (b.innerText || b.textContent || '').replace(/\s+/g, ' ').trim();
-        return re.test(txt);
+        const lbl = (b.textContent || '').replace(/\s+/g, ' ').trim();
+        return /^\s*(1K|2K)\s*$/i.test(lbl);
       });
-      if (!targetBtn) return false;
-
-      const isActive = (el: HTMLElement): boolean => {
-        const host = el.closest('mat-button-toggle') || el;
-        return (
-          el.getAttribute('aria-pressed') === 'true' ||
-          el.getAttribute('aria-checked') === 'true' ||
-          host.classList.contains('mat-button-toggle-checked') ||
-          el.classList.contains('selected') ||
-          el.classList.contains('active')
-        );
-      };
-
-      if (!isActive(targetBtn)) {
-        targetBtn.click();
-      }
-      return true;
-    }, targetRes)
+    })
     .catch(() => false);
+
+  const isResToggleActive = async (resVal: string): Promise<boolean> => {
+    return page
+      .evaluate((target) => {
+        const overlay =
+          document.querySelector('.cdk-overlay-container .settings-content-overlay') ||
+          document.querySelector('.cdk-overlay-container');
+        if (!overlay) return false;
+        const btns = Array.from(
+          overlay.querySelectorAll(
+            'flow-toggles button, .mat-button-toggle-button, mat-button-toggle button, [role="radio"], button',
+          ),
+        ) as HTMLElement[];
+        const re = new RegExp(`^\\s*${target}\\s*$`, 'i');
+        for (const b of btns) {
+          const r = b.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) continue;
+          const lbl = (b.textContent || '').replace(/\s+/g, ' ').trim();
+          if (!re.test(lbl)) continue;
+          const host = b.closest('mat-button-toggle') || b;
+          if (
+            b.getAttribute('aria-pressed') === 'true' ||
+            b.getAttribute('aria-checked') === 'true' ||
+            host.classList.contains('mat-button-toggle-checked') ||
+            b.classList.contains('selected') ||
+            b.classList.contains('active')
+          ) {
+            return true;
+          }
+        }
+        return false;
+      }, resVal)
+      .catch(() => false);
+  };
+
+  let resolutionConfirmed = !hasResolutionToggle
+    ? true
+    : await isResToggleActive(targetRes);
+  if (hasResolutionToggle && !resolutionConfirmed) {
+    const resClick = await clickAngularMaterialButton(
+      page,
+      async (tok) =>
+        page.evaluate(
+          ({ resTarget, t }) => {
+            const overlay =
+              document.querySelector('.cdk-overlay-container .settings-content-overlay') ||
+              document.querySelector('.cdk-overlay-container');
+            if (!overlay) return false;
+            const cleanLabel = (root: Element): string => {
+              const parts: string[] = [];
+              const walk = (n: Node) => {
+                if (n.nodeType === 3) {
+                  if (n.textContent) parts.push(n.textContent);
+                  return;
+                }
+                if (n.nodeType !== 1) return;
+                const el = n as Element;
+                const tag = el.tagName;
+                if (
+                  tag === 'MAT-ICON' ||
+                  tag === 'SVG' ||
+                  el.classList.contains('mat-icon') ||
+                  el.classList.contains('google-symbols') ||
+                  el.classList.contains('google-material-icons') ||
+                  el.classList.contains('cdk-visually-hidden') ||
+                  el.classList.contains('mat-mdc-button-touch-target') ||
+                  el.classList.contains('mat-mdc-button-ripple')
+                ) {
+                  return;
+                }
+                el.childNodes.forEach(walk);
+              };
+              walk(root);
+              return parts
+                .join(' ')
+                .replace(/[^\p{L}\p{N}\s.:\-/]/gu, ' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+            };
+            const btns = Array.from(
+              overlay.querySelectorAll(
+                'flow-toggles button, .mat-button-toggle-button, mat-button-toggle button, [role="radio"], button',
+              ),
+            ) as HTMLElement[];
+            const re = new RegExp(`^\\s*${resTarget}\\s*$`, 'i');
+            for (const b of btns) {
+              const r = b.getBoundingClientRect();
+              if (r.width <= 0 || r.height <= 0) continue;
+              if (re.test(cleanLabel(b))) {
+                const btn = (b.closest('button, [role="radio"]') as HTMLElement | null) || b;
+                btn.setAttribute('data-agy-mdc-click', t);
+                return true;
+              }
+            }
+            return false;
+          },
+          { resTarget: targetRes, t: tok },
+        ),
+      {
+        verifyCondition: () => isResToggleActive(targetRes),
+        verifyWaitMs: 350,
+        fallbackVerifyWaitMs: 350,
+      },
+    );
+    resolutionConfirmed = resClick.verified || (await isResToggleActive(targetRes));
+  }
 
   await page.waitForTimeout(100);
 
-  // 4. Thinking Level (`Thấp` | `Trung bình` | `Cao`)
-  const thinkingConfirmed = await page
-    .evaluate((level: string) => {
+  // 4. Thinking Level (`Thấp` | `Trung bình` | `Cao`) - optional per model (e.g. Nano Banana 2 Lite / 2.1 omit it)
+  const hasThinkingToggle = await page
+    .evaluate(() => {
       const overlay =
         document.querySelector('.cdk-overlay-container .settings-content-overlay') ||
         document.querySelector('.cdk-overlay-container');
       if (!overlay) return false;
-
-      const re =
-        level === 'low'
-          ? /^(Thấp|Low)$/i
-          : level === 'high'
-            ? /^(Cao|High)$/i
-            : /^(Trung bình|Medium)$/i;
-
-      const allBtns = Array.from(
+      const btns = Array.from(
         overlay.querySelectorAll(
           'flow-toggles button, .mat-button-toggle-button, mat-button-toggle button, [role="radio"], button',
         ),
       ) as HTMLElement[];
-
-      const matchBtn = allBtns.find((b) => {
+      return btns.some((b) => {
         const r = b.getBoundingClientRect();
         if (r.width <= 0 || r.height <= 0) return false;
-        const txt = (b.innerText || b.textContent || '').replace(/\s+/g, ' ').trim();
-        return re.test(txt);
+        const lbl = (b.textContent || '').replace(/\s+/g, ' ').trim();
+        return /^(Thấp|Trung bình|Cao|Low|Medium|High)$/i.test(lbl);
       });
-      if (!matchBtn) return false;
-
-      const host = matchBtn.closest('mat-button-toggle') || matchBtn;
-      const active =
-        matchBtn.getAttribute('aria-pressed') === 'true' ||
-        matchBtn.getAttribute('aria-checked') === 'true' ||
-        host.classList.contains('mat-button-toggle-checked') ||
-        matchBtn.classList.contains('selected') ||
-        matchBtn.classList.contains('active');
-
-      if (!active) {
-        matchBtn.click();
-      }
-      return true;
-    }, targetThinking)
+    })
     .catch(() => false);
+
+  const isThinkingActive = async (level: string): Promise<boolean> => {
+    return page
+      .evaluate((lvl) => {
+        const overlay =
+          document.querySelector('.cdk-overlay-container .settings-content-overlay') ||
+          document.querySelector('.cdk-overlay-container');
+        if (!overlay) return false;
+        const re =
+          lvl === 'low'
+            ? /^(Thấp|Low)$/i
+            : lvl === 'high'
+              ? /^(Cao|High)$/i
+              : /^(Trung bình|Medium)$/i;
+        const btns = Array.from(
+          overlay.querySelectorAll(
+            'flow-toggles button, .mat-button-toggle-button, mat-button-toggle button, [role="radio"], button',
+          ),
+        ) as HTMLElement[];
+        for (const b of btns) {
+          const r = b.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) continue;
+          const lbl = (b.textContent || '').replace(/\s+/g, ' ').trim();
+          if (!re.test(lbl)) continue;
+          const host = b.closest('mat-button-toggle') || b;
+          if (
+            b.getAttribute('aria-pressed') === 'true' ||
+            b.getAttribute('aria-checked') === 'true' ||
+            host.classList.contains('mat-button-toggle-checked') ||
+            b.classList.contains('selected') ||
+            b.classList.contains('active')
+          ) {
+            return true;
+          }
+        }
+        return false;
+      }, level)
+      .catch(() => false);
+  };
+
+  let thinkingConfirmed = !hasThinkingToggle
+    ? true
+    : await isThinkingActive(targetThinking);
+  if (hasThinkingToggle && !thinkingConfirmed) {
+    const thinkClick = await clickAngularMaterialButton(
+      page,
+      async (tok) =>
+        page.evaluate(
+          ({ level, t }) => {
+            const overlay =
+              document.querySelector('.cdk-overlay-container .settings-content-overlay') ||
+              document.querySelector('.cdk-overlay-container');
+            if (!overlay) return false;
+            const re =
+              level === 'low'
+                ? /^(Thấp|Low)$/i
+                : level === 'high'
+                  ? /^(Cao|High)$/i
+                  : /^(Trung bình|Medium)$/i;
+            const cleanLabel = (root: Element): string => {
+              const parts: string[] = [];
+              const walk = (n: Node) => {
+                if (n.nodeType === 3) {
+                  if (n.textContent) parts.push(n.textContent);
+                  return;
+                }
+                if (n.nodeType !== 1) return;
+                const el = n as Element;
+                const tag = el.tagName;
+                if (
+                  tag === 'MAT-ICON' ||
+                  tag === 'SVG' ||
+                  el.classList.contains('mat-icon') ||
+                  el.classList.contains('google-symbols') ||
+                  el.classList.contains('google-material-icons') ||
+                  el.classList.contains('cdk-visually-hidden') ||
+                  el.classList.contains('mat-mdc-button-touch-target') ||
+                  el.classList.contains('mat-mdc-button-ripple')
+                ) {
+                  return;
+                }
+                el.childNodes.forEach(walk);
+              };
+              walk(root);
+              return parts
+                .join(' ')
+                .replace(/[^\p{L}\p{N}\s.:\-/]/gu, ' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+            };
+            const btns = Array.from(
+              overlay.querySelectorAll(
+                'flow-toggles button, .mat-button-toggle-button, mat-button-toggle button, [role="radio"], button',
+              ),
+            ) as HTMLElement[];
+            for (const b of btns) {
+              const r = b.getBoundingClientRect();
+              if (r.width <= 0 || r.height <= 0) continue;
+              if (re.test(cleanLabel(b))) {
+                const btn = (b.closest('button, [role="radio"]') as HTMLElement | null) || b;
+                btn.setAttribute('data-agy-mdc-click', t);
+                return true;
+              }
+            }
+            return false;
+          },
+          { level: targetThinking, t: tok },
+        ),
+      {
+        verifyCondition: () => isThinkingActive(targetThinking),
+        verifyWaitMs: 350,
+        fallbackVerifyWaitMs: 350,
+      },
+    );
+    thinkingConfirmed =
+      thinkClick.verified || (await isThinkingActive(targetThinking));
+  }
 
   await page.waitForTimeout(100);
   await closeOverlayCleanly();
 
+  // Post-verify after closing: confirm .base-prompt-box still open and .settings-summary cleared `crop_original`
+  const afterTrigger = await readTriggerSummary();
+  if (enforceRatio && !wantOriginal && afterTrigger.found && afterTrigger.hasCropOriginalIcon) {
+    ratioConfirmed = false;
+  }
+
   const allConfirmed =
-    modelConfirmed && ratioConfirmed && resolutionConfirmed && thinkingConfirmed;
+    modelConfirmed &&
+    ratioConfirmed &&
+    resolutionConfirmed &&
+    thinkingConfirmed &&
+    (!enforceRatio || wantOriginal || !afterTrigger.hasCropOriginalIcon);
   if (options.sessionConfiguredCache && allConfirmed) {
     options.sessionConfiguredCache.configured = true;
     options.sessionConfiguredCache.model = effectiveModelLabel;
@@ -923,11 +1849,16 @@ export async function ensureBanana3SettingsConfigured(
   }
 
   const thinkingVi = formatThinkingLevelVi(targetThinking);
+  const resLogPart = hasResolutionToggle
+    ? `Độ phân giải=${targetRes}${resolutionConfirmed ? '' : ' (chưa xác nhận)'}`
+    : 'Độ phân giải=Mặc định model';
+  const thinkLogPart = hasThinkingToggle
+    ? `Tư duy=${thinkingVi}${thinkingConfirmed ? '' : ' (chưa xác nhận)'}`
+    : 'Tư duy=Mặc định model';
   const summaryStepLog =
-    `Cài đặt Nano Banana 3: Model=${effectiveModelLabel} | ` +
+    `Cài đặt Flow: Model=${effectiveModelLabel} | ` +
     `Khung=${ratioConfirmed ? ratioDisplayLabel : `${ratioPrevLabel} (chưa đổi)`} | ` +
-    `Độ phân giải=${targetRes}${resolutionConfirmed ? '' : ' (không thấy toggle)'} | ` +
-    `Tư duy=${thinkingVi}${thinkingConfirmed ? '' : ' (không thấy toggle)'}`;
+    `${resLogPart} | ${thinkLogPart}`;
 
   return {
     ok: modelConfirmed && ratioConfirmed,

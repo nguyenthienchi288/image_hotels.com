@@ -2,6 +2,10 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Locator, Page } from 'playwright-core';
 import { SelectorRegistryService } from '../../selectors/selector-registry.service';
 import {
+  clickAngularMaterialButton,
+  hasVisibleCdkOverlayPane,
+} from '../flow-popover.utils';
+import {
   EditorImageInfo,
   FilmstripScanResult,
   FilmstripThumb,
@@ -230,53 +234,177 @@ export class FlowNavigationSubservice {
     return Array.from(collected.values());
   }
 
+  async readEditorHistoryMediaIds(page: Page): Promise<string[]> {
+    return page
+      .evaluate(() => {
+        const ids = new Set<string>();
+        const els = Array.from(
+          document.querySelectorAll(
+            'flow-editor-history-panel [data-media-id], flow-editor-history-step-image [data-media-id], flow-image-editor [data-media-id]',
+          ),
+        );
+        for (const el of els) {
+          const id = (el.getAttribute('data-media-id') || '').trim();
+          if (id) ids.add(id);
+        }
+        return Array.from(ids);
+      })
+      .catch(() => []);
+  }
+
   async openProjectMediaItem(
     page: Page,
     item: ProjectGridMediaItem,
     ctrl?: FlowTaskController,
     host?: FlowHostCallbacks,
   ): Promise<boolean> {
-    if (this.extractMediaId(page.url()) === item.mediaId) {
+    // Wait/check if already inside a /project/<id>/edit/<workflowId> editor view
+    // IMPORTANT: workflowId in URL does NOT equal img[data-media-id] on flow.google.com!
+    const isEditorDomMounted = async (): Promise<boolean> => {
+      return page
+        .evaluate(
+          () =>
+            /\/project\/[^/]+\/edit\/([^/?#]+)/i.test(window.location.href) &&
+            Boolean(document.querySelector('flow-editor-page')),
+        )
+        .catch(() => false);
+    };
+
+    // If still inside another /edit/ route, return to project grid via Angular SPA router first
+    if (/\/edit\//i.test(page.url())) {
+      await this.exitEditToProjectGridSpa(
+        page,
+        this.extractProjectGridUrl(item.editUrl || page.url()),
+      );
+    }
+
+    const waitForSpaEditRoute = async (timeoutMs: number): Promise<boolean> => {
+      return page
+        .waitForFunction(
+          () =>
+            /\/project\/[^/]+\/edit\/([^/?#]+)/i.test(window.location.href) &&
+            Boolean(document.querySelector('flow-editor-page')),
+          undefined,
+          { timeout: timeoutMs },
+        )
+        .then(() => true)
+        .catch(() => false);
+    };
+
+    const findAndClickTileInSpa = async (): Promise<boolean> => {
+      const token = `agy_tile_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const coords = await page
+        .evaluate(
+          ({ mediaId, t }) => {
+            const isExcluded = (el: Element): boolean =>
+              Boolean(
+                el.closest(
+                  'flow-editor-history-panel, .cdk-overlay-container, mat-sidenav',
+                ),
+              );
+            const img = document.querySelector(
+              `img[data-media-id="${mediaId}"]`,
+            ) as HTMLElement | null;
+            const byAttr =
+              img && !isExcluded(img)
+                ? img
+                : (Array.from(
+                    document.querySelectorAll(`[data-media-id="${mediaId}"]`),
+                  ).find((el) => !isExcluded(el)) as HTMLElement | undefined) || null;
+            const byHref =
+              (Array.from(
+                document.querySelectorAll(`a[href*="/edit/${mediaId}"]`),
+              ).find((el) => !isExcluded(el)) as HTMLElement | undefined) || null;
+            const rawTarget = byAttr || byHref;
+            if (!rawTarget) return null;
+            const clickable =
+              (rawTarget.closest(
+                'a[href*="/edit/"], flow-tile-container, flow-image-tile, [role="button"], button',
+              ) as HTMLElement | null) || rawTarget;
+            clickable.setAttribute('data-agy-tile-click', t);
+            clickable.scrollIntoView({ block: 'center', behavior: 'instant' as ScrollBehavior });
+            const targetForPoint =
+              (clickable.querySelector('img[data-media-id], .image.clickable, img') as HTMLElement | null) ||
+              clickable;
+            const r = targetForPoint.getBoundingClientRect();
+            const fb = clickable.getBoundingClientRect();
+            const box = r.width > 10 && r.height > 10 ? r : fb;
+            if (box.width <= 4 || box.height <= 4) return null;
+            return { cx: box.left + box.width / 2, cy: box.top + box.height / 2 };
+          },
+          { mediaId: item.mediaId, t: token },
+        )
+        .catch(() => null);
+
+      if (!coords) return false;
+      await page.waitForTimeout(100);
+      await page.mouse.click(coords.cx, coords.cy).catch(() => undefined);
+
+      if (await waitForSpaEditRoute(1500)) {
+        if (ctrl && host) {
+          await this.waitForEditorHeaderReady(page, ctrl, 8000, host);
+        }
+        return true;
+      }
+
+      // Retry click directly on .image.clickable / tile container before waiting up to 6.5s more
+      await page
+        .evaluate((t) => {
+          const tile = document.querySelector(`[data-agy-tile-click="${t}"]`) as HTMLElement | null;
+          if (!tile) return;
+          const inner =
+            (tile.querySelector('.image.clickable, img[data-media-id], a[href*="/edit/"]') as HTMLElement | null) ||
+            tile;
+          try {
+            HTMLElement.prototype.click.call(inner);
+          } catch {
+            tile.click();
+          }
+        }, token)
+        .catch(() => undefined);
+
+      const reached =
+        (await isEditorDomMounted()) || (await waitForSpaEditRoute(6500));
+      if (reached) {
+        if (ctrl && host) {
+          await this.waitForEditorHeaderReady(page, ctrl, 8000, host);
+        }
+        return true;
+      }
+      return false;
+    };
+
+    if (await findAndClickTileInSpa()) {
       return true;
     }
 
-    const clickedInDom = await page
-      .evaluate((mediaId: string) => {
-        const byAttr = document.querySelector(
-          `[data-media-id="${mediaId}"], img[data-media-id="${mediaId}"]`,
-        ) as HTMLElement | null;
-        if (byAttr) {
-          byAttr.scrollIntoView({ block: 'center', behavior: 'instant' as ScrollBehavior });
-          const clickable =
-            (byAttr.closest('a[href*="/edit/"], flow-tile-container, flow-image-tile') as HTMLElement | null) ||
-            byAttr;
-          clickable.click();
+    // Virtualized/long project (e.g. 119+ items): smooth scroll main.aisandbox-content in SPA without reloading
+    for (let pass = 0; pass < 2; pass++) {
+      if (pass === 1) {
+        await this.scrollGridBackToTop(page).catch(() => undefined);
+        await page.waitForTimeout(150);
+        if (await findAndClickTileInSpa()) return true;
+      }
+      for (let step = 0; step < 50; step++) {
+        if (ctrl) await host?.checkPauseOrStop(ctrl);
+        const sc = await this.scrollGridWithWheel(page, 600).catch(() => ({
+          canScrollMore: false,
+          scrollHeight: 0,
+          scrollTop: 0,
+        }));
+        await page.waitForTimeout(250);
+        if (await findAndClickTileInSpa()) {
           return true;
         }
-        const byHref = document.querySelector(
-          `a[href*="/edit/${mediaId}"]`,
-        ) as HTMLElement | null;
-        if (byHref) {
-          byHref.scrollIntoView({ block: 'center', behavior: 'instant' as ScrollBehavior });
-          byHref.click();
-          return true;
-        }
-        return false;
-      }, item.mediaId)
-      .catch(() => false);
-
-    if (clickedInDom) {
-      const ok = await page
-        .waitForURL(new RegExp(`/edit/${item.mediaId}`, 'i'), { timeout: 3500 })
-        .then(() => true)
-        .catch(() => false);
-      if (ok) {
-        if (ctrl && host) await this.waitForEditorHeaderReady(page, ctrl, 8000, host);
-        return true;
+        if (!sc.canScrollMore) break;
       }
     }
 
-    if (item.editUrl) {
+    // Only fall back to page.goto when tab drifted off flow.google.com/project
+    const onProjectDomain = /flow\.google\.com|labs\.google\/fx\/tools\/flow/i.test(
+      page.url(),
+    );
+    if (item.editUrl && (!onProjectDomain || !this.isFlowProjectUrl(page.url()))) {
       await page
         .goto(item.editUrl, { waitUntil: 'domcontentloaded', timeout: 30000 })
         .catch(() => undefined);
@@ -291,89 +419,415 @@ export class FlowNavigationSubservice {
     return false;
   }
 
+  async findAndOpenNextUnprocessedGridTile(
+    page: Page,
+    processedKeys: Set<string>,
+    ctrl?: FlowTaskController,
+    host?: FlowHostCallbacks,
+  ): Promise<
+    | {
+        status: 'opened';
+        clickedMediaId: string;
+        workflowId: string;
+        tileFileName: string;
+        visibleTileCount: number;
+      }
+    | {
+        status: 'failed';
+        clickedMediaId: string;
+        tileFileName: string;
+        visibleTileCount: number;
+        reason: string;
+      }
+    | {
+        status: 'exhausted';
+        visibleTileCount: number;
+      }
+  > {
+    const processedArr = Array.from(processedKeys);
+    const locateNextTile = async () => {
+      const token = `agy_next_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      return page
+        .evaluate(
+          ({ keys, t }) => {
+            const keySet = new Set(keys);
+            const genericNames = new Set(['', 'flow_image', 'ảnh hiện tại']);
+            const nodes = Array.from(
+              document.querySelectorAll(
+                'flow-tile-container, flow-image-tile, a[href*="/edit/"], img[data-media-id]',
+              ),
+            ) as HTMLElement[];
+
+            const seenTileMedia = new Set<string>();
+            let visibleTileCount = 0;
+
+            for (const el of nodes) {
+              if (
+                el.closest(
+                  'flow-editor-history-panel, .cdk-overlay-container, mat-sidenav',
+                )
+              ) {
+                continue;
+              }
+              const r = el.getBoundingClientRect();
+              if (r.width < 60 || r.height < 50) continue;
+
+              const imgEl =
+                el.tagName === 'IMG'
+                  ? (el as HTMLImageElement)
+                  : (el.querySelector('img[data-media-id], img') as HTMLImageElement | null);
+              const linkEl =
+                el.tagName === 'A'
+                  ? (el as HTMLAnchorElement)
+                  : (el.querySelector('a[href*="/edit/"]') as HTMLAnchorElement | null) ||
+                    (el.closest('a[href*="/edit/"]') as HTMLAnchorElement | null);
+
+              const href = linkEl?.getAttribute('href') || '';
+              const hrefWf = (href.match(/\/edit\/([^/?#]+)/i)?.[1] || '').trim();
+              const mediaId = (
+                imgEl?.getAttribute('data-media-id') ||
+                el.getAttribute('data-media-id') ||
+                el.closest('[data-media-id]')?.getAttribute('data-media-id') ||
+                hrefWf ||
+                ''
+              ).trim();
+              if (!mediaId || seenTileMedia.has(mediaId)) continue;
+              seenTileMedia.add(mediaId);
+              visibleTileCount += 1;
+
+              const rawText = (el.innerText || el.textContent || '').trim();
+              const lines = rawText
+                .split('\n')
+                .map((s) => s.trim())
+                .filter(Boolean);
+              const imgAlt = (imgEl?.getAttribute('alt') || '').trim();
+              const aria = (el.getAttribute('aria-label') || '').trim();
+              const tileFileName =
+                lines.find((l) => /\.(jpe?g|png|webp|avif)$/i.test(l)) ||
+                (/\.(jpe?g|png|webp|avif)$/i.test(imgAlt) ? imgAlt : '') ||
+                (/\.(jpe?g|png|webp|avif)$/i.test(aria) ? aria : '') ||
+                lines[0] ||
+                imgAlt ||
+                mediaId;
+              const normName = tileFileName.trim().toLowerCase();
+
+              const isHandled =
+                keySet.has(`mid:${mediaId}`) ||
+                keySet.has(mediaId) ||
+                (hrefWf && (keySet.has(`wf:${hrefWf}`) || keySet.has(hrefWf))) ||
+                (!genericNames.has(normName) &&
+                  normName !== mediaId.toLowerCase() &&
+                  keySet.has(`name:${normName}`));
+              if (isHandled) continue;
+
+              const clickable =
+                (el.closest(
+                  'flow-tile-container, flow-image-tile, a[href*="/edit/"], [role="button"], button',
+                ) as HTMLElement | null) || el;
+              clickable.setAttribute('data-agy-next-tile', t);
+              return {
+                found: true,
+                visibleTileCount,
+                mediaId,
+                tileFileName,
+                token: t,
+              };
+            }
+            return {
+              found: false,
+              visibleTileCount,
+              mediaId: '',
+              tileFileName: '',
+              token: t,
+            };
+          },
+          { keys: processedArr, t: token },
+        )
+        .catch(() => ({
+          found: false,
+          visibleTileCount: 0,
+          mediaId: '',
+          tileFileName: '',
+          token,
+        }));
+    };
+
+    let candidate = await locateNextTile();
+    if (!candidate.found) {
+      for (let pass = 0; pass < 2 && !candidate.found; pass++) {
+        if (pass === 1) {
+          await this.scrollGridBackToTop(page).catch(() => undefined);
+          await page.waitForTimeout(200);
+          candidate = await locateNextTile();
+          if (candidate.found) break;
+        }
+        for (let step = 0; step < 60; step++) {
+          if (ctrl) await host?.checkPauseOrStop(ctrl);
+          const sc = await this.scrollGridWithWheel(page, 600).catch(() => ({
+            canScrollMore: false,
+            scrollHeight: 0,
+            scrollTop: 0,
+          }));
+          await page.waitForTimeout(250);
+          candidate = await locateNextTile();
+          if (candidate.found || !sc.canScrollMore) break;
+        }
+      }
+    }
+
+    if (!candidate.found) {
+      return { status: 'exhausted', visibleTileCount: candidate.visibleTileCount };
+    }
+
+    const coords = await page
+      .evaluate((tok) => {
+        const tile = document.querySelector(
+          `[data-agy-next-tile="${tok}"]`,
+        ) as HTMLElement | null;
+        if (!tile) return null;
+        tile.scrollIntoView({
+          block: 'center',
+          behavior: 'instant' as ScrollBehavior,
+        });
+        const imgTarget =
+          (tile.querySelector(
+            'img[data-media-id], .image.clickable, img, a[href*="/edit/"]',
+          ) as HTMLElement | null) || tile;
+        const r = imgTarget.getBoundingClientRect();
+        const fb = tile.getBoundingClientRect();
+        const box = r.width > 10 && r.height > 10 ? r : fb;
+        if (box.width <= 4 || box.height <= 4) return null;
+        return { cx: box.left + box.width / 2, cy: box.top + box.height / 2 };
+      }, candidate.token)
+      .catch(() => null);
+
+    if (!coords) {
+      return {
+        status: 'failed',
+        clickedMediaId: candidate.mediaId,
+        tileFileName: candidate.tileFileName,
+        visibleTileCount: candidate.visibleTileCount,
+        reason: 'Không xác định được tọa độ click của thẻ ảnh trên lưới dự án.',
+      };
+    }
+
+    await page.waitForTimeout(100);
+    await page.mouse.click(coords.cx, coords.cy).catch(() => undefined);
+
+    const waitEnteredEditor = async (ms: number): Promise<boolean> =>
+      page
+        .waitForFunction(
+          () =>
+            /\/project\/[^/]+\/edit\/([^/?#]+)/i.test(window.location.href) &&
+            Boolean(document.querySelector('flow-editor-page')),
+          undefined,
+          { timeout: ms },
+        )
+        .then(() => true)
+        .catch(() => false);
+
+    let entered = await waitEnteredEditor(1500);
+    if (!entered) {
+      await page
+        .evaluate((tok) => {
+          const tile = document.querySelector(
+            `[data-agy-next-tile="${tok}"]`,
+          ) as HTMLElement | null;
+          if (!tile) return;
+          const inner =
+            (tile.querySelector(
+              '.image.clickable, img[data-media-id], a[href*="/edit/"]',
+            ) as HTMLElement | null) || tile;
+          try {
+            HTMLElement.prototype.click.call(inner);
+          } catch {
+            tile.click();
+          }
+        }, candidate.token)
+        .catch(() => undefined);
+      entered = await waitEnteredEditor(6500);
+    }
+
+    if (!entered) {
+      return {
+        status: 'failed',
+        clickedMediaId: candidate.mediaId,
+        tileFileName: candidate.tileFileName,
+        visibleTileCount: candidate.visibleTileCount,
+        reason: `Click mở thẻ "${candidate.tileFileName}" (${candidate.mediaId}) không chuyển sang màn hình /edit/ trong 8000ms (URL hiện tại: ${page.url()}).`,
+      };
+    }
+
+    if (ctrl && host) {
+      await this.waitForEditorHeaderReady(page, ctrl, 8000, host);
+    } else {
+      await page.waitForTimeout(250);
+    }
+
+    const workflowId = this.extractMediaId(page.url());
+    return {
+      status: 'opened',
+      clickedMediaId: candidate.mediaId,
+      workflowId,
+      tileFileName: candidate.tileFileName,
+      visibleTileCount: candidate.visibleTileCount,
+    };
+  }
+
+  async exitEditToProjectGridSpa(
+    page: Page,
+    projectGridUrl?: string,
+  ): Promise<boolean> {
+    return this.exitEditorToProjectGrid(page, projectGridUrl);
+  }
+
   async exitEditorToProjectGrid(
     page: Page,
     projectGridUrl?: string,
   ): Promise<boolean> {
     if (!/\/edit\//i.test(page.url())) return true;
 
-    const clickedExit = await page
-      .evaluate(() => {
-        const doneByAria = document.querySelector(
-          'button[aria-label="Đã chỉnh sửa xong"]',
-        ) as HTMLElement | null;
-        if (doneByAria) {
-          const r = doneByAria.getBoundingClientRect();
-          if (r.width > 0 && r.height > 0) {
-            doneByAria.click();
-            return true;
-          }
-        }
-
-        const btns = Array.from(
-          document.querySelectorAll('button, [role="button"]'),
-        ) as HTMLElement[];
-        for (const btn of btns) {
-          const r = btn.getBoundingClientRect();
-          if (r.width <= 0 || r.height <= 0) continue;
-          const txt = (btn.innerText || btn.textContent || '').trim();
-          const aria = (btn.getAttribute('aria-label') || '').trim();
-          const icons = Array.from(btn.querySelectorAll('mat-icon'))
-            .map((m) => (m.textContent || '').trim().toLowerCase())
-            .join(' ');
-          if (
-            /^(Xong|Done)$/i.test(txt) ||
-            (icons.includes('check') && /xong|done|chỉnh sửa xong/i.test(`${txt} ${aria}`))
-          ) {
-            btn.click();
-            return true;
-          }
-        }
-
-        const backBtn = document.querySelector(
-          'flow-navigation-header button.back-button',
-        ) as HTMLElement | null;
-        if (backBtn) {
-          const r = backBtn.getBoundingClientRect();
-          if (r.width > 0 && r.height > 0) {
-            backBtn.click();
-            return true;
-          }
-        }
-
-        for (const btn of btns) {
-          const r = btn.getBoundingClientRect();
-          if (r.width <= 0 || r.height <= 0) continue;
-          const aria = (btn.getAttribute('aria-label') || '').trim();
-          const icon = btn.getAttribute('icon') || '';
-          const icons = Array.from(btn.querySelectorAll('mat-icon'))
-            .map((m) => (m.textContent || '').trim().toLowerCase())
-            .join(' ');
-          if (
-            /quay lại|back/i.test(aria) ||
-            icon === 'arrow_back' ||
-            icons.includes('arrow_back')
-          ) {
-            btn.click();
-            return true;
-          }
-        }
-        return false;
-      })
-      .catch(() => false);
-
-    if (clickedExit) {
-      const leftEdit = await page
-        .waitForFunction(() => !/\/edit\//i.test(window.location.href), {
-          timeout: 4500,
-        })
+    const leftViaSpa = async (timeoutMs: number): Promise<boolean> => {
+      return page
+        .waitForFunction(
+          () =>
+            !/\/edit\//i.test(window.location.href) &&
+            /\/(project|collection)\//i.test(window.location.href) &&
+            !document.querySelector('flow-editor-page'),
+          { timeout: timeoutMs },
+        )
         .then(() => true)
         .catch(() => false);
-      if (leftEdit) return true;
+    };
+
+    const exitClick = await clickAngularMaterialButton(
+      page,
+      async (tok) =>
+        page.evaluate((t) => {
+          const backBtn = document.querySelector(
+            'flow-navigation-header button.back-button',
+          ) as HTMLElement | null;
+          if (backBtn) {
+            const r = backBtn.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0) {
+              backBtn.setAttribute('data-agy-mdc-click', t);
+              return true;
+            }
+          }
+
+          const doneByAria = document.querySelector(
+            'button[aria-label="Đã chỉnh sửa xong"]',
+          ) as HTMLElement | null;
+          if (doneByAria) {
+            const r = doneByAria.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0) {
+              const btn =
+                (doneByAria.closest('button, [role="button"]') as HTMLElement | null) ||
+                doneByAria;
+              btn.setAttribute('data-agy-mdc-click', t);
+              return true;
+            }
+          }
+
+          const cleanLabel = (root: Element): string => {
+            const parts: string[] = [];
+            const walk = (n: Node) => {
+              if (n.nodeType === 3) {
+                if (n.textContent) parts.push(n.textContent);
+                return;
+              }
+              if (n.nodeType !== 1) return;
+              const el = n as Element;
+              const tag = el.tagName;
+              if (
+                tag === 'MAT-ICON' ||
+                tag === 'SVG' ||
+                el.classList.contains('mat-icon') ||
+                el.classList.contains('google-symbols') ||
+                el.classList.contains('google-material-icons') ||
+                el.classList.contains('cdk-visually-hidden') ||
+                el.classList.contains('mat-mdc-button-touch-target') ||
+                el.classList.contains('mat-mdc-button-ripple')
+              ) {
+                return;
+              }
+              el.childNodes.forEach(walk);
+            };
+            walk(root);
+            return parts
+              .join(' ')
+              .replace(/[^\p{L}\p{N}\s.:\-/]/gu, ' ')
+              .replace(/\s+/g, ' ')
+              .trim();
+          };
+
+          const btns = Array.from(
+            document.querySelectorAll('button, [role="button"]'),
+          ) as HTMLElement[];
+          for (const btn of btns) {
+            const r = btn.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) continue;
+            const aria = (btn.getAttribute('aria-label') || '').trim();
+            const iconAttr = btn.getAttribute('icon') || '';
+            const icons = Array.from(
+              btn.querySelectorAll('mat-icon, .mat-icon, .google-symbols'),
+            )
+              .map((m) => (m.textContent || '').trim().toLowerCase())
+              .join(' ');
+            const txt = cleanLabel(btn);
+            if (
+              /quay lại|back/i.test(aria) ||
+              iconAttr === 'arrow_back' ||
+              icons.includes('arrow_back') ||
+              /^(Xong|Done)$/i.test(txt) ||
+              (icons.includes('check') && /xong|done|chỉnh sửa xong/i.test(`${txt} ${aria}`))
+            ) {
+              btn.setAttribute('data-agy-mdc-click', t);
+              return true;
+            }
+          }
+          return false;
+        }, tok),
+      {
+        verifyCondition: async () =>
+          !/\/edit\//i.test(page.url()) &&
+          (await page
+            .evaluate(() => !document.querySelector('flow-editor-page'))
+            .catch(() => true)),
+        verifyWaitMs: 600,
+        fallbackVerifyWaitMs: 600,
+      },
+    );
+
+    if (exitClick.clicked && (exitClick.verified || (await leftViaSpa(4500)))) {
+      await page
+        .waitForSelector('flow-tile-container, flow-image-tile, img[data-media-id]', {
+          timeout: 3500,
+        })
+        .catch(() => undefined);
+      return true;
     }
 
+    // SPA history.back() before any emergency reload
+    await page
+      .evaluate(() => {
+        if (/\/edit\//i.test(window.location.href)) {
+          window.history.back();
+        }
+      })
+      .catch(() => undefined);
+    if (await leftViaSpa(2200)) {
+      await page
+        .waitForSelector('flow-tile-container, flow-image-tile, img[data-media-id]', {
+          timeout: 3500,
+        })
+        .catch(() => undefined);
+      return true;
+    }
+
+    // Last-resort recovery only if SPA crashed / left project domain
     const fallbackUrl = projectGridUrl || this.extractProjectGridUrl(page.url());
-    if (fallbackUrl) {
+    if (fallbackUrl && !/flow\.google\.com\/project\//i.test(page.url())) {
       await page
         .goto(fallbackUrl, { waitUntil: 'domcontentloaded', timeout: 30000 })
         .catch(() => undefined);
@@ -443,80 +897,40 @@ export class FlowNavigationSubservice {
   }
 
   async closeFloatingMenusIfOpen(page: Page): Promise<void> {
-    const panelSelector =
-      '.cdk-overlay-container .flow-menu-panel, .cdk-overlay-container .mat-mdc-menu-panel, .cdk-overlay-container [role="menu"], .cdk-overlay-container .flow-model-picker-panel, .cdk-overlay-container .flow-select-panel';
-    const openCount = await page
-      .locator(panelSelector)
-      .count()
-      .catch(() => 0);
+    if (!(await hasVisibleCdkOverlayPane(page))) return;
 
-    if (openCount === 0) return;
-
-    // Cách 1 (An toàn 100%): Gọi JS click trực tiếp lên lớp nền mờ của Angular Material (.cdk-overlay-backdrop)
-    // TUYỆT ĐỐI KHÔNG click tọa độ mép trái (dễ bấm trúng nút Crop x=20..60) và KHÔNG nhấn Escape trong /edit/
+    // Click Angular Material overlay backdrop first so .base-prompt-box is never closed
     await page
       .evaluate(() => {
         const bd = document.querySelector(
-          '.cdk-overlay-backdrop-showing, .cdk-overlay-backdrop',
+          '.cdk-overlay-container .cdk-overlay-backdrop.cdk-overlay-backdrop-showing, .cdk-overlay-backdrop-showing, .cdk-overlay-backdrop',
         ) as HTMLElement | null;
         if (bd) bd.click();
       })
       .catch(() => undefined);
-    await page.waitForTimeout(350);
+    await page.waitForTimeout(250);
 
-    let remaining = await page
-      .locator(panelSelector)
-      .count()
-      .catch(() => 0);
-    if (remaining === 0) return;
+    if (!(await hasVisibleCdkOverlayPane(page))) return;
 
-    // Cách 2 (Dự phòng): Click lại vào nút pill Nano Banana đang mở (aria-expanded="true") bằng JS
     if (/\/edit\//i.test(page.url())) {
       await page
         .evaluate(() => {
           const expandedBtn = document.querySelector(
-            'flow-edit-image-prompt-box button[aria-expanded="true"]',
+            'div.base-prompt-box button[aria-expanded="true"], div.base-prompt-box button.settings-trigger-button, flow-edit-image-prompt-box button[aria-expanded="true"], flow-base-prompt-box button.settings-trigger-button',
           ) as HTMLElement | null;
           if (expandedBtn) {
-            expandedBtn.click();
-            return;
-          }
-          const picker = document.querySelector(
-            '.cdk-overlay-container .flow-model-picker-panel',
-          );
-          if (picker) {
-            const boxBtns = Array.from(
-              document.querySelectorAll(
-                'flow-edit-image-prompt-box button, flow-edit-image-prompt-box [role="button"]',
-              ),
-            ) as HTMLElement[];
-            const pill = boxBtns.find((b) =>
-              /Nano Banana|Imagen/i.test((b.innerText || b.textContent || '').trim()),
-            );
-            if (pill) pill.click();
+            HTMLElement.prototype.click.call(expandedBtn);
           }
         })
         .catch(() => undefined);
-      await page.waitForTimeout(300);
-
-      await page
-        .locator(
-          '.cdk-overlay-container .flow-model-picker-panel, .cdk-overlay-container .flow-select-panel',
-        )
-        .first()
-        .waitFor({ state: 'hidden', timeout: 2500 })
-        .catch(() => undefined);
-      return;
+      await page.waitForTimeout(250);
+      if (!(await hasVisibleCdkOverlayPane(page))) return;
     }
 
-    // Chỉ fallback Escape khi KHÔNG ở trong /edit/
-    remaining = await page
-      .locator(panelSelector)
-      .count()
-      .catch(() => 0);
-    if (remaining > 0) {
+    // Only press Escape if a visible .cdk-overlay-pane is genuinely still mounted
+    if (await hasVisibleCdkOverlayPane(page)) {
       await page.keyboard.press('Escape').catch(() => undefined);
-      await page.waitForTimeout(200);
+      await page.waitForTimeout(180);
     }
   }
 
@@ -559,7 +973,7 @@ export class FlowNavigationSubservice {
       // Ưu tiên thẻ cuộn thực tế đo được trên /collection/: div.cdk-virtual-scrollable.page-container
       const pageContainers = Array.from(
         document.querySelectorAll(
-          'div.cdk-virtual-scrollable.page-container, .cdk-virtual-scrollable, mat-sidenav-content, .mat-drawer-content',
+          'main.aisandbox-content, .aisandbox-content, div.cdk-virtual-scrollable.page-container, .cdk-virtual-scrollable, mat-sidenav-content, .mat-drawer-content',
         ),
       );
       for (const sc of pageContainers) {
@@ -609,7 +1023,7 @@ export class FlowNavigationSubservice {
       window.scrollTo(0, 0);
       const containers = Array.from(
         document.querySelectorAll(
-          'div.cdk-virtual-scrollable.page-container, .cdk-virtual-scrollable, mat-sidenav-content, .mat-drawer-content, main, [role="main"], div',
+          'main.aisandbox-content, .aisandbox-content, div.cdk-virtual-scrollable.page-container, .cdk-virtual-scrollable, mat-sidenav-content, .mat-drawer-content, main, [role="main"], div',
         ),
       );
       for (const el of containers) {
@@ -839,7 +1253,7 @@ export class FlowNavigationSubservice {
         }
         const promptVisible = Array.from(
           document.querySelectorAll(
-            'flow-edit-image-prompt-box div.ProseMirror[contenteditable="true"]',
+            'div.base-prompt-box div.ProseMirror[contenteditable="true"], flow-edit-image-prompt-box div.ProseMirror[contenteditable="true"], flow-base-prompt-box div.ProseMirror[contenteditable="true"]',
           ),
         ).some((el) => {
           const r = el.getBoundingClientRect();
@@ -1026,25 +1440,97 @@ export class FlowNavigationSubservice {
       let totalHistorySteps = 0;
       let hasRightHistoryPromptText = false;
       let hasHistoryLoading = false;
+      let hasAiExpandablePrompt = false;
+      let latestAiAspectRatio: number | null = null;
+      let latestAiWidth = 0;
+      let latestAiHeight = 0;
+      let resolvedStepsCount = 0;
+
+      const parseAspectStyle = (raw: string): number | null => {
+        const m = String(raw || '').match(/(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)/);
+        if (m && Number(m[2]) > 0) return Number(m[1]) / Number(m[2]);
+        const f = parseFloat(String(raw || ''));
+        return Number.isFinite(f) && f > 0 ? f : null;
+      };
+
+      const measureStepDimensions = (
+        stepEl: Element,
+      ): { ratio: number | null; width: number; height: number } => {
+        const candidates: HTMLElement[] = [
+          stepEl as HTMLElement,
+          ...(Array.from(
+            stepEl.querySelectorAll('.image-container, flow-image-tile, img'),
+          ) as HTMLElement[]),
+        ];
+        for (const c of candidates) {
+          const inlineAr = c.style?.aspectRatio || '';
+          const compAr = window.getComputedStyle(c).aspectRatio || '';
+          const parsed = parseAspectStyle(inlineAr) || parseAspectStyle(compAr);
+          if (parsed && parsed > 0) {
+            const innerImg = (c.tagName === 'IMG' ? c : c.querySelector('img')) as HTMLImageElement | null;
+            return {
+              ratio: parsed,
+              width: innerImg?.naturalWidth || 0,
+              height: innerImg?.naturalHeight || 0,
+            };
+          }
+        }
+        const img = stepEl.querySelector('img') as HTMLImageElement | null;
+        if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+          return {
+            ratio: img.naturalWidth / img.naturalHeight,
+            width: img.naturalWidth,
+            height: img.naturalHeight,
+          };
+        }
+        if (img) {
+          const ir = img.getBoundingClientRect();
+          if (ir.width > 10 && ir.height > 10) {
+            return { ratio: ir.width / ir.height, width: 0, height: 0 };
+          }
+        }
+        return { ratio: null, width: 0, height: 0 };
+      };
 
       if (histPanel) {
+        const histHidden = histPanel.classList.contains('hidden');
         const steps = Array.from(
           histPanel.querySelectorAll('flow-editor-history-step-image'),
         ).filter((el) => {
           if (el.querySelector('flow-error-tile')) return false;
+          if (histHidden) return true;
           const r = el.getBoundingClientRect();
-          return r.width >= 60 && r.height >= 40;
+          return r.width >= 40 && r.height >= 30;
         });
         totalHistorySteps = steps.length;
+        resolvedStepsCount = steps.length;
         if (steps.length > 0) {
           rightSidebarThumbs = steps.length;
-          aiStepsCount = steps.filter((el) =>
+          const aiPromptSteps = steps.filter((el) =>
             Boolean(el.querySelector('flow-expandable-prompt')),
-          ).length;
-          if (aiStepsCount === 0 && steps.length >= 2) {
-            aiStepsCount = steps.length - 1;
+          );
+          hasAiExpandablePrompt = aiPromptSteps.length > 0;
+          aiStepsCount = aiPromptSteps.length;
+
+          if (aiPromptSteps.length > 0) {
+            const selectedAi = aiPromptSteps.find(
+              (el) =>
+                el.classList.contains('selected') ||
+                Boolean(el.querySelector('.selected')) ||
+                Boolean(el.closest('.selected')),
+            );
+            const latestAiStep =
+              selectedAi ||
+              (steps[0] === aiPromptSteps[0] &&
+              !aiPromptSteps.includes(steps[steps.length - 1])
+                ? aiPromptSteps[0]
+                : aiPromptSteps[aiPromptSteps.length - 1]);
+            const measured = measureStepDimensions(latestAiStep);
+            latestAiAspectRatio = measured.ratio;
+            latestAiWidth = measured.width;
+            latestAiHeight = measured.height;
           }
-        } else {
+        } else if (!histHidden) {
           const tiles = Array.from(
             histPanel.querySelectorAll('flow-tile-container, flow-image-tile'),
           ).filter((el) => {
@@ -1054,22 +1540,23 @@ export class FlowNavigationSubservice {
           rightSidebarThumbs = tiles.length;
         }
 
-        const histBusy = Array.from(
-          histPanel.querySelectorAll(
-            'flow-pending-tile, .editor-pending-tile, .javascriptMaterialdesignGm3WizCircularProgressCircularProgress, [role="progressbar"], mat-spinner, mat-progress-bar, [class*="shimmer" i], [class*="loading" i]',
-          ),
-        ).some((el) => {
+        // Check ONLY real generation pending tiles inside history panel (ignore MDC spinners / "Dang tim phan doan")
+        const isRealPendingEl = (el: Element): boolean => {
+          if (el.classList.contains('fading-out')) return false;
+          const st = window.getComputedStyle(el);
           const r = el.getBoundingClientRect();
-          return r.width > 0 && r.height > 0;
-        });
-        const histRawTxt = ((histPanel as HTMLElement).innerText || '')
-          .replace(/\s+/g, ' ')
-          .trim();
+          return (
+            st.display !== 'none' &&
+            st.visibility !== 'hidden' &&
+            parseFloat(st.opacity || '1') !== 0 &&
+            r.width > 40 &&
+            r.height > 40
+          );
+        };
         if (
-          histBusy ||
-          /\b\d{1,3}%\b|đang tạo|generating|đang xử lý|processing/i.test(
-            histRawTxt,
-          )
+          Array.from(
+            histPanel.querySelectorAll('flow-pending-tile, .editor-pending-tile'),
+          ).some(isRealPendingEl)
         ) {
           hasHistoryLoading = true;
         }
@@ -1122,43 +1609,50 @@ export class FlowNavigationSubservice {
         }
       }
 
-      // 4. Kiểm tra trạng thái đang tạo dở (aria-busy trên thumbnail active, spinner, 0%..99%)
+      // 4. On new flow.google.com, ONLY visible flow-pending-tile / .editor-pending-tile means actively generating.
+      // Ignore segmentation spinners (.javascriptMaterialdesignGm3WizCircularProgressCircularProgress / "Dang tim phan doan") and hidden MDC indicators.
+      const hasVisiblePendingTile = Array.from(
+        document.querySelectorAll('flow-pending-tile, .editor-pending-tile'),
+      ).some((el) => {
+        if (el.classList.contains('fading-out')) return false;
+        const st = window.getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        return (
+          st.display !== 'none' &&
+          st.visibility !== 'hidden' &&
+          parseFloat(st.opacity || '1') !== 0 &&
+          r.width > 40 &&
+          r.height > 40
+        );
+      });
+
+      const isNewAngularEditor =
+        Boolean(document.querySelector('flow-editor-page')) &&
+        !document.querySelector('flow-navigation-rail');
+
       const activeRailBtn = document.querySelector(
         'flow-navigation-rail button.thumbnail-button.active, flow-navigation-rail button[aria-current="true"]',
       );
       const isBusyThumb = activeRailBtn?.getAttribute('aria-busy') === 'true';
 
-      const bodyIndicators = Array.from(
-        document.querySelectorAll(
-          '[role="progressbar"], mat-spinner, mat-progress-bar',
-        ),
-      ).some((el) => {
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0 && r.top >= 75;
-      });
-      const centerText = Array.from(document.querySelectorAll('span, div, p'))
-        .filter((el) => {
-          if (el.closest('flow-footer-disclaimer, flow-editor-header')) {
-            return false;
-          }
-          const r = el.getBoundingClientRect();
-          return r.top >= 85 && r.left >= 180 && r.width > 0 && r.height > 0;
-        })
-        .slice(0, 60)
-        .map((el) => el.textContent || '')
-        .join(' ');
-      const isLoading =
-        isBusyThumb ||
-        hasHistoryLoading ||
-        bodyIndicators ||
-        Boolean(
-          document.querySelector(
-            'flow-pending-tile, .editor-pending-tile, .javascriptMaterialdesignGm3WizCircularProgressCircularProgress',
-          ),
-        ) ||
-        /\b\d{1,3}%\b|đang tạo|generating|đang xử lý|processing/i.test(
-          centerText,
-        );
+      const isLoading = isNewAngularEditor
+        ? hasVisiblePendingTile
+        : isBusyThumb ||
+          hasHistoryLoading ||
+          hasVisiblePendingTile ||
+          /\b\d{1,3}%\b|đang tạo|generating/i.test(
+            Array.from(document.querySelectorAll('span, div, p'))
+              .filter((el) => {
+                if (el.closest('flow-footer-disclaimer, flow-editor-header')) {
+                  return false;
+                }
+                const r = el.getBoundingClientRect();
+                return r.top >= 85 && r.left >= 180 && r.width > 0 && r.height > 0;
+              })
+              .slice(0, 40)
+              .map((el) => el.textContent || '')
+              .join(' '),
+          );
 
       const readOnlyImg = document.querySelector(
         'flow-image-editor img.read-only-image',
@@ -1167,11 +1661,23 @@ export class FlowNavigationSubservice {
         ? readOnlyImg.currentSrc || readOnlyImg.src || ''
         : '';
 
+      if (
+        hasAiExpandablePrompt &&
+        latestAiAspectRatio === null &&
+        readOnlyImg &&
+        readOnlyImg.naturalWidth > 0 &&
+        readOnlyImg.naturalHeight > 0
+      ) {
+        latestAiWidth = readOnlyImg.naturalWidth;
+        latestAiHeight = readOnlyImg.naturalHeight;
+        latestAiAspectRatio = readOnlyImg.naturalWidth / readOnlyImg.naturalHeight;
+      }
+
+      // Strictly never mark an uploaded original (1 history step without flow-expandable-prompt) as AI-edited on new flow.google.com
       const isAiGenerated =
-        hasShareButton ||
-        aiStepsCount > 0 ||
-        rightSidebarThumbs >= 2 ||
-        hasRightHistoryPromptText;
+        resolvedStepsCount > 0
+          ? hasAiExpandablePrompt
+          : hasShareButton || rightSidebarThumbs >= 2 || hasRightHistoryPromptText;
 
       return {
         imageName,
@@ -1182,6 +1688,10 @@ export class FlowNavigationSubservice {
         aiStepsCount,
         totalHistorySteps,
         readOnlyImgSrc,
+        hasAiExpandablePrompt,
+        latestAiAspectRatio,
+        latestAiWidth,
+        latestAiHeight,
       };
     });
   }

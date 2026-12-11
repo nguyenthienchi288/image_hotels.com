@@ -261,6 +261,13 @@ export class MultiFolderUltraService {
       globalLightingPreset:
         c.globalLightingPreset ||
         DEFAULT_MULTI_STATION_CONFIG.globalLightingPreset,
+      timeOfDayMode:
+        c.timeOfDayMode === 'morning_sun' ||
+        c.timeOfDayMode === 'twilight_dusk' ||
+        c.timeOfDayMode === 'blue_hour_night' ||
+        c.timeOfDayMode === 'per_folder'
+          ? c.timeOfDayMode
+          : DEFAULT_MULTI_STATION_CONFIG.timeOfDayMode,
       keepBathroomWarm3200k:
         c.keepBathroomWarm3200k ??
         DEFAULT_MULTI_STATION_CONFIG.keepBathroomWarm3200k,
@@ -1293,9 +1300,20 @@ export class MultiFolderUltraService {
 
           // Chạy Task 1 nếu cần
           if (!skipTask1) {
+            const folderTimeMode =
+              folder.lightingPresetOverride &&
+              folder.lightingPresetOverride !== 'inherit'
+                ? undefined
+                : config.timeOfDayMode || 'morning_sun';
             let prompt =
               (folder.customPrompt || '').trim() ||
-              this.promptLibrary.getEffectivePromptByCategory(folder.category);
+              (folderTimeMode
+                ? this.promptLibrary.resolveEffectivePromptForPath(
+                    folder.relativePath,
+                    folderTimeMode,
+                    effRatio,
+                  ).prompt
+                : this.promptLibrary.getEffectivePromptByCategory(folder.category));
             prompt = applyMinimalistDeclutterToPrompt(
               prompt,
               folder.category,
@@ -1304,14 +1322,16 @@ export class MultiFolderUltraService {
             if (config.syncAspectRatioToPrompt) {
               prompt = syncPromptAspectRatio(prompt, effRatio);
             }
-            prompt = applyLightingPresetToPrompt(
-              prompt,
-              effLight,
-              folder.category,
-              config.keepBathroomWarm3200k,
-              isFromGlobalLight,
-              this.promptLibrary.getEffectiveLightingOverrides(),
-            );
+            if (!folderTimeMode || effLight !== 'default') {
+              prompt = applyLightingPresetToPrompt(
+                prompt,
+                effLight,
+                folder.category,
+                config.keepBathroomWarm3200k,
+                isFromGlobalLight,
+                this.promptLibrary.getEffectiveLightingOverrides(),
+              );
+            }
 
             const preparedOut = useMergedOneStep
               ? await prepareSaveTarget()

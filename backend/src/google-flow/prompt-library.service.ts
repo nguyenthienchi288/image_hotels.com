@@ -16,22 +16,36 @@ import { SqliteService } from '../database/sqlite.service';
 import { StudioLightingPreset } from './nano-banana-api.types';
 import {
   BEDDING_FLAT_PROMPT,
+  FOLDER_PROMPT_CODES,
+  FOLDER_PROMPT_MATRIX,
   LIGHTING_OVERRIDE_TEXT,
   PROMPT_PRESET_VERSION,
+  PROMPT_TIME_OF_DAY_KEYS,
   ROOM_PROMPT_PRESETS,
   RoomPromptPreset,
   SINGLE_FLOW_DEFAULT_MINIMALIST_PROMPT,
   SingleFlowQuickPreset,
+  categoryToFolderCode,
+  detectFolderCodeFromPath,
+  syncPromptAspectRatio,
 } from './nano-banana-prompts';
+import { StudioAspectRatio } from './nano-banana-api.types';
 import {
   CreatePromptTemplateDto,
+  FolderPromptMatrixEntry,
   ImportPromptLibraryDto,
+  PromptFolderCode,
   PromptLibraryListResponse,
+  PromptMatrixResponse,
   PromptTemplateGroup,
   PromptTemplateItem,
+  PromptTimeOfDay,
+  PromptTimeSelectionMode,
   StoredCustomPromptTemplate,
   StoredPromptLibraryFile,
   StoredPromptOverride,
+  UpdateFolderDefaultTimeDto,
+  UpdateMatrixPromptDto,
   UpdatePromptTemplateDto,
 } from './prompt-library.types';
 
@@ -251,6 +265,8 @@ export class PromptLibraryService {
     updatedAt: 0,
     overrides: {},
     customTemplates: [],
+    matrixOverrides: {},
+    folderDefaultTimes: {},
   };
 
   constructor(
@@ -358,12 +374,44 @@ export class PromptLibraryService {
         }
       }
 
+      const matrixOverrides: StoredPromptLibraryFile['matrixOverrides'] = {};
+      if (parsed?.matrixOverrides && typeof parsed.matrixOverrides === 'object') {
+        for (const [folderCodeRaw, byTime] of Object.entries(parsed.matrixOverrides)) {
+          if (!FOLDER_PROMPT_CODES.includes(folderCodeRaw as PromptFolderCode)) continue;
+          if (!byTime || typeof byTime !== 'object') continue;
+          const folderCode = folderCodeRaw as PromptFolderCode;
+          const slotMap: Partial<Record<PromptTimeOfDay, string>> = {};
+          for (const t of PROMPT_TIME_OF_DAY_KEYS) {
+            const p = this.normalizeText((byTime as Record<string, unknown>)[t]);
+            if (!p) continue;
+            if (needsPresetUpgrade && LEGACY_BOILERPLATE_RE.test(p)) continue;
+            slotMap[t] = p;
+          }
+          if (Object.keys(slotMap).length > 0) {
+            matrixOverrides[folderCode] = slotMap;
+          }
+        }
+      }
+
+      const folderDefaultTimes: StoredPromptLibraryFile['folderDefaultTimes'] = {};
+      if (parsed?.folderDefaultTimes && typeof parsed.folderDefaultTimes === 'object') {
+        for (const [folderCodeRaw, tRaw] of Object.entries(parsed.folderDefaultTimes)) {
+          if (!FOLDER_PROMPT_CODES.includes(folderCodeRaw as PromptFolderCode)) continue;
+          if (PROMPT_TIME_OF_DAY_KEYS.includes(tRaw as PromptTimeOfDay)) {
+            folderDefaultTimes[folderCodeRaw as PromptFolderCode] =
+              tRaw as PromptTimeOfDay;
+          }
+        }
+      }
+
       this.store = {
         version: Number(parsed?.version) || 1,
         presetVersion: PROMPT_PRESET_VERSION,
         updatedAt: Number(parsed?.updatedAt) || Date.now(),
         overrides,
         customTemplates,
+        matrixOverrides,
+        folderDefaultTimes,
       };
       if (needsPresetUpgrade) {
         this.persist();
@@ -457,12 +505,185 @@ export class PromptLibraryService {
     return [...builtIns, ...customs];
   }
 
+  private buildMatrixEntries(): FolderPromptMatrixEntry[] {
+    this.ensureLoaded();
+    return FOLDER_PROMPT_CODES.map((folderCode) => {
+      const def = FOLDER_PROMPT_MATRIX[folderCode];
+      const ovByTime = this.store.matrixOverrides?.[folderCode] || {};
+      const defaultTimeOfDay =
+        this.store.folderDefaultTimes?.[folderCode] || def.defaultTimeOfDay;
+      const prompts: Record<PromptTimeOfDay, string> = {
+        morning_sun: ovByTime.morning_sun?.trim() || def.prompts.morning_sun,
+        twilight_dusk:
+          ovByTime.twilight_dusk?.trim() || def.prompts.twilight_dusk,
+        blue_hour_night:
+          ovByTime.blue_hour_night?.trim() || def.prompts.blue_hour_night,
+      };
+      const isModifiedByTime: Record<PromptTimeOfDay, boolean> = {
+        morning_sun: prompts.morning_sun !== def.prompts.morning_sun,
+        twilight_dusk: prompts.twilight_dusk !== def.prompts.twilight_dusk,
+        blue_hour_night: prompts.blue_hour_night !== def.prompts.blue_hour_night,
+      };
+      return {
+        folderCode,
+        parentGroup: def.parentGroup,
+        displayName: def.displayName,
+        labelVi: def.labelVi,
+        categoryKey: def.categoryKey,
+        keywords: def.keywords,
+        defaultTimeOfDay,
+        prompts,
+        defaultPrompts: { ...def.prompts },
+        isModifiedByTime,
+        updatedAt: this.store.updatedAt,
+      };
+    });
+  }
+
+  listMatrix(): PromptMatrixResponse {
+    const entries = this.buildMatrixEntries();
+    return {
+      version: PROMPT_PRESET_VERSION,
+      updatedAt: this.store.updatedAt,
+      entries,
+    };
+  }
+
+  updateMatrixPrompt(dto: UpdateMatrixPromptDto): {
+    entry: FolderPromptMatrixEntry;
+    entries: FolderPromptMatrixEntry[];
+  } {
+    this.ensureLoaded();
+    if (!FOLDER_PROMPT_CODES.includes(dto?.folderCode)) {
+      throw new BadRequestException(`Mã thư mục không hợp lệ: ${dto?.folderCode}`);
+    }
+    if (!PROMPT_TIME_OF_DAY_KEYS.includes(dto?.timeOfDay)) {
+      throw new BadRequestException(`Khung giờ không hợp lệ: ${dto?.timeOfDay}`);
+    }
+    const prompt = this.normalizeText(dto?.prompt);
+    if (!prompt) {
+      throw new BadRequestException('Nội dung Prompt không được để trống.');
+    }
+
+    const def = FOLDER_PROMPT_MATRIX[dto.folderCode];
+    if (!this.store.matrixOverrides) this.store.matrixOverrides = {};
+    const existing = { ...(this.store.matrixOverrides[dto.folderCode] || {}) };
+    if (prompt === def.prompts[dto.timeOfDay]) {
+      delete existing[dto.timeOfDay];
+    } else {
+      existing[dto.timeOfDay] = prompt;
+    }
+    if (Object.keys(existing).length === 0) {
+      delete this.store.matrixOverrides[dto.folderCode];
+    } else {
+      this.store.matrixOverrides[dto.folderCode] = existing;
+    }
+    this.persist();
+    const entries = this.buildMatrixEntries();
+    const entry = entries.find((e) => e.folderCode === dto.folderCode)!;
+    return { entry, entries };
+  }
+
+  updateFolderDefaultTime(dto: UpdateFolderDefaultTimeDto): {
+    entry: FolderPromptMatrixEntry;
+    entries: FolderPromptMatrixEntry[];
+  } {
+    this.ensureLoaded();
+    if (!FOLDER_PROMPT_CODES.includes(dto?.folderCode)) {
+      throw new BadRequestException(`Mã thư mục không hợp lệ: ${dto?.folderCode}`);
+    }
+    if (!PROMPT_TIME_OF_DAY_KEYS.includes(dto?.defaultTimeOfDay)) {
+      throw new BadRequestException(
+        `Khung giờ mặc định không hợp lệ: ${dto?.defaultTimeOfDay}`,
+      );
+    }
+    const def = FOLDER_PROMPT_MATRIX[dto.folderCode];
+    if (!this.store.folderDefaultTimes) this.store.folderDefaultTimes = {};
+    if (dto.defaultTimeOfDay === def.defaultTimeOfDay) {
+      delete this.store.folderDefaultTimes[dto.folderCode];
+    } else {
+      this.store.folderDefaultTimes[dto.folderCode] = dto.defaultTimeOfDay;
+    }
+    this.persist();
+    const entries = this.buildMatrixEntries();
+    const entry = entries.find((e) => e.folderCode === dto.folderCode)!;
+    return { entry, entries };
+  }
+
+  resetFolderMatrix(folderCode?: PromptFolderCode): {
+    resetCount: number;
+    entries: FolderPromptMatrixEntry[];
+  } {
+    this.ensureLoaded();
+    let resetCount = 0;
+    if (folderCode) {
+      if (!FOLDER_PROMPT_CODES.includes(folderCode)) {
+        throw new BadRequestException(`Mã thư mục không hợp lệ: ${folderCode}`);
+      }
+      if (this.store.matrixOverrides?.[folderCode]) {
+        resetCount += Object.keys(this.store.matrixOverrides[folderCode]!).length;
+        delete this.store.matrixOverrides[folderCode];
+      }
+      if (this.store.folderDefaultTimes?.[folderCode]) {
+        delete this.store.folderDefaultTimes[folderCode];
+      }
+    } else {
+      for (const map of Object.values(this.store.matrixOverrides || {})) {
+        resetCount += Object.keys(map || {}).length;
+      }
+      this.store.matrixOverrides = {};
+      this.store.folderDefaultTimes = {};
+    }
+    this.persist();
+    return { resetCount, entries: this.buildMatrixEntries() };
+  }
+
+  resolveEffectivePromptForPath(
+    pathOrFileName: string,
+    timeMode: PromptTimeSelectionMode = 'morning_sun',
+    aspectRatio: StudioAspectRatio | '21:9' | string = '16:9',
+  ): {
+    folderCode: PromptFolderCode;
+    categoryKey: SceneCategoryKey;
+    timeOfDay: PromptTimeOfDay;
+    prompt: string;
+    isModified: boolean;
+  } {
+    this.ensureLoaded();
+    const folderCode = detectFolderCodeFromPath(pathOrFileName);
+    const def = FOLDER_PROMPT_MATRIX[folderCode];
+    const folderDefault =
+      this.store.folderDefaultTimes?.[folderCode] || def.defaultTimeOfDay;
+    const resolvedTime: PromptTimeOfDay =
+      timeMode === 'per_folder' ? folderDefault : timeMode;
+    const matrixOv =
+      this.store.matrixOverrides?.[folderCode]?.[resolvedTime]?.trim();
+    const legacyOv =
+      resolvedTime === 'morning_sun'
+        ? this.store.overrides[def.categoryKey]?.prompt?.trim()
+        : undefined;
+    const rawPrompt =
+      matrixOv ||
+      legacyOv ||
+      def.prompts[resolvedTime] ||
+      def.prompts.morning_sun;
+    const prompt = syncPromptAspectRatio(rawPrompt, aspectRatio);
+    return {
+      folderCode,
+      categoryKey: def.categoryKey,
+      timeOfDay: resolvedTime,
+      prompt,
+      isModified: Boolean(matrixOv || legacyOv),
+    };
+  }
+
   listTemplates(): PromptLibraryListResponse {
     const templates = this.buildTemplatesList();
     return {
       version: PROMPT_PRESET_VERSION,
       updatedAt: this.store.updatedAt,
       templates,
+      matrix: this.buildMatrixEntries(),
     };
   }
 
@@ -470,13 +691,28 @@ export class PromptLibraryService {
     return this.buildTemplatesList().find((t) => t.id === id);
   }
 
-  getEffectivePromptByCategory(category: SceneCategoryKey): string {
+  getEffectivePromptByCategory(
+    category: SceneCategoryKey,
+    timeMode: PromptTimeSelectionMode = 'morning_sun',
+  ): string {
     this.ensureLoaded();
-    const ov = this.store.overrides[category];
-    if (ov?.prompt?.trim()) {
-      return ov.prompt.trim();
+    const folderCode = categoryToFolderCode(category);
+    const def = FOLDER_PROMPT_MATRIX[folderCode];
+    const resolvedTime: PromptTimeOfDay =
+      timeMode === 'per_folder'
+        ? this.store.folderDefaultTimes?.[folderCode] || def.defaultTimeOfDay
+        : timeMode;
+    const matrixOv =
+      this.store.matrixOverrides?.[folderCode]?.[resolvedTime]?.trim();
+    if (matrixOv) return matrixOv;
+    if (resolvedTime === 'morning_sun') {
+      const ov = this.store.overrides[category];
+      if (ov?.prompt?.trim()) {
+        return ov.prompt.trim();
+      }
+      return ROOM_PROMPT_PRESETS[category].defaultPrompt;
     }
-    return ROOM_PROMPT_PRESETS[category].defaultPrompt;
+    return def.prompts[resolvedTime];
   }
 
   getEffectiveRoomPresetsMap(): Record<SceneCategoryKey, RoomPromptPreset> {
@@ -690,10 +926,16 @@ export class PromptLibraryService {
   resetAllDefaults(keepCustomTemplates = true): {
     resetCount: number;
     templates: PromptTemplateItem[];
+    matrix: FolderPromptMatrixEntry[];
   } {
     this.ensureLoaded();
-    const resetCount = Object.keys(this.store.overrides).length;
+    let resetCount = Object.keys(this.store.overrides).length;
+    for (const map of Object.values(this.store.matrixOverrides || {})) {
+      resetCount += Object.keys(map || {}).length;
+    }
     this.store.overrides = {};
+    this.store.matrixOverrides = {};
+    this.store.folderDefaultTimes = {};
     if (!keepCustomTemplates) {
       this.store.customTemplates = [];
     }
@@ -701,6 +943,7 @@ export class PromptLibraryService {
     return {
       resetCount,
       templates: this.buildTemplatesList(),
+      matrix: this.buildMatrixEntries(),
     };
   }
 

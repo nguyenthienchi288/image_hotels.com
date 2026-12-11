@@ -53,6 +53,10 @@ export interface EditorImageInfo {
   aiStepsCount?: number;
   totalHistorySteps?: number;
   readOnlyImgSrc?: string;
+  hasAiExpandablePrompt?: boolean;
+  latestAiAspectRatio?: number | null;
+  latestAiWidth?: number;
+  latestAiHeight?: number;
 }
 
 export interface ProjectGridMediaItem {

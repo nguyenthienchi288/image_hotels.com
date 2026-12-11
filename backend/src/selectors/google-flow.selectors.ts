@@ -13,6 +13,7 @@ export interface GoogleFlowSelectorMap {
   editorTitleHeadingSelectors: string[];
   editModeToggleRegex: string;
   editModeExcludeRegex: string;
+  editButtonIconLigatures: string[];
   promptBoxSelector: string;
   proseMirrorSelectors: string[];
   clearPromptButtonSelector: string;
@@ -31,12 +32,21 @@ export interface GoogleFlowSelectorMap {
   headerRightContainerSelector: string;
   historyHotbarDownloadSelector: string;
   mobileMoreOptionsSelectors: string[];
+  forbiddenCloseButtonSelector: string;
+  aspectRatioOptionSelectors: string[];
+  segmentChipSelector: string;
+  editModeTriggerSelector: string;
 }
 
 export const GOOGLE_FLOW_DEFAULT_SELECTORS: GoogleFlowSelectorMap = {
   promptInputCandidates: [
+    'div.base-prompt-box div.ProseMirror[contenteditable="true"][role="textbox"]',
+    'div.base-prompt-box .ProseMirror[contenteditable="true"]',
     'flow-edit-image-prompt-box .ProseMirror[contenteditable="true"]',
-    'flow-rich-text-editor .prosemirror-editor div.ProseMirror[contenteditable="true"]',
+    'flow-stage-edit-image-prompt-box .ProseMirror[contenteditable="true"]',
+    'flow-base-prompt-box .ProseMirror[contenteditable="true"]',
+    'flow-rich-text-editor .ProseMirror[contenteditable="true"]',
+    'flow-editor-page [contenteditable="true"][role="textbox"]',
     'div.ProseMirror[contenteditable="true"][role="textbox"]',
     'div.ProseMirror[contenteditable="true"]',
     '[role="textbox"][contenteditable="true"]',
@@ -65,23 +75,39 @@ export const GOOGLE_FLOW_DEFAULT_SELECTORS: GoogleFlowSelectorMap = {
     'flow-editable-text .editable-text-sizer',
     'flow-editable-text input.editable-text-input',
   ],
-  editModeToggleRegex: '^(Chỉnh sửa|Edit)$',
-  editModeExcludeRegex: 'Đã chỉnh sửa xong|Tạo ảnh động|Animate',
-  promptBoxSelector: 'flow-edit-image-prompt-box',
+  editModeToggleRegex: '^(Chỉnh sửa|Chỉnh sửa ảnh|Sửa|Edit|Edit image)$',
+  editModeExcludeRegex: 'Đã chỉnh sửa xong|Xong|Done|Tạo ảnh động|Animate|Đổi tên|Rename|Tải xuống|Download',
+  editButtonIconLigatures: [
+    'edit',
+    'draw',
+    'brush',
+    'stylus',
+    'auto_fix_high',
+    'edit_note',
+  ],
+  promptBoxSelector:
+    'div.base-prompt-box, flow-edit-image-prompt-box, flow-stage-edit-image-prompt-box, flow-base-prompt-box',
   proseMirrorSelectors: [
+    'div.base-prompt-box div.ProseMirror[contenteditable="true"][role="textbox"]',
+    'div.base-prompt-box .ProseMirror[contenteditable="true"]',
     'flow-edit-image-prompt-box .ProseMirror[contenteditable="true"]',
-    'flow-rich-text-editor .prosemirror-editor div.ProseMirror[contenteditable="true"]',
-    'div.ProseMirror[contenteditable="true"][role="textbox"]',
+    'flow-stage-edit-image-prompt-box .ProseMirror[contenteditable="true"]',
+    'flow-base-prompt-box .ProseMirror[contenteditable="true"]',
+    'flow-rich-text-editor .ProseMirror[contenteditable="true"]',
+    'flow-editor-page [contenteditable="true"][role="textbox"]',
   ],
   clearPromptButtonSelector:
-    'flow-edit-image-prompt-box button.clear-button, button.clear-button',
+    'div.base-prompt-box button.clear-button, flow-edit-image-prompt-box button.clear-button, button.clear-button',
   generateButtonSelectors: [
+    'div.base-prompt-box flow-generate-icon-button button.generate-icon-button[type="submit"]',
+    'flow-generate-icon-button button.generate-icon-button[type="submit"]',
     'flow-generate-icon-button button.generate-icon-button',
     'flow-edit-image-prompt-box button[aria-label*="Bắt đầu tạo" i]',
     'flow-edit-image-prompt-box button[aria-label*="Start generating" i]',
     'flow-edit-image-prompt-box button[aria-label*="Generate" i]',
   ],
   settingsTriggerSelectors: [
+    'div.base-prompt-box button.settings-trigger-button',
     'flow-base-prompt-box button.settings-trigger-button',
     'flow-edit-image-prompt-box button.settings-trigger-button',
     'button[aria-label="Điều kiện kích hoạt cài đặt"]',
@@ -96,8 +122,7 @@ export const GOOGLE_FLOW_DEFAULT_SELECTORS: GoogleFlowSelectorMap = {
     '.cdk-overlay-container .aspect-ratio-menu-panel.mat-mdc-menu-panel, .cdk-overlay-container .aspect-ratio-menu-panel',
   historyPanelSelector: 'flow-editor-history-panel',
   historyStepImageSelector: 'flow-editor-history-step-image',
-  pendingTileSelector:
-    'flow-pending-tile, .editor-pending-tile, .javascriptMaterialdesignGm3WizCircularProgressCircularProgress',
+  pendingTileSelector: 'flow-pending-tile, .editor-pending-tile',
   errorTileSelector: 'flow-error-tile',
   readOnlyImageSelector: 'flow-image-editor img.read-only-image',
   doneButtonSelectors: [
@@ -112,4 +137,16 @@ export const GOOGLE_FLOW_DEFAULT_SELECTORS: GoogleFlowSelectorMap = {
     'button[aria-label="Tùy chọn khác"]',
     'button[aria-label="More options"]',
   ],
+  forbiddenCloseButtonSelector:
+    '.base-prompt-box .top-right-actions button[aria-label="Đóng"], .base-prompt-box .top-right-actions button[aria-label="Close"], .base-prompt-box .top-right-actions button',
+  aspectRatioOptionSelectors: [
+    'flow-menu-item button[role="menuitemradio"]',
+    '.aspect-ratio-menu-panel button.flow-internal-menu-item',
+    '.aspect-ratio-menu-panel button[role="menuitemradio"]',
+    '.aspect-ratio-menu-panel button.mat-mdc-menu-item',
+  ],
+  segmentChipSelector:
+    'flow-rich-text-editor .leading-items flow-segment-edit-chip, flow-segment-edit-chip, [class*="segment-chip"]',
+  editModeTriggerSelector:
+    'flow-editor-page button, flow-editor-page [role="button"], flow-editor-page a[flow-button], flow-editor-page [flow-button]',
 };

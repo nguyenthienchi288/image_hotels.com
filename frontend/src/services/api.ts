@@ -30,7 +30,11 @@ import {
   FlowTask1Config,
   FlowTask2Config,
   FlowTaskState,
+  FolderPromptMatrixEntry,
   GeminiConfigStatus,
+  PromptFolderCode,
+  PromptMatrixResponse,
+  PromptTimeOfDay,
   GeminiPoolStatusResponse,
   GeminiPoolTestResponse,
   SelectWrinkledOnAgodaPayload,
@@ -874,6 +878,76 @@ export async function importPromptTemplates(
   if (!res.ok) {
     throw new Error(
       await parseHttpErrorDetail(res, 'Không nhập được file JSON Thư viện Prompt.'),
+    );
+  }
+  return res.json();
+}
+
+export async function getPromptMatrix(): Promise<PromptMatrixResponse> {
+  const res = await fetch('/api/google-flow/prompt-templates/matrix');
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không tải được ma trận 36 Prompt.'),
+    );
+  }
+  return res.json();
+}
+
+export async function updateMatrixPrompt(payload: {
+  folderCode: PromptFolderCode;
+  timeOfDay: PromptTimeOfDay;
+  prompt: string;
+}): Promise<{
+  entry: FolderPromptMatrixEntry;
+  entries: FolderPromptMatrixEntry[];
+}> {
+  const res = await fetch('/api/google-flow/prompt-templates/matrix', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không lưu được Prompt theo thư mục & khung giờ.'),
+    );
+  }
+  return res.json();
+}
+
+export async function updateFolderDefaultTime(payload: {
+  folderCode: PromptFolderCode;
+  defaultTimeOfDay: PromptTimeOfDay;
+}): Promise<{
+  entry: FolderPromptMatrixEntry;
+  entries: FolderPromptMatrixEntry[];
+}> {
+  const res = await fetch('/api/google-flow/prompt-templates/matrix/default-time', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không cập nhật được khung giờ mặc định.'),
+    );
+  }
+  return res.json();
+}
+
+export async function resetFolderMatrixPrompts(
+  folderCode?: PromptFolderCode,
+): Promise<{
+  resetCount: number;
+  entries: FolderPromptMatrixEntry[];
+}> {
+  const res = await fetch('/api/google-flow/prompt-templates/matrix/reset-folder', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(folderCode ? { folderCode } : {}),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await parseHttpErrorDetail(res, 'Không khôi phục được Prompt thư mục.'),
     );
   }
   return res.json();

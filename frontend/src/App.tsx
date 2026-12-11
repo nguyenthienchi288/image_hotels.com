@@ -32,17 +32,24 @@ import { BentoSegmentedTabs } from './components/bento/BentoPrimitives';
 import { BENTO_UI_MASTER_CONFIG } from './config/bentoUiMasterConfig';
 import { OVERNIGHT_MODE_UI_CONFIG } from './config/overnightModeConfig';
 import { PLATFORM_EVOLUTION_UI_CONFIG } from './config/platformEvolutionUiConfig';
-import { ActiveFolderProvider } from './context/ActiveFolderContext';
+import {
+  DualActionBarScope,
+  FolderDualActionBar,
+} from './components/common/FolderDualActionBar';
+import { ActiveFolderProvider, useActiveFolder } from './context/ActiveFolderContext';
 import { AiHubProvider, useAiHub } from './context/AiHubContext';
 import { WorkspaceRootFolderBar } from './components/common/WorkspaceRootFolderBar';
 import {
+  applyScraperToRoot,
   continueAfterVerification,
   createOvernightModeSocket,
   createScraperSocket,
   DEFAULT_HOTELS_URL,
+  exportRootFolderZip,
   fetchHotelFilesForRenamer,
   getOvernightModeStatus,
   getScrapeStatus,
+  getZipUrl,
   listDownloadedHotels,
   startScrape,
   stopScrape,
@@ -52,6 +59,7 @@ import {
   AutoRenameConfig,
   DownloadedHotelSummary,
   DownloadSourceTab,
+  FolderOutputMode,
   JobState,
   LogEntry,
   OvernightSyncPayload,
@@ -76,6 +84,83 @@ const INITIAL_JOB: JobState = {
   failedImages: 0,
   logs: [],
   startedAt: 0,
+};
+
+const HotelsTabDualActionBar: React.FC<{
+  job: JobState;
+  onNotify: (type: ToastMessage['type'], msg: string) => void;
+}> = ({ job, onNotify }) => {
+  const { activeRootFolderPath, refreshFolderInfo, refreshSnapshots } =
+    useActiveFolder();
+  const [dualBusy, setDualBusy] = useState<FolderOutputMode | null>(null);
+  const [lastSnapshotId, setLastSnapshotId] = useState<string | null>(null);
+  const [lastDualStatus, setLastDualStatus] = useState<string | null>(null);
+  const hasAnyDownloaded = job.downloadedImages > 0;
+
+  return (
+    <FolderDualActionBar
+      actionSummary={
+        hasAnyDownloaded
+          ? `Ghi đồng bộ ${job.downloadedImages} ảnh Hotels.com vào thư mục gốc`
+          : 'Xuất .ZIP thư mục gốc đang chọn hoặc chạy tải Hotels.com để đồng bộ trực tiếp'
+      }
+      zipDisabled={!hasAnyDownloaded && !activeRootFolderPath}
+      inPlaceDisabled={!hasAnyDownloaded || !job.jobId}
+      busyMode={dualBusy}
+      lastSnapshotId={lastSnapshotId}
+      lastStatusText={lastDualStatus}
+      onExportZip={async () => {
+        setDualBusy('zip');
+        try {
+          if (hasAnyDownloaded && job.jobId) {
+            const a = document.createElement('a');
+            a.href = getZipUrl(job.jobId);
+            a.download = `${job.hotelFolder || 'hotels_photos'}.zip`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setLastDualStatus('Đã bắt đầu tải file .ZIP.');
+          } else if (activeRootFolderPath) {
+            const name = await exportRootFolderZip({
+              rootFolderPath: activeRootFolderPath,
+            });
+            setLastDualStatus(`Đã xuất ${name}.`);
+          }
+        } catch (err) {
+          onNotify(
+            'error',
+            err instanceof Error ? err.message : 'Không xuất được file .ZIP.',
+          );
+        } finally {
+          setDualBusy(null);
+        }
+      }}
+      onApplyInPlace={async () => {
+        if (!activeRootFolderPath || !job.jobId) return;
+        setDualBusy('inplace');
+        try {
+          const res = await applyScraperToRoot({
+            jobId: job.jobId,
+            targetRootFolderPath: activeRootFolderPath,
+          });
+          setLastSnapshotId(res.snapshotId);
+          setLastDualStatus(res.message);
+          onNotify('success', res.message);
+          await refreshFolderInfo();
+          await refreshSnapshots();
+        } catch (err) {
+          onNotify(
+            'error',
+            err instanceof Error
+              ? err.message
+              : 'Không đồng bộ được vào thư mục gốc.',
+          );
+        } finally {
+          setDualBusy(null);
+        }
+      }}
+    />
+  );
 };
 
 export function App() {
@@ -612,6 +697,7 @@ export function App() {
               ]}
             />
 
+          <DualActionBarScope active={activeStep === 'step1-download' && downloadSource === 'batch'}>
           <div className={downloadSource === 'batch' ? 'block' : 'hidden'}>
             <StayBatchDownloader
               onOpenInConverter={handleOpenHotelInConverter}
@@ -622,7 +708,9 @@ export function App() {
               onNotify={pushToast}
             />
           </div>
+          </DualActionBarScope>
 
+          <DualActionBarScope active={activeStep === 'step1-download' && downloadSource === 'hotels'}>
           <div
             className={
               downloadSource === 'hotels' ? 'block space-y-6' : 'hidden'
@@ -667,8 +755,12 @@ export function App() {
               job={job}
               onOpenInRenamer={handleOpenHotelInRenamer}
             />
-          </div>
 
+            <HotelsTabDualActionBar job={job} onNotify={pushToast} />
+          </div>
+          </DualActionBarScope>
+
+          <DualActionBarScope active={activeStep === 'step1-download' && downloadSource === 'yanolja'}>
           <div className={downloadSource === 'yanolja' ? 'block' : 'hidden'}>
             <YanoljaDownloader
               incomingUrl={yanoljaIncomingUrl}
@@ -678,6 +770,7 @@ export function App() {
               onNotify={pushToast}
             />
           </div>
+          </DualActionBarScope>
 
           {/* Danh sách thư mục đã tải dùng chung */}
           {downloadedHotels.length > 0 && (
@@ -744,6 +837,7 @@ export function App() {
             ]}
           />
 
+          <DualActionBarScope active={activeStep === 'step2-process' && processSubTab === 'converter'}>
           <div
             className={processSubTab === 'converter' ? 'block' : 'hidden'}
           >
@@ -753,7 +847,9 @@ export function App() {
               onNotify={pushToast}
             />
           </div>
+          </DualActionBarScope>
 
+          <DualActionBarScope active={activeStep === 'step2-process' && processSubTab === 'deduplicator'}>
           <div
             className={processSubTab === 'deduplicator' ? 'block' : 'hidden'}
           >
@@ -763,7 +859,9 @@ export function App() {
               onDiskCleaned={refreshDownloadedHotels}
             />
           </div>
+          </DualActionBarScope>
 
+          <DualActionBarScope active={activeStep === 'step2-process' && processSubTab === 'classifier'}>
           <div
             className={processSubTab === 'classifier' ? 'block' : 'hidden'}
           >
@@ -779,7 +877,9 @@ export function App() {
               onDiskUpdated={refreshDownloadedHotels}
             />
           </div>
+          </DualActionBarScope>
 
+          <DualActionBarScope active={activeStep === 'step2-process' && processSubTab === 'renamer'}>
           <div className={processSubTab === 'renamer' ? 'block' : 'hidden'}>
             <BatchImageRenamer
               incomingBatch={renamerBatch}
@@ -787,6 +887,7 @@ export function App() {
               onDiskRenamed={refreshDownloadedHotels}
             />
           </div>
+          </DualActionBarScope>
         </div>
 
         {/* BƯỚC 3: Tự động hóa Google Flow ULTRA & Nano Banana 2K API Studio */}
@@ -807,6 +908,7 @@ export function App() {
             ]}
           />
 
+          <DualActionBarScope active={activeStep === 'step3-flow' && step3Tab === 'chrome-flow'}>
           <div className={step3Tab === 'chrome-flow' ? 'block' : 'hidden'}>
             <GoogleFlowAutomation
               onNotify={pushToast}
@@ -820,7 +922,9 @@ export function App() {
               onDiskUpdated={refreshDownloadedHotels}
             />
           </div>
+          </DualActionBarScope>
 
+          <DualActionBarScope active={activeStep === 'step3-flow' && step3Tab === 'api-studio'}>
           <div className={step3Tab === 'api-studio' ? 'block' : 'hidden'}>
             <NanoBananaApiStudio
               defaultFolderPath={
@@ -835,23 +939,29 @@ export function App() {
               onDiskUpdated={refreshDownloadedHotels}
             />
           </div>
+          </DualActionBarScope>
         </div>
 
         {/* CÔNG CỤ: Naver Map Nearby Scraper */}
+        <DualActionBarScope active={activeStep === 'naver-map'}>
         <div className={activeStep === 'naver-map' ? 'block' : 'hidden'}>
           <NaverMapScraper onNotify={pushToast} />
         </div>
+        </DualActionBarScope>
 
         {/* CÔNG CỤ: Sắp xếp ảnh Agoda Extranet */}
+        <DualActionBarScope active={activeStep === 'agoda-sorter'}>
         <div className={activeStep === 'agoda-sorter' ? 'block' : 'hidden'}>
           <AgodaPhotoSorter
             onNotify={pushToast}
             onGoToGoogleFlow={handleClassifierToGoogleFlow}
           />
         </div>
+        </DualActionBarScope>
 
         {/* KHO MEDIA HUB */}
         {PLATFORM_EVOLUTION_UI_CONFIG.visibilityFlags.showMediaHub && (
+          <DualActionBarScope active={activeStep === 'media-hub'}>
           <div className={activeStep === 'media-hub' ? 'block' : 'hidden'}>
             <MediaHubPanel
               downloadedHotels={downloadedHotels}
@@ -859,6 +969,7 @@ export function App() {
               onDiskUpdated={refreshDownloadedHotels}
             />
           </div>
+          </DualActionBarScope>
         )}
       </main>
 

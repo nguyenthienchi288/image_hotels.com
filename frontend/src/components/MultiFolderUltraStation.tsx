@@ -38,12 +38,14 @@ import {
   DownloadedHotelSummary,
   FolderModelOverride,
   FolderOutputMode,
+  FolderPromptMatrixEntry,
   MultiStationConfig,
   MultiStationRunMode,
   MultiStationScanResponse,
   MultiStationScannedFolder,
   MultiStationState,
   PromptTemplateItem,
+  PromptTimeSelectionMode,
   SavedFolderLinkEntry,
   StudioAspectRatio,
   StudioLightingPreset,
@@ -57,11 +59,14 @@ import {
   PROMPT_PRESET_VERSION,
   applyMinimalistDeclutterToPrompt,
   dispatchPromptLibraryUpdated,
+  readCachedPromptMatrix,
   readCachedPromptTemplates,
+  resolvePromptFromMatrix,
   syncPromptAspectRatio,
 } from '../utils/minimalistPrompts';
 import { BENTO_UI_MASTER_CONFIG } from '../config/bentoUiMasterConfig';
 import { stripEmojis } from './bento/BentoPrimitives';
+import { FlowTimeOfDayQuickBar } from './flow/FlowTimeOfDayQuickBar';
 import { PromptLibraryModal } from './PromptLibraryModal';
 
 interface MultiFolderUltraStationProps {
@@ -91,6 +96,7 @@ const DEFAULT_CONFIG: MultiStationConfig = {
   thinkingLevel: 'medium',
   mergedOneStepDownload: true,
   globalLightingPreset: 'default',
+  timeOfDayMode: 'morning_sun',
   keepBathroomWarm3200k: true,
   routingMode: 'banana_3_all',
   fallbackPolicy: 'auto_4k_then_1k',
@@ -182,7 +188,37 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
   const [promptTemplates, setPromptTemplates] = useState<PromptTemplateItem[]>(
     () => readCachedPromptTemplates() || FALLBACK_PROMPT_TEMPLATES,
   );
+  const [promptMatrix, setPromptMatrix] = useState<FolderPromptMatrixEntry[] | null>(
+    () => readCachedPromptMatrix(),
+  );
   const [promptModalOpen, setPromptModalOpen] = useState(false);
+
+  const handleSelectTimeOfDayMode = (
+    nextMode: PromptTimeSelectionMode,
+    matrixOverride?: FolderPromptMatrixEntry[] | null,
+  ) => {
+    setConfig((p) => ({ ...p, timeOfDayMode: nextMode }));
+    const activeMatrix = matrixOverride ?? promptMatrix;
+    setFolderRows((prev) =>
+      prev.map((row) => {
+        const effRatio =
+          row.aspectRatioOverride === 'inherit'
+            ? config.aspectRatio
+            : row.aspectRatioOverride;
+        const resolved = resolvePromptFromMatrix(
+          row.relativePath || row.category,
+          nextMode,
+          effRatio,
+          activeMatrix,
+        );
+        return {
+          ...row,
+          defaultPrompt: resolved.prompt,
+          promptText: resolved.prompt,
+        };
+      }),
+    );
+  };
 
   const [scanning, setScanning] = useState(false);
   const [scanSummary, setScanSummary] =
@@ -600,6 +636,12 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
   return (
     <div className="space-y-5">
       <TaskApiToggleBar workflowKey="step3_flow_smart_match" />
+      <FlowTimeOfDayQuickBar
+        value={config.timeOfDayMode || 'morning_sun'}
+        onChange={(nextMode) => handleSelectTimeOfDayMode(nextMode)}
+        onOpenVisualStudio={() => setPromptModalOpen(true)}
+        disabled={isRunning}
+      />
       {/* 1. CẤU HÌNH TẠO ẢNH & PROMPT MẶC ĐỊNH */}
       <section className="bento-card-compact">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1735,8 +1777,17 @@ export const MultiFolderUltraStation: React.FC<MultiFolderUltraStationProps> = (
 
       <PromptLibraryModal
         open={promptModalOpen}
+        initialTimeOfDay={
+          config.timeOfDayMode && config.timeOfDayMode !== 'per_folder'
+            ? config.timeOfDayMode
+            : 'morning_sun'
+        }
         onClose={() => setPromptModalOpen(false)}
         onNotify={onNotify}
+        onMatrixUpdated={(entries) => {
+          setPromptMatrix(entries);
+          handleSelectTimeOfDayMode(config.timeOfDayMode || 'morning_sun', entries);
+        }}
         onTemplatesChanged={syncFolderRowsWithTemplates}
       />
     </div>

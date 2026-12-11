@@ -1,5 +1,6 @@
 import type { WorkspaceStep } from '../types';
 import { FOLDER_DUAL_ACTION_UI_CONFIG } from './folderDualActionUiConfig';
+import { FLOW_PROMPT_STUDIO_UI_CONFIG } from './flowPromptStudioUiConfig';
 
 export interface BentoNavItem {
   id: WorkspaceStep;
@@ -21,6 +22,7 @@ export const BENTO_UI_MASTER_CONFIG = {
     showTechnicalInternalPaths: false,
     showCompactHeaderStatusDot: true,
     ...FOLDER_DUAL_ACTION_UI_CONFIG.visibilityFlags,
+    ...FLOW_PROMPT_STUDIO_UI_CONFIG.visibilityFlags,
   },
 
   mainNav: [
@@ -81,14 +83,19 @@ export const BENTO_UI_MASTER_CONFIG = {
         medium: 'Trung bình',
         high: 'Cao',
       },
-      mergedOneStepLabel: 'Chế độ Gộp 1 Bước: Tạo & Tải thẳng 2K',
+      mergedOneStepLabel: 'Tạo 2K & Tự động tải về ngay trong 1 bước',
       mergedOneStepDesc:
-        'Tạo ảnh 2K gốc trên Nano Banana 3 và tải trực tiếp về máy theo tên file gốc, rút ngắn 50% thời gian.',
+        'Tạo ảnh 2K gốc trên Nano Banana 3 và tải trực tiếp về máy theo tên file gốc, tránh chạy trùng Việc 2.',
+      skipAlreadyEditedLabel: 'Bỏ qua ảnh đã có bản AI 16:9',
+      skipAlreadyEditedDesc:
+        'Tự động bỏ qua ảnh đã có bước lịch sử AI khung ngang 16:9. Bỏ tích để ép chạy lại 100% toàn bộ ảnh trong dự án.',
+      task2RecoverySubtitle: 'Tải thu hồi ảnh 2K từ dự án đã tạo sẵn',
       restoreNanoBanana3PromptsLabel: 'Khôi phục bộ Prompt chuẩn Nano Banana 3',
       aspectRatioLabel: 'Tỷ lệ khung hình',
       aspectRatio16x9Label: '16:9 (Màn hình rộng)',
       flowDomainHint:
         'Mở dự án trên https://flow.google.com/project/... hoặc trang chỉnh sửa /edit/...',
+      promptStudio: FLOW_PROMPT_STUDIO_UI_CONFIG,
     },
     nearbyMap: {
       scanCta: 'Bắt đầu quét địa điểm',

@@ -339,6 +339,13 @@ export class NanoBananaApiService {
       )
         ? (c.globalLightingPreset as StudioLightingPreset)
         : DEFAULT_STUDIO_GENERATION_CONFIG.globalLightingPreset,
+      timeOfDayMode:
+        c.timeOfDayMode === 'morning_sun' ||
+        c.timeOfDayMode === 'twilight_dusk' ||
+        c.timeOfDayMode === 'blue_hour_night' ||
+        c.timeOfDayMode === 'per_folder'
+          ? c.timeOfDayMode
+          : DEFAULT_STUDIO_GENERATION_CONFIG.timeOfDayMode,
       keepBathroomWarm3200k:
         c.keepBathroomWarm3200k ??
         DEFAULT_STUDIO_GENERATION_CONFIG.keepBathroomWarm3200k,
@@ -1248,9 +1255,20 @@ export class NanoBananaApiService {
         ? config.globalLightingPreset
         : (effectiveFolderCfg.lightingPresetOverride as StudioLightingPreset);
 
+      const folderTimeMode =
+        effectiveFolderCfg.lightingPresetOverride &&
+        effectiveFolderCfg.lightingPresetOverride !== 'inherit'
+          ? undefined
+          : config.timeOfDayMode || 'morning_sun';
       let prompt =
         (effectiveFolderCfg.customPrompt || '').trim() ||
-        this.promptLibrary.getEffectivePromptByCategory(category);
+        (folderTimeMode
+          ? this.promptLibrary.resolveEffectivePromptForPath(
+              folderRel === '.' ? category : folderRel,
+              folderTimeMode,
+              folderAspectRatio,
+            ).prompt
+          : this.promptLibrary.getEffectivePromptByCategory(category));
       prompt = applyMinimalistDeclutterToPrompt(
         prompt,
         category,
@@ -1259,14 +1277,16 @@ export class NanoBananaApiService {
       if (config.syncAspectRatioToPrompt) {
         prompt = syncPromptAspectRatio(prompt, folderAspectRatio);
       }
-      prompt = applyLightingPresetToPrompt(
-        prompt,
-        folderLighting,
-        category,
-        config.keepBathroomWarm3200k,
-        isFromGlobalPreset,
-        this.promptLibrary.getEffectiveLightingOverrides(),
-      );
+      if (!folderTimeMode || folderLighting !== 'default') {
+        prompt = applyLightingPresetToPrompt(
+          prompt,
+          folderLighting,
+          category,
+          config.keepBathroomWarm3200k,
+          isFromGlobalPreset,
+          this.promptLibrary.getEffectiveLightingOverrides(),
+        );
+      }
 
       for (const img of imgs) {
         tasks.push({

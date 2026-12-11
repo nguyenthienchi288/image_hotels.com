@@ -36,10 +36,12 @@ import {
   DownloadedHotelSummary,
   FolderModelOverride,
   FolderOutputMode,
+  FolderPromptMatrixEntry,
   GeminiConfigStatus,
   NanoBananaJobState,
   NanoBananaQuotaCheckResponse,
   PromptTemplateItem,
+  PromptTimeSelectionMode,
   ScanStudioFoldersResponse,
   ScannedStudioFolder,
   SceneCategoryKey,
@@ -55,11 +57,14 @@ import {
   PROMPT_LIBRARY_UPDATED_EVENT,
   applyMinimalistDeclutterToPrompt,
   dispatchPromptLibraryUpdated,
+  readCachedPromptMatrix,
   readCachedPromptTemplates,
+  resolvePromptFromMatrix,
   syncPromptAspectRatio,
 } from '../utils/minimalistPrompts';
 import { BENTO_UI_MASTER_CONFIG } from '../config/bentoUiMasterConfig';
 import { stripEmojis } from './bento/BentoPrimitives';
+import { FlowTimeOfDayQuickBar } from './flow/FlowTimeOfDayQuickBar';
 import { PromptLibraryModal } from './PromptLibraryModal';
 
 interface NanoBananaApiStudioProps {
@@ -81,6 +86,7 @@ const DEFAULT_CONFIG: StudioGenerationConfig = {
   outputResolution: '2K',
   thinkingLevel: 'medium',
   globalLightingPreset: 'default',
+  timeOfDayMode: 'morning_sun',
   keepBathroomWarm3200k: true,
   jpegQuality: 95,
   concurrency: 2,
@@ -169,7 +175,37 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
   const [promptTemplates, setPromptTemplates] = useState<PromptTemplateItem[]>(
     () => readCachedPromptTemplates() || FALLBACK_PROMPT_TEMPLATES,
   );
+  const [promptMatrix, setPromptMatrix] = useState<FolderPromptMatrixEntry[] | null>(
+    () => readCachedPromptMatrix(),
+  );
   const [promptModalOpen, setPromptModalOpen] = useState(false);
+
+  const handleSelectTimeOfDayMode = (
+    nextMode: PromptTimeSelectionMode,
+    matrixOverride?: FolderPromptMatrixEntry[] | null,
+  ) => {
+    setConfig((prev) => ({ ...prev, timeOfDayMode: nextMode }));
+    const activeMatrix = matrixOverride ?? promptMatrix;
+    setFolderRows((prev) =>
+      prev.map((row) => {
+        const effRatio =
+          row.aspectRatioOverride === 'inherit'
+            ? config.aspectRatio
+            : row.aspectRatioOverride;
+        const resolved = resolvePromptFromMatrix(
+          row.relativePath || row.category,
+          nextMode,
+          effRatio,
+          activeMatrix,
+        );
+        return {
+          ...row,
+          defaultPrompt: resolved.prompt,
+          promptText: resolved.prompt,
+        };
+      }),
+    );
+  };
 
   const [customPromptsMap, setCustomPromptsMap] = useState<Record<string, string>>(
     () => {
@@ -546,6 +582,12 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
 
   return (
     <div className="space-y-5">
+      <FlowTimeOfDayQuickBar
+        value={config.timeOfDayMode || 'morning_sun'}
+        onChange={(nextMode) => handleSelectTimeOfDayMode(nextMode)}
+        onOpenVisualStudio={() => setPromptModalOpen(true)}
+        disabled={isRunning}
+      />
       {/* 1. KHUNG CHỈNH CẤU HÌNH TẠO ẢNH & PROMPT */}
       <section className="bento-card-compact">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1670,8 +1712,17 @@ export const NanoBananaApiStudio: React.FC<NanoBananaApiStudioProps> = ({
 
       <PromptLibraryModal
         open={promptModalOpen}
+        initialTimeOfDay={
+          config.timeOfDayMode && config.timeOfDayMode !== 'per_folder'
+            ? config.timeOfDayMode
+            : 'morning_sun'
+        }
         onClose={() => setPromptModalOpen(false)}
         onNotify={onNotify}
+        onMatrixUpdated={(entries) => {
+          setPromptMatrix(entries);
+          handleSelectTimeOfDayMode(config.timeOfDayMode || 'morning_sun', entries);
+        }}
         onTemplatesChanged={syncFolderRowsWithTemplates}
       />
     </div>

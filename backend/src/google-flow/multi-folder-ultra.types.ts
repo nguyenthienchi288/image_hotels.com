@@ -1,5 +1,6 @@
 import { SceneCategoryKey } from '../image-tools/scene-classifier.types';
 import { FallbackResolutionPolicy, Task2DownloadMode } from './google-flow.types';
+import { PromptTimeSelectionMode } from './prompt-library.types';
 import {
   BananaRoutingMode,
   BananaSlot,
@@ -21,6 +22,7 @@ export interface MultiStationConfig {
   thinkingLevel: 'low' | 'medium' | 'high';
   mergedOneStepDownload: boolean;
   globalLightingPreset: StudioLightingPreset;
+  timeOfDayMode?: PromptTimeSelectionMode;
   keepBathroomWarm3200k: boolean;
   routingMode: BananaRoutingMode;
   fallbackPolicy: FallbackResolutionPolicy;
@@ -42,6 +44,7 @@ export const DEFAULT_MULTI_STATION_CONFIG: MultiStationConfig = {
   thinkingLevel: 'medium',
   mergedOneStepDownload: true,
   globalLightingPreset: 'default',
+  timeOfDayMode: 'morning_sun',
   keepBathroomWarm3200k: true,
   routingMode: 'banana_3_all',
   fallbackPolicy: 'auto_4k_then_1k',

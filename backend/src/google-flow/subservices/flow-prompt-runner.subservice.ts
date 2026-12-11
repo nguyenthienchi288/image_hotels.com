@@ -8,8 +8,10 @@ import {
   FLOW_DEFAULT_MODEL,
   FlowNativeResolution,
   FlowThinkingLevel,
+  clickAngularMaterialButton,
   ensureBanana3SettingsConfigured,
   formatAspectRatioDisplayLabel,
+  hasVisibleCdkOverlayPane,
   isOriginalAspectTarget,
   matchesTargetAspectRatio,
   matchesTargetModel,
@@ -37,84 +39,432 @@ export class FlowPromptRunnerSubservice {
     @Optional() private readonly selectors?: SelectorRegistryService,
   ) {}
 
-  async ensureEditModeActive(
+  private async clearSegmentChipsIfPresent(
+    page: Page,
+    promptSelectors: string[],
+    ctrl?: FlowTaskController,
+    host?: FlowHostCallbacks,
+  ): Promise<void> {
+    const chipSel =
+      'flow-rich-text-editor .leading-items flow-segment-edit-chip, flow-segment-edit-chip, [class*="segment-chip"]';
+    for (let i = 0; i < 3; i++) {
+      const hasChip = await page
+        .evaluate((sel) => {
+          const chips = Array.from(document.querySelectorAll(sel)) as HTMLElement[];
+          return chips.some((c) => {
+            if (c.closest('.cdk-overlay-container')) return false;
+            const st = window.getComputedStyle(c);
+            const r = c.getBoundingClientRect();
+            return st.display !== 'none' && st.visibility !== 'hidden' && r.width > 4 && r.height > 4;
+          });
+        }, chipSel)
+        .catch(() => false);
+      if (!hasChip) return;
+
+      const editorPt = await page
+        .evaluate((sels: string[]) => {
+          for (const sel of sels) {
+            const el = document.querySelector(sel) as HTMLElement | null;
+            if (!el || el.closest('.cdk-overlay-container')) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width > 40 && r.height > 12) {
+              el.focus();
+              return { x: r.left + 16, y: r.top + r.height / 2 };
+            }
+          }
+          return null;
+        }, promptSelectors)
+        .catch(() => null);
+      if (editorPt) {
+        await page.mouse.click(editorPt.x, editorPt.y).catch(() => undefined);
+      }
+      await page.keyboard.press('Backspace').catch(() => undefined);
+      await this.safeSleep(ctrl, 60, host);
+    }
+  }
+
+  async openEditPromptBox(
     page: Page,
     ctrl?: FlowTaskController,
     host?: FlowHostCallbacks,
-  ): Promise<boolean> {
+  ): Promise<{ ok: boolean; diagnostics: string }> {
+    const promptSelectors = [
+      'div.base-prompt-box div.ProseMirror[contenteditable="true"][role="textbox"]',
+      'div.base-prompt-box .ProseMirror[contenteditable="true"]',
+      'flow-edit-image-prompt-box .ProseMirror[contenteditable="true"]',
+      'flow-stage-edit-image-prompt-box .ProseMirror[contenteditable="true"]',
+      'flow-base-prompt-box .ProseMirror[contenteditable="true"]',
+      'flow-rich-text-editor .ProseMirror[contenteditable="true"]',
+      'flow-editor-page [contenteditable="true"][role="textbox"]',
+    ];
+
+    // Move mouse to neutral left edge first to dismiss hover segmentation overlays (e.g. "Wall art")
+    await page.mouse.move(16, 180).catch(() => undefined);
+    await this.safeSleep(ctrl, 120, host);
+
+    // Step A: Wait for flow-editor-page / flow-image-editor main image (NEVER press Tab)
+    const editorDeadline = Date.now() + 3500;
+    while (Date.now() < editorDeadline) {
+      if (ctrl) await host?.checkPauseOrStop(ctrl);
+      const ready = await page
+        .evaluate((sels: string[]) => {
+          const root = document.querySelector('flow-editor-page, flow-image-editor');
+          if (!root) return false;
+          for (const sel of sels) {
+            const pe = document.querySelector(sel) as HTMLElement | null;
+            if (pe && !pe.closest('.cdk-overlay-container')) {
+              const r = pe.getBoundingClientRect();
+              if (r.width > 80 && r.height > 14) return true;
+            }
+          }
+          const img =
+            document.querySelector('flow-image-editor img.read-only-image') ||
+            document.querySelector('flow-image-editor canvas.canvas') ||
+            document.querySelector('flow-image-editor img') ||
+            document.querySelector('flow-editor-page .image-container') ||
+            document.querySelector('flow-editor-page img');
+          if (!img) return false;
+          const r = img.getBoundingClientRect();
+          return r.width > 60 && r.height > 60;
+        }, promptSelectors)
+        .catch(() => false);
+      if (ready) break;
+      await this.safeSleep(ctrl, 120, host);
+    }
+
+    // Step B: Check if ProseMirror prompt box is already mounted and visible
     const isPromptBoxReady = async (): Promise<boolean> => {
       return page
-        .evaluate(() => {
-          const selectors = [
-            'flow-edit-image-prompt-box .ProseMirror[contenteditable="true"]',
-            'flow-rich-text-editor .prosemirror-editor div.ProseMirror[contenteditable="true"]',
-            'div.ProseMirror[contenteditable="true"][role="textbox"]',
-          ];
-          for (const sel of selectors) {
+        .evaluate((sels: string[]) => {
+          for (const sel of sels) {
             const el = document.querySelector(sel) as HTMLElement | null;
-            if (!el) continue;
+            if (!el || el.closest('.cdk-overlay-container')) continue;
             const st = window.getComputedStyle(el);
             const r = el.getBoundingClientRect();
             if (
               st.display !== 'none' &&
               st.visibility !== 'hidden' &&
-              r.width > 40 &&
-              r.height > 12
+              parseFloat(st.opacity || '1') > 0 &&
+              r.width > 80 &&
+              r.height > 14
             ) {
               return true;
             }
           }
           return false;
-        })
+        }, promptSelectors)
         .catch(() => false);
     };
 
-    if (await isPromptBoxReady()) return true;
-
-    const clickedEditBtn = await page
-      .evaluate(() => {
-        const btns = Array.from(
-          document.querySelectorAll('button, [role="button"]'),
-        ) as HTMLElement[];
-        for (const b of btns) {
-          const st = window.getComputedStyle(b);
-          const r = b.getBoundingClientRect();
-          if (
-            st.display === 'none' ||
-            st.visibility === 'hidden' ||
-            r.width <= 0 ||
-            r.height <= 0
-          ) {
-            continue;
-          }
-          if (b.closest('.cdk-overlay-container, flow-editor-history-panel')) {
-            continue;
-          }
-          const txt = (b.innerText || b.textContent || '').replace(/\s+/g, ' ').trim();
-          const aria = (b.getAttribute('aria-label') || '').trim();
-          if (/Đã chỉnh sửa xong|Tạo ảnh động|Animate/i.test(`${txt} ${aria}`)) {
-            continue;
-          }
-          if (/^(Chỉnh sửa|Edit)$/i.test(txt) || /^(Chỉnh sửa|Edit)$/i.test(aria)) {
-            b.click();
-            return true;
-          }
-        }
-        return false;
-      })
-      .catch(() => false);
-
-    if (!clickedEditBtn) {
-      return isPromptBoxReady();
+    if (await isPromptBoxReady()) {
+      await this.clearSegmentChipsIfPresent(page, promptSelectors, ctrl, host);
+      return { ok: true, diagnostics: '' };
     }
 
-    const deadline = Date.now() + 5000;
-    while (Date.now() < deadline) {
+    // Step C: Find & click "Chỉnh sửa" button below the image (clone-strip icons, dual CDP + native click)
+    const overallDeadline = Date.now() + 9000;
+    let lastButtonsSnapshot: string[] = [];
+
+    for (let attempt = 1; attempt <= 3 && Date.now() < overallDeadline; attempt++) {
       if (ctrl) await host?.checkPauseOrStop(ctrl);
-      if (await isPromptBoxReady()) return true;
-      await this.safeSleep(ctrl, 150, host);
+      const token = `agy_edit_open_${Date.now()}_${attempt}`;
+
+      const scanResult = await page
+        .evaluate((t) => {
+          const cleanLabelViaClone = (root: Element): string => {
+            const clone = root.cloneNode(true) as HTMLElement;
+            const toRemove = clone.querySelectorAll(
+              'mat-icon, svg, img, [class*="google-symbols"], [class*="material-icons"], [class*="mat-icon"], .cdk-visually-hidden, .mat-focus-indicator, .mat-mdc-button-touch-target, .mat-ripple, .mat-mdc-button-persistent-ripple',
+            );
+            toRemove.forEach((n) => n.remove());
+            return (clone.textContent || '')
+              .replace(/[^\p{L}\p{N}\s.:\-/]/gu, ' ')
+              .replace(/\s+/g, ' ')
+              .trim();
+          };
+
+          const root =
+            document.querySelector('flow-editor-page') || document.body;
+          const mainImg =
+            (document.querySelector(
+              'flow-image-editor img.read-only-image, flow-image-editor canvas.canvas, flow-image-editor img',
+            ) as HTMLElement | null) || null;
+          const imgMidY = mainImg
+            ? mainImg.getBoundingClientRect().top +
+              mainImg.getBoundingClientRect().height * 0.45
+            : 0;
+
+          const excludeRe =
+            /Đã chỉnh sửa xong|Xong|Done|Đóng|Close|Tạo ảnh động|Animate|Đổi tên|Rename|Tải xuống|Download|Quay lại|Back|Ẩn nhật ký|Hiện nhật ký|Skip to/i;
+          const exactMatchRe =
+            /^(Chỉnh sửa|Chỉnh sửa ảnh|Sửa|Edit|Edit image)$/i;
+          const endsWithEditRe = /(?:^|\s)(Chỉnh sửa|Edit)$/i;
+          const allowedIcons = new Set([
+            'edit',
+            'draw',
+            'brush',
+            'stylus',
+            'auto_fix_high',
+            'edit_note',
+          ]);
+
+          const btns = Array.from(
+            root.querySelectorAll(
+              'button, [role="button"], a[flow-button], [flow-button]',
+            ),
+          ) as HTMLElement[];
+
+          const candidates: Array<{
+            el: HTMLElement;
+            priority: number;
+            label: string;
+            cx: number;
+            cy: number;
+          }> = [];
+          const snapshot: string[] = [];
+
+          for (const b of btns) {
+            if (
+              b.closest(
+                'flow-editor-header, flow-navigation-header, flow-editor-history-panel, .cdk-overlay-container, .base-prompt-box, .top-right-actions',
+              )
+            ) {
+              continue;
+            }
+            if (b.classList.contains('skip-to-content-link')) continue;
+            if (
+              (b as HTMLButtonElement).disabled ||
+              b.getAttribute('aria-disabled') === 'true'
+            ) {
+              continue;
+            }
+            const st = window.getComputedStyle(b);
+            const r = b.getBoundingClientRect();
+            if (
+              st.display === 'none' ||
+              st.visibility === 'hidden' ||
+              r.width <= 40 ||
+              r.height <= 24
+            ) {
+              continue;
+            }
+
+            const label = cleanLabelViaClone(b);
+            const aria = (b.getAttribute('aria-label') || '').trim();
+            const icons = Array.from(
+              b.querySelectorAll(
+                'mat-icon, .mat-icon, .google-symbols, [class*="google-symbols"]',
+              ),
+            )
+              .map((m) => (m.textContent || '').trim().toLowerCase())
+              .filter(Boolean);
+            const iconLig = icons.join(',');
+            snapshot.push(
+              `[label="${label}" icon="${iconLig}" aria="${aria}" y=${Math.round(r.top)}]`,
+            );
+
+            if (
+              /^(Đóng|Close)$/i.test(aria) ||
+              icons.includes('close') ||
+              excludeRe.test(`${label} ${aria}`)
+            ) {
+              continue;
+            }
+
+            const exactMatch =
+              exactMatchRe.test(label) || exactMatchRe.test(aria);
+            const suffixMatch =
+              endsWithEditRe.test(label) || endsWithEditRe.test(aria);
+            const iconMatch = icons.some((ic) => allowedIcons.has(ic));
+            if (!exactMatch && !suffixMatch && !iconMatch) continue;
+
+            const inPriorityArea = Boolean(
+              b.closest('.crop-actions, flow-image-editor, .editor-container'),
+            );
+            const nearAnimate = Boolean(
+              b.parentElement &&
+                /Tạo ảnh động|Animate/i.test(
+                  b.parentElement.textContent || '',
+                ),
+            );
+            const belowImgMid = imgMidY > 0 && r.top >= imgMidY;
+            let priority = 0;
+            if (exactMatch) priority += 120;
+            else if (suffixMatch) priority += 80;
+            if (inPriorityArea) priority += 50;
+            if (nearAnimate) priority += 35;
+            if (belowImgMid) priority += 20;
+
+            candidates.push({
+              el: b,
+              priority,
+              label: label || aria || iconLig || 'Chỉnh sửa',
+              cx: r.left + r.width / 2,
+              cy: r.top + r.height / 2,
+            });
+          }
+
+          candidates.sort((a, b) => b.priority - a.priority);
+          const chosen = candidates[0];
+          if (!chosen) {
+            return {
+              stamped: false,
+              label: '',
+              cx: 0,
+              cy: 0,
+              snapshot: snapshot.slice(0, 15),
+            };
+          }
+          const btnRoot =
+            (chosen.el.closest('button, [role="button"], a[flow-button], [flow-button]') as HTMLElement | null) ||
+            chosen.el;
+          btnRoot.scrollIntoView({
+            block: 'center',
+            behavior: 'instant' as ScrollBehavior,
+          });
+          const br = btnRoot.getBoundingClientRect();
+          btnRoot.setAttribute('data-agy-edit-open', t);
+          return {
+            stamped: true,
+            label: chosen.label,
+            cx: br.left + br.width / 2,
+            cy: br.top + br.height / 2,
+            snapshot: snapshot.slice(0, 15),
+          };
+        }, token)
+        .catch(() => ({
+          stamped: false,
+          label: '',
+          cx: 0,
+          cy: 0,
+          snapshot: [] as string[],
+        }));
+
+      if (scanResult.snapshot.length > 0) {
+        lastButtonsSnapshot = scanResult.snapshot;
+      }
+
+      if (!scanResult.stamped) {
+        await this.safeSleep(ctrl, 350, host);
+        continue;
+      }
+
+      host?.addLog(
+        'task1',
+        'info',
+        `[Mở khung lệnh] Tìm thấy nút "${scanResult.label}" tại (${Math.round(scanResult.cx)}, ${Math.round(scanResult.cy)}) - đang bấm mở hộp nhập Prompt...`,
+      );
+
+      // Pass 1: Real CDP mouse move + down (65ms) + up -> wait 1200ms
+      await page.mouse.move(scanResult.cx, scanResult.cy).catch(() => undefined);
+      await page.mouse.down().catch(() => undefined);
+      await this.safeSleep(ctrl, 65, host);
+      await page.mouse.up().catch(() => undefined);
+
+      const pass1Deadline = Date.now() + 1200;
+      while (Date.now() < pass1Deadline) {
+        if (await isPromptBoxReady()) {
+          await this.clearSegmentChipsIfPresent(page, promptSelectors, ctrl, host);
+          return { ok: true, diagnostics: '' };
+        }
+        await this.safeSleep(ctrl, 120, host);
+      }
+
+      // Pass 2: Dispatch PointerEvent/MouseEvent + HTMLElement.prototype.click directly on <button> -> wait 2000ms
+      await page
+        .evaluate((t) => {
+          const btn = document.querySelector(
+            `[data-agy-edit-open="${t}"]`,
+          ) as HTMLElement | null;
+          if (!btn) return;
+          const r = btn.getBoundingClientRect();
+          const cx = r.left + r.width / 2;
+          const cy = r.top + r.height / 2;
+          try {
+            btn.dispatchEvent(
+              new PointerEvent('pointerdown', {
+                bubbles: true,
+                cancelable: true,
+                composed: true,
+                isPrimary: true,
+                button: 0,
+                clientX: cx,
+                clientY: cy,
+              }),
+            );
+            btn.dispatchEvent(
+              new MouseEvent('mousedown', {
+                bubbles: true,
+                cancelable: true,
+                composed: true,
+                button: 0,
+                clientX: cx,
+                clientY: cy,
+              }),
+            );
+            btn.dispatchEvent(
+              new PointerEvent('pointerup', {
+                bubbles: true,
+                cancelable: true,
+                composed: true,
+                isPrimary: true,
+                button: 0,
+                clientX: cx,
+                clientY: cy,
+              }),
+            );
+            btn.dispatchEvent(
+              new MouseEvent('mouseup', {
+                bubbles: true,
+                cancelable: true,
+                composed: true,
+                button: 0,
+                clientX: cx,
+                clientY: cy,
+              }),
+            );
+            HTMLElement.prototype.click.call(btn);
+          } catch {
+            btn.click();
+          }
+        }, token)
+        .catch(() => undefined);
+
+      const pass2Deadline = Math.min(overallDeadline, Date.now() + 2000);
+      while (Date.now() < pass2Deadline) {
+        if (ctrl) await host?.checkPauseOrStop(ctrl);
+        if (await isPromptBoxReady()) {
+          await this.clearSegmentChipsIfPresent(page, promptSelectors, ctrl, host);
+          return { ok: true, diagnostics: '' };
+        }
+        await this.safeSleep(ctrl, 140, host);
+      }
     }
-    return isPromptBoxReady();
+
+    const diag =
+      lastButtonsSnapshot.length > 0
+        ? `Cac nut hien thi tren /edit/: ${lastButtonsSnapshot.join('; ')}`
+        : 'Khong phat hien nut bam kha dung trong flow-editor-page.';
+    this.logger.warn(`openEditPromptBox that bai: ${diag}`);
+    host?.addLog('task1', 'warn', `Khong mo duoc khung Prompt (/edit/): ${diag}`);
+    return { ok: false, diagnostics: diag };
+  }
+
+  async ensureEditPromptBoxMounted(
+    page: Page,
+    ctrl?: FlowTaskController,
+    host?: FlowHostCallbacks,
+  ): Promise<{ ok: boolean; diagnostics: string }> {
+    return this.openEditPromptBox(page, ctrl, host);
+  }
+
+  async ensureEditModeActive(
+    page: Page,
+    ctrl?: FlowTaskController,
+    host?: FlowHostCallbacks,
+  ): Promise<boolean> {
+    const res = await this.openEditPromptBox(page, ctrl, host);
+    return res.ok;
   }
 
   async injectPromptIntoProseMirror(
@@ -128,166 +478,210 @@ export class FlowPromptRunnerSubservice {
       return { ok: false, sendUnlocked: false, editorText: '' };
     }
 
-    await this.ensureEditModeActive(page, ctrl, host);
+    await this.openEditPromptBox(page, ctrl, host);
 
-    const hasClearButton = await page
-      .evaluate(() => {
-        const clearBtn = document.querySelector(
-          'flow-edit-image-prompt-box button.clear-button, button.clear-button',
-        ) as HTMLElement | null;
-        if (!clearBtn) return false;
-        const r = clearBtn.getBoundingClientRect();
-        if (r.width > 0 && r.height > 0) {
-          clearBtn.click();
-          return true;
+    const promptSelectors = [
+      'div.base-prompt-box div.ProseMirror[contenteditable="true"][role="textbox"]',
+      'div.base-prompt-box .ProseMirror[contenteditable="true"]',
+      'flow-edit-image-prompt-box .ProseMirror[contenteditable="true"]',
+      'flow-stage-edit-image-prompt-box .ProseMirror[contenteditable="true"]',
+      'flow-base-prompt-box .ProseMirror[contenteditable="true"]',
+      'flow-rich-text-editor .ProseMirror[contenteditable="true"]',
+      'flow-editor-page [contenteditable="true"][role="textbox"]',
+    ];
+
+    await this.clearSegmentChipsIfPresent(page, promptSelectors, ctrl, host);
+
+    const focusAndInsertViaCdp = async (): Promise<void> => {
+      const boxCoords = await page
+        .evaluate((selectors: string[]) => {
+          for (const sel of selectors) {
+            const el = document.querySelector(sel) as HTMLElement | null;
+            if (!el || el.closest('.cdk-overlay-container')) continue;
+            const st = window.getComputedStyle(el);
+            const r = el.getBoundingClientRect();
+            if (
+              st.display !== 'none' &&
+              st.visibility !== 'hidden' &&
+              r.width > 40 &&
+              r.height > 12
+            ) {
+              el.scrollIntoView({ block: 'center', behavior: 'instant' as ScrollBehavior });
+              return { ready: true };
+            }
+          }
+          return null;
+        }, promptSelectors)
+        .catch(() => null);
+
+      if (boxCoords) {
+        await this.safeSleep(ctrl, 60, host);
+        const rect = await page
+          .evaluate((selectors: string[]) => {
+            for (const sel of selectors) {
+              const el = document.querySelector(sel) as HTMLElement | null;
+              if (!el || el.closest('.cdk-overlay-container')) continue;
+              const r = el.getBoundingClientRect();
+              if (r.width > 40 && r.height > 12) {
+                return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+              }
+            }
+            return null;
+          }, promptSelectors)
+          .catch(() => null);
+        if (rect) {
+          await page.mouse.click(rect.x, rect.y).catch(() => undefined);
         }
-        return false;
-      })
-      .catch(() => false);
+        await page
+          .evaluate((selectors: string[]) => {
+            for (const sel of selectors) {
+              const el = document.querySelector(sel) as HTMLElement | null;
+              if (el && !el.closest('.cdk-overlay-container')) {
+                const r = el.getBoundingClientRect();
+                if (r.width > 40 && r.height > 12) {
+                  el.focus();
+                  break;
+                }
+              }
+            }
+          }, promptSelectors)
+          .catch(() => undefined);
+        await this.safeSleep(ctrl, 60, host);
+      }
 
-    if (hasClearButton) {
-      await this.safeSleep(ctrl, 120, host);
-    }
+      // Keyboard-only clear (NEVER click `.top-right-actions button[aria-label="Đóng"]`)
+      await page.keyboard.down('Control').catch(() => undefined);
+      await page.keyboard.press('KeyA').catch(() => undefined);
+      await page.keyboard.up('Control').catch(() => undefined);
+      await page.keyboard.press('Backspace').catch(() => undefined);
+      await this.safeSleep(ctrl, 40, host);
 
-    // Method 1: Focus ProseMirror + selectAll/delete + execCommand insertText + InputEvent
-    await page
-      .evaluate((text: string) => {
-        const el =
-          (document.querySelector(
-            'flow-edit-image-prompt-box .ProseMirror[contenteditable="true"]',
-          ) as HTMLElement | null) ||
-          (document.querySelector(
-            'flow-rich-text-editor .prosemirror-editor div.ProseMirror[contenteditable="true"]',
-          ) as HTMLElement | null) ||
-          (document.querySelector(
-            'div.ProseMirror[contenteditable="true"][role="textbox"]',
-          ) as HTMLElement | null);
-        if (!el) return;
-        el.focus();
+      let cdpOk = false;
+      try {
+        const cdp = await page.context().newCDPSession(page);
         try {
-          document.execCommand('selectAll', false);
-          document.execCommand('delete', false);
-        } catch {
-          // ignore
+          await cdp.send('Input.insertText', { text: cleanPrompt });
+          cdpOk = true;
+        } finally {
+          await cdp.detach().catch(() => undefined);
         }
-        let inserted = false;
-        try {
-          inserted = document.execCommand('insertText', false, text);
-        } catch {
-          inserted = false;
-        }
-        if (!inserted && (el.innerText || '').trim() !== text) {
-          el.textContent = text;
-        }
-        el.dispatchEvent(
-          new InputEvent('input', {
-            bubbles: true,
-            cancelable: true,
-            inputType: 'insertText',
-            data: text,
-          }),
-        );
-      }, cleanPrompt)
-      .catch(() => undefined);
+      } catch {
+        cdpOk = false;
+      }
 
-    await this.safeSleep(ctrl, 150, host);
+      const lenAfterCdp = await page
+        .evaluate((selectors: string[]) => {
+          for (const sel of selectors) {
+            const el = document.querySelector(sel) as HTMLElement | null;
+            if (!el || el.closest('.cdk-overlay-container')) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width > 40 && r.height > 12) {
+              return (el.innerText || el.textContent || '').trim().length;
+            }
+          }
+          return 0;
+        }, promptSelectors)
+        .catch(() => 0);
 
-    // Verify ProseMirror content & Send button unlock; fallback to CDP Input.insertText if needed
+      if (!cdpOk || lenAfterCdp < 10) {
+        await page
+          .evaluate(
+            ({ selectors, text }) => {
+              for (const sel of selectors) {
+                const el = document.querySelector(sel) as HTMLElement | null;
+                if (!el || el.closest('.cdk-overlay-container')) continue;
+                const r = el.getBoundingClientRect();
+                if (r.width > 40 && r.height > 12) {
+                  el.focus();
+                  document.execCommand('insertText', false, text);
+                  break;
+                }
+              }
+            },
+            { selectors: promptSelectors, text: cleanPrompt },
+          )
+          .catch(() => undefined);
+      }
+    };
+
     const verifyEditorAndSend = async (): Promise<{
       textOk: boolean;
       sendUnlocked: boolean;
       editorText: string;
     }> => {
       return page
-        .evaluate((expected: string) => {
-          const el =
-            (document.querySelector(
-              'flow-edit-image-prompt-box .ProseMirror[contenteditable="true"]',
-            ) as HTMLElement | null) ||
-            (document.querySelector(
-              'flow-rich-text-editor .prosemirror-editor div.ProseMirror[contenteditable="true"]',
-            ) as HTMLElement | null) ||
-            (document.querySelector(
-              'div.ProseMirror[contenteditable="true"][role="textbox"]',
-            ) as HTMLElement | null);
-          const editorText = (el?.innerText || el?.textContent || '').trim();
-          const textOk =
-            editorText.length > 0 &&
-            (editorText === expected ||
-              editorText.includes(expected.slice(0, Math.min(40, expected.length))));
+        .evaluate(
+          ({ expected, selectors }) => {
+            let el: HTMLElement | null = null;
+            for (const sel of selectors) {
+              const found = document.querySelector(sel) as HTMLElement | null;
+              if (found && !found.closest('.cdk-overlay-container')) {
+                const r = found.getBoundingClientRect();
+                if (r.width > 40 && r.height > 12) {
+                  el = found;
+                  break;
+                }
+              }
+            }
+            const editorText = (el?.innerText || el?.textContent || '').trim();
+            const textOk =
+              editorText.length > 0 &&
+              (editorText === expected ||
+                editorText.includes(expected.slice(0, Math.min(40, expected.length))));
 
-          const sendBtn =
-            (document.querySelector(
-              'flow-generate-icon-button button.generate-icon-button',
-            ) as HTMLButtonElement | null) ||
-            (document.querySelector(
-              'flow-edit-image-prompt-box button[aria-label*="Bắt đầu tạo" i], flow-edit-image-prompt-box button[aria-label*="Start generating" i], flow-edit-image-prompt-box button[aria-label*="Generate" i]',
-            ) as HTMLButtonElement | null);
-          const sendUnlocked = Boolean(
-            sendBtn &&
-              !sendBtn.disabled &&
-              sendBtn.getAttribute('aria-disabled') !== 'true' &&
-              !sendBtn.classList.contains('mat-mdc-button-disabled'),
-          );
-          return { textOk, sendUnlocked, editorText };
-        }, cleanPrompt)
+            const sendBtn =
+              (document.querySelector(
+                'div.base-prompt-box flow-generate-icon-button button.generate-icon-button[type="submit"]',
+              ) as HTMLButtonElement | null) ||
+              (document.querySelector(
+                'flow-generate-icon-button button.generate-icon-button[type="submit"]',
+              ) as HTMLButtonElement | null) ||
+              (document.querySelector(
+                'flow-generate-icon-button button.generate-icon-button',
+              ) as HTMLButtonElement | null) ||
+              (document.querySelector(
+                'div.base-prompt-box button[aria-label*="Bắt đầu tạo" i], flow-edit-image-prompt-box button[aria-label*="Bắt đầu tạo" i], flow-stage-edit-image-prompt-box button[aria-label*="Bắt đầu tạo" i], flow-edit-image-prompt-box button[aria-label*="Start generating" i], flow-edit-image-prompt-box button[aria-label*="Generate" i]',
+              ) as HTMLButtonElement | null);
+            const sendUnlocked = Boolean(
+              sendBtn &&
+                !sendBtn.disabled &&
+                sendBtn.getAttribute('aria-disabled') !== 'true' &&
+                !sendBtn.classList.contains('mat-mdc-button-disabled'),
+            );
+            return { textOk, sendUnlocked, editorText };
+          },
+          { expected: cleanPrompt, selectors: promptSelectors },
+        )
         .catch(() => ({ textOk: false, sendUnlocked: false, editorText: '' }));
     };
 
+    await focusAndInsertViaCdp();
+    await this.safeSleep(ctrl, 120, host);
+
     let check = await verifyEditorAndSend();
-    if (!check.textOk || !check.sendUnlocked) {
-      const pmLoc = page
-        .locator(
-          'flow-edit-image-prompt-box .ProseMirror[contenteditable="true"], flow-rich-text-editor .prosemirror-editor div.ProseMirror[contenteditable="true"], div.ProseMirror[contenteditable="true"][role="textbox"]',
-        )
-        .first();
-      await pmLoc.click({ force: true, timeout: 3000 }).catch(() => undefined);
-      await page.keyboard.press('Control+A').catch(() => undefined);
-      await page.keyboard.press('Backspace').catch(() => undefined);
-      try {
-        const cdp = await page.context().newCDPSession(page);
-        await cdp.send('Input.insertText', { text: cleanPrompt });
-        await cdp.detach().catch(() => undefined);
-      } catch {
-        await page.keyboard.insertText(cleanPrompt).catch(() => undefined);
-      }
-      await page
-        .evaluate((text: string) => {
-          const el =
-            (document.querySelector(
-              'flow-edit-image-prompt-box .ProseMirror[contenteditable="true"]',
-            ) as HTMLElement | null) ||
-            (document.querySelector(
-              'flow-rich-text-editor .prosemirror-editor div.ProseMirror[contenteditable="true"]',
-            ) as HTMLElement | null) ||
-            (document.querySelector(
-              'div.ProseMirror[contenteditable="true"][role="textbox"]',
-            ) as HTMLElement | null);
-          if (el) {
-            el.dispatchEvent(
-              new InputEvent('input', {
-                bubbles: true,
-                cancelable: true,
-                inputType: 'insertText',
-                data: text,
-              }),
-            );
-          }
-        }, cleanPrompt)
-        .catch(() => undefined);
+    if (!check.textOk) {
+      await focusAndInsertViaCdp();
+      await this.safeSleep(ctrl, 120, host);
+      check = await verifyEditorAndSend();
     }
 
-    const deadline = Date.now() + 3000;
-    while (Date.now() < deadline) {
+    if (check.textOk && !check.sendUnlocked) {
+      await this.safeSleep(ctrl, 400, host);
       check = await verifyEditorAndSend();
-      if (check.textOk && check.sendUnlocked) {
-        return {
-          ok: true,
-          sendUnlocked: true,
-          editorText: check.editorText,
-        };
+      if (check.textOk && !check.sendUnlocked) {
+        // Nudge ProseMirror transaction so submit button enables
+        await page.keyboard.press('Space').catch(() => undefined);
+        await this.safeSleep(ctrl, 50, host);
+        await page.keyboard.press('Backspace').catch(() => undefined);
+        await this.safeSleep(ctrl, 100, host);
+        check = await verifyEditorAndSend();
       }
+    }
+
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline && (!check.textOk || !check.sendUnlocked)) {
       await this.safeSleep(ctrl, 120, host);
+      check = await verifyEditorAndSend();
     }
 
     return {
@@ -297,34 +691,144 @@ export class FlowPromptRunnerSubservice {
     };
   }
 
+  async clickEditorSendButtonRealMouse(
+    page: Page,
+    ctrl?: FlowTaskController,
+    host?: FlowHostCallbacks,
+  ): Promise<boolean> {
+    const preStepCount = await page
+      .evaluate(() => document.querySelectorAll('flow-editor-history-step-image').length)
+      .catch(() => 0);
+
+    const verifySubmitted = async (): Promise<boolean> => {
+      return page
+        .evaluate((prevSteps) => {
+          const pendings = Array.from(
+            document.querySelectorAll('flow-pending-tile, .editor-pending-tile'),
+          );
+          if (
+            pendings.some((p) => {
+              if (p.classList.contains('fading-out')) return false;
+              const st = window.getComputedStyle(p);
+              const r = p.getBoundingClientRect();
+              return (
+                st.display !== 'none' &&
+                st.visibility !== 'hidden' &&
+                parseFloat(st.opacity || '1') !== 0 &&
+                r.width > 40 &&
+                r.height > 40
+              );
+            })
+          ) {
+            return true;
+          }
+          const curSteps = document.querySelectorAll('flow-editor-history-step-image').length;
+          if (curSteps > prevSteps) return true;
+          const editor = document.querySelector(
+            'div.base-prompt-box div.ProseMirror[contenteditable="true"], flow-edit-image-prompt-box div.ProseMirror[contenteditable="true"]',
+          ) as HTMLElement | null;
+          if (editor && (editor.innerText || editor.textContent || '').trim().length === 0) {
+            return true;
+          }
+          const genBtn = document.querySelector(
+            'flow-generate-icon-button button.generate-icon-button',
+          ) as HTMLButtonElement | null;
+          if (
+            genBtn &&
+            (genBtn.disabled ||
+              genBtn.getAttribute('aria-disabled') === 'true' ||
+              genBtn.classList.contains('mat-mdc-button-disabled'))
+          ) {
+            return true;
+          }
+          return false;
+        }, preStepCount)
+        .catch(() => false);
+    };
+
+    const res = await clickAngularMaterialButton(
+      page,
+      async (tok) =>
+        page.evaluate((t) => {
+          const selectors = [
+            'div.base-prompt-box flow-generate-icon-button button.generate-icon-button[type="submit"]',
+            'flow-generate-icon-button button.generate-icon-button[type="submit"]',
+            'flow-generate-icon-button button.generate-icon-button',
+          ];
+          for (const sel of selectors) {
+            const b = document.querySelector(sel) as HTMLButtonElement | null;
+            if (!b) continue;
+            if (b.closest('.top-right-actions')) continue;
+            const aria = (b.getAttribute('aria-label') || '').trim();
+            if (/^(Đóng|Close)$/i.test(aria)) continue;
+            const r = b.getBoundingClientRect();
+            if (r.width <= 4 || r.height <= 4) continue;
+            if (
+              b.disabled ||
+              b.getAttribute('aria-disabled') === 'true' ||
+              b.classList.contains('mat-mdc-button-disabled')
+            ) {
+              continue;
+            }
+            const btn =
+              (b.closest('button, [role="button"]') as HTMLElement | null) || b;
+            btn.setAttribute('data-agy-mdc-click', t);
+            return true;
+          }
+          return false;
+        }, tok),
+      {
+        verifyCondition: verifySubmitted,
+        verifyWaitMs: 500,
+        fallbackVerifyWaitMs: 500,
+      },
+    );
+
+    if (res.clicked) {
+      return true;
+    }
+
+    const sendBtn = await this.findEditorSendButton(page);
+    if (sendBtn && (await sendBtn.isVisible().catch(() => false))) {
+      const fallbackRes = await clickAngularMaterialButton(page, sendBtn, {
+        verifyCondition: verifySubmitted,
+        verifyWaitMs: 500,
+        fallbackVerifyWaitMs: 500,
+      });
+      return fallbackRes.clicked;
+    }
+    return false;
+  }
+
   async findVisiblePromptInput(page: Page): Promise<Locator | null> {
     if (!(await this.nav.isInEditorView(page))) {
       return null;
     }
 
     const inputSelector =
-      'div.ProseMirror[contenteditable="true"], [role="textbox"][contenteditable="true"], textarea';
+      'div.base-prompt-box div.ProseMirror[contenteditable="true"][role="textbox"], div.base-prompt-box .ProseMirror[contenteditable="true"], flow-edit-image-prompt-box .ProseMirror[contenteditable="true"], flow-stage-edit-image-prompt-box .ProseMirror[contenteditable="true"], flow-base-prompt-box .ProseMirror[contenteditable="true"], flow-rich-text-editor .ProseMirror[contenteditable="true"], flow-editor-page [contenteditable="true"][role="textbox"], div.ProseMirror[contenteditable="true"], [role="textbox"][contenteditable="true"], textarea';
 
-    // CHỈ dùng CSS selector chuẩn + lọc JS thuần bên trong evaluate (tránh tuyệt đối khung "Chào..." / "Mô tả mục tiêu")
+    // CHI dung CSS selector chuan + loc JS thuan ben trong evaluate
     const targetIdx = await page
       .evaluate((sel) => {
         const inputs = Array.from(document.querySelectorAll(sel));
         const excludedRe = /Chào\s+|Mô tả mục tiêu|What are we making/i;
         const editorRe =
-          /Bạn muốn thay đổi điều gì|What would you like to change|Describe changes|Describe/i;
+          /Bạn muốn thay đổi điều gì|What do you want to change|What would you like to change|Describe changes|Describe/i;
 
         let fallbackIdx = -1;
 
         for (let i = 0; i < inputs.length; i++) {
           const el = inputs[i] as HTMLElement;
-          if (el.closest('.cdk-overlay-container')) continue;
+          if (el.closest('.cdk-overlay-container, flow-editor-history-panel')) continue;
+          if (el.classList.contains('skip-to-content-link')) continue;
           const st = window.getComputedStyle(el);
           const r = el.getBoundingClientRect();
           if (
             st.display === 'none' ||
             st.visibility === 'hidden' ||
-            r.width < 60 ||
-            r.height < 16
+            r.width < 40 ||
+            r.height < 12
           ) {
             continue;
           }
@@ -423,8 +927,10 @@ export class FlowPromptRunnerSubservice {
             .map((m) => (m.textContent || '').trim().toLowerCase())
             .join(' ');
 
-          // CẤM TUYỆT ĐỐI click nhầm nút Cắt / Crop / Huỷ / Close
+          // CẤM TUYỆT ĐỐI click nhầm nút Cắt / Crop / Huỷ / Close / Đóng (.top-right-actions)
           if (
+            b.closest('.top-right-actions') ||
+            /^(đóng|close)$/i.test(aria) ||
             forbiddenCropRe.test(`${btnTxt} ${aria} ${tooltip}`) ||
             /\b(crop|close)\b/.test(iconTxt)
           ) {
@@ -1196,6 +1702,37 @@ export class FlowPromptRunnerSubservice {
 
   async closePickerPopoverCleanly(page: Page,
     ctrl?: FlowTaskController, host?: FlowHostCallbacks): Promise<void> {
+    // Strictly NEVER press Escape when no `.cdk-overlay-pane` is visible
+    if (await hasVisibleCdkOverlayPane(page)) {
+      await page
+        .evaluate(() => {
+          const bd = document.querySelector(
+            '.cdk-overlay-backdrop-showing, .cdk-overlay-backdrop',
+          ) as HTMLElement | null;
+          if (bd) bd.click();
+        })
+        .catch(() => undefined);
+      await this.safeSleep(ctrl, 180, host);
+
+      if (await hasVisibleCdkOverlayPane(page)) {
+        await page
+          .evaluate(() => {
+            const trig = document.querySelector(
+              'div.base-prompt-box button.settings-trigger-button, flow-base-prompt-box button.settings-trigger-button, flow-edit-image-prompt-box button.settings-trigger-button',
+            ) as HTMLElement | null;
+            if (trig) HTMLElement.prototype.click.call(trig);
+          })
+          .catch(() => undefined);
+        await this.safeSleep(ctrl, 180, host);
+      }
+
+      if (await hasVisibleCdkOverlayPane(page)) {
+        await page.keyboard.press('Escape').catch(() => undefined);
+        await this.safeSleep(ctrl, 180, host);
+      }
+      return;
+    }
+
     const pre = await this.inspectFlowPopoverState(page);
     if (pre.level1Open || pre.level2Open) {
       if (pre.promptBox) {
@@ -1207,28 +1744,9 @@ export class FlowPromptRunnerSubservice {
         await this.safeSleep(ctrl, 200, host);
       }
 
-      let after = await this.inspectFlowPopoverState(page);
-      if (after.level1Open || after.level2Open) {
+      const after = await this.inspectFlowPopoverState(page);
+      if ((after.level1Open || after.level2Open) && (await hasVisibleCdkOverlayPane(page))) {
         await page.keyboard.press('Escape').catch(() => undefined);
-        await this.safeSleep(ctrl, 200, host);
-      }
-
-      after = await this.inspectFlowPopoverState(page);
-      if (after.level1Open || after.level2Open) {
-        await page.keyboard.press('Escape').catch(() => undefined);
-        await this.safeSleep(ctrl, 180, host);
-      }
-
-      after = await this.inspectFlowPopoverState(page);
-      if (after.level1Open || after.level2Open) {
-        await page
-          .evaluate(() => {
-            const bd = document.querySelector(
-              '.cdk-overlay-backdrop-showing, .cdk-overlay-backdrop',
-            ) as HTMLElement | null;
-            if (bd) bd.click();
-          })
-          .catch(() => undefined);
         await this.safeSleep(ctrl, 180, host);
       }
     }
@@ -1270,12 +1788,20 @@ export class FlowPromptRunnerSubservice {
     // Prefer the new Angular Google Flow Settings Trigger Popover when present
     const hasNewSettingsTrigger = await page
       .evaluate(() => {
-        const btn = document.querySelector(
-          'flow-base-prompt-box button.settings-trigger-button, flow-edit-image-prompt-box button.settings-trigger-button, button[aria-label="Điều kiện kích hoạt cài đặt"], button[aria-label="Settings trigger"]',
-        ) as HTMLElement | null;
-        if (!btn) return false;
-        const r = btn.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
+        const selectors = [
+          'div.base-prompt-box button.settings-trigger-button',
+          'flow-base-prompt-box button.settings-trigger-button',
+          'flow-edit-image-prompt-box button.settings-trigger-button',
+          'button[aria-label="Điều kiện kích hoạt cài đặt"]',
+          'button[aria-label="Settings trigger"]',
+        ];
+        for (const sel of selectors) {
+          const btn = document.querySelector(sel) as HTMLElement | null;
+          if (!btn) continue;
+          const r = btn.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) return true;
+        }
+        return false;
       })
       .catch(() => false);
 
@@ -1596,61 +2122,71 @@ export class FlowPromptRunnerSubservice {
           }
         }
 
-        // 2. Check active Filmstrip thumb + history/center aria-busy, progressbar, shimmer/loading
+        const isNewAngularEditor =
+          Boolean(document.querySelector('flow-editor-page')) &&
+          !document.querySelector('flow-navigation-rail');
+
+        // 2. Check active Filmstrip thumb + history/center aria-busy (strictly skip false positives on new Angular SPA)
         const activeRailBtn = document.querySelector(
           'flow-navigation-rail button.thumbnail-button.active, flow-navigation-rail button[aria-current="true"]',
         );
         const activeThumbBusy =
           activeRailBtn?.getAttribute('aria-busy') === 'true';
 
-        const stageBusyNodes = Array.from(
-          document.querySelectorAll('[aria-busy="true"]'),
-        ).filter((el) => {
-          if (
-            el.closest(
-              'flow-navigation-rail, flow-editor-header, flow-footer-disclaimer, .cdk-overlay-container',
-            )
-          ) {
-            return false;
-          }
-          return isVisible(el);
-        });
-        const hasAriaBusy = activeThumbBusy || stageBusyNodes.length > 0;
+        const stageBusyNodes = isNewAngularEditor
+          ? []
+          : Array.from(document.querySelectorAll('[aria-busy="true"]')).filter((el) => {
+              if (
+                el.closest(
+                  'flow-navigation-rail, flow-editor-header, flow-footer-disclaimer, .cdk-overlay-container',
+                )
+              ) {
+                return false;
+              }
+              return isVisible(el);
+            });
+        const hasAriaBusy = isNewAngularEditor
+          ? false
+          : activeThumbBusy || stageBusyNodes.length > 0;
 
-        const hasProgressbar = Array.from(
-          document.querySelectorAll(
-            '[role="progressbar"], mat-spinner, mat-progress-bar',
-          ),
-        ).some((el) => {
-          if (
-            el.closest(
-              'flow-editor-header, flow-footer-disclaimer, .cdk-overlay-container, .flow-snackbar-panel, mat-snack-bar-container',
-            )
-          ) {
-            return false;
-          }
-          if (!isVisible(el)) return false;
-          return el.getBoundingClientRect().top >= 75;
-        });
+        const hasProgressbar = isNewAngularEditor
+          ? false
+          : Array.from(
+              document.querySelectorAll(
+                '[role="progressbar"], mat-spinner, mat-progress-bar',
+              ),
+            ).some((el) => {
+              if (
+                el.closest(
+                  'flow-editor-header, flow-footer-disclaimer, .cdk-overlay-container, .flow-snackbar-panel, mat-snack-bar-container',
+                )
+              ) {
+                return false;
+              }
+              if (!isVisible(el)) return false;
+              return el.getBoundingClientRect().top >= 75;
+            });
 
-        const hasShimmerOrLoadingClass = Array.from(
-          document.querySelectorAll(
-            'flow-editor-history-panel [class*="shimmer" i], flow-editor-history-panel [class*="skeleton" i], flow-editor-history-panel [class*="loading" i], main [class*="shimmer" i], main [class*="skeleton" i]',
-          ),
-        ).some((el) => {
-          if (
-            el.closest(
-              'flow-editor-header, flow-footer-disclaimer, flow-edit-image-prompt-box, .cdk-overlay-container, flow-navigation-rail',
-            )
-          ) {
-            return false;
-          }
-          if (!isVisible(el)) return false;
-          const r = el.getBoundingClientRect();
-          return r.width >= 40 && r.height >= 40 && r.top >= 75;
-        });
+        const hasShimmerOrLoadingClass = isNewAngularEditor
+          ? false
+          : Array.from(
+              document.querySelectorAll(
+                'flow-editor-history-panel [class*="shimmer" i], flow-editor-history-panel [class*="skeleton" i], flow-editor-history-panel [class*="loading" i], main [class*="shimmer" i], main [class*="skeleton" i]',
+              ),
+            ).some((el) => {
+              if (
+                el.closest(
+                  'flow-editor-header, flow-footer-disclaimer, flow-edit-image-prompt-box, .cdk-overlay-container, flow-navigation-rail',
+                )
+              ) {
+                return false;
+              }
+              if (!isVisible(el)) return false;
+              const r = el.getBoundingClientRect();
+              return r.width >= 40 && r.height >= 40 && r.top >= 75;
+            });
 
-        // 3. Center main canvas <img>
+        // 3. Center main canvas <img> OR Edit Mode <canvas class="canvas">
         let mainImgPresent = false;
         let mainImgComplete = false;
         let mainImgWidth = 0;
@@ -1662,7 +2198,7 @@ export class FlowPromptRunnerSubservice {
         for (const el of imgs) {
           if (
             el.closest(
-              'flow-navigation-rail, flow-editor-history-panel, flow-editor-header, flow-edit-image-prompt-box, .cdk-overlay-container, mat-sidenav',
+              'flow-navigation-rail, flow-editor-history-panel, flow-editor-header, flow-edit-image-prompt-box, .base-prompt-box, .cdk-overlay-container, mat-sidenav',
             )
           ) {
             continue;
@@ -1682,25 +2218,45 @@ export class FlowPromptRunnerSubservice {
           }
         }
 
-        // 4. Right history panel state (flow-editor-history-panel) & new Angular pending/error/read-only image
+        const editCanvas = document.querySelector(
+          'flow-image-editor canvas.canvas, flow-editor-page canvas.canvas',
+        ) as HTMLCanvasElement | null;
+        const hasEditCanvas = Boolean(
+          editCanvas &&
+            isVisible(editCanvas) &&
+            editCanvas.getBoundingClientRect().width > 120 &&
+            editCanvas.getBoundingClientRect().height > 80,
+        );
+
+        // 4. Right history panel state (scan EVEN WHEN .hidden in Edit Mode!) & visible pending/error tiles
         const histPanel = document.querySelector('flow-editor-history-panel');
+        const histHidden = Boolean(histPanel?.classList.contains('hidden'));
         const histRect = histPanel?.getBoundingClientRect();
         const historyPanelOpen = Boolean(
-          histPanel && histRect && histRect.width > 80 && histRect.height > 80,
+          histPanel && !histHidden && histRect && histRect.width > 80 && histRect.height > 80,
         );
         let historyCardCount = 0;
         let historyLoadedImgCount = 0;
         let historyPlaceholderCardCount = 0;
         let historyStepCount = 0;
         let latestHistoryAspectRatio: number | null = null;
+        let latestHistoryImgLoaded = false;
         const historyImgSrcs: string[] = [];
 
-        const pendingEl = document.querySelector(
-          'flow-pending-tile, .editor-pending-tile, .javascriptMaterialdesignGm3WizCircularProgressCircularProgress',
-        ) as HTMLElement | null;
-        const hasPendingTile = Boolean(
-          pendingEl && isVisible(pendingEl),
-        );
+        const hasPendingTile = Array.from(
+          document.querySelectorAll('flow-pending-tile, .editor-pending-tile'),
+        ).some((el) => {
+          if (el.classList.contains('fading-out')) return false;
+          const st = window.getComputedStyle(el);
+          const r = el.getBoundingClientRect();
+          return (
+            st.display !== 'none' &&
+            st.visibility !== 'hidden' &&
+            parseFloat(st.opacity || '1') !== 0 &&
+            r.width > 40 &&
+            r.height > 40
+          );
+        });
 
         const errTileEl = document.querySelector('flow-error-tile') as HTMLElement | null;
         const hasErrorTile = Boolean(errTileEl && isVisible(errTileEl));
@@ -1722,13 +2278,14 @@ export class FlowPromptRunnerSubservice {
           if (readOnlyImgSrc) mainImgSrc = readOnlyImgSrc;
         }
 
-        if (histPanel && historyPanelOpen) {
+        if (histPanel) {
           let cards = Array.from(
             histPanel.querySelectorAll('flow-editor-history-step-image'),
           ).filter((el) => {
             if (el.querySelector('flow-error-tile')) return false;
+            if (histHidden) return true;
             const r = el.getBoundingClientRect();
-            return r.width >= 60 && r.height >= 40;
+            return r.width >= 40 && r.height >= 30;
           });
           historyStepCount = cards.length;
           if (cards.length > 0) {
@@ -1741,8 +2298,13 @@ export class FlowPromptRunnerSubservice {
             if (arMatch && Number(arMatch[2]) > 0) {
               latestHistoryAspectRatio = Number(arMatch[1]) / Number(arMatch[2]);
             }
+            const lastCardImg = (lastCard.querySelector('img.image, img[data-media-id], img') as HTMLImageElement | null);
+            const lastSrc = lastCardImg ? (lastCardImg.currentSrc || lastCardImg.src || '').trim() : '';
+            if (lastSrc && (/\/asb\//i.test(lastSrc) || (lastCardImg?.complete && (lastCardImg.naturalWidth || 0) > 150))) {
+              latestHistoryImgLoaded = true;
+            }
           }
-          if (cards.length === 0) {
+          if (cards.length === 0 && historyPanelOpen) {
             cards = Array.from(
               histPanel.querySelectorAll('flow-tile-container, flow-image-tile'),
             ).filter((el) => {
@@ -1757,9 +2319,9 @@ export class FlowPromptRunnerSubservice {
             ) as HTMLImageElement[];
             const loaded = cardImgs.find(
               (im) =>
-                im.complete &&
-                im.naturalWidth > 150 &&
-                Boolean(im.currentSrc || im.src),
+                Boolean(im.currentSrc || im.src) &&
+                (/\/asb\//i.test(im.currentSrc || im.src) ||
+                  (im.complete && im.naturalWidth > 150)),
             );
             if (loaded) {
               historyLoadedImgCount += 1;
@@ -1843,7 +2405,7 @@ export class FlowPromptRunnerSubservice {
 
         // 7. Prompt input empty check
         const inputEl = document.querySelector(
-          'flow-edit-image-prompt-box div.ProseMirror[contenteditable="true"], flow-edit-image-prompt-box textarea',
+          'div.base-prompt-box div.ProseMirror[contenteditable="true"], flow-edit-image-prompt-box div.ProseMirror[contenteditable="true"], flow-base-prompt-box div.ProseMirror[contenteditable="true"], flow-edit-image-prompt-box textarea',
         ) as HTMLElement | null;
         const promptInputEmpty = inputEl
           ? ((inputEl as HTMLTextAreaElement).value ??
@@ -1883,6 +2445,8 @@ export class FlowPromptRunnerSubservice {
           readOnlyImgWidth,
           readOnlyImgHeight,
           latestHistoryAspectRatio,
+          hasEditCanvas,
+          latestHistoryImgLoaded,
         };
       })
       .catch(() => ({
@@ -1914,7 +2478,41 @@ export class FlowPromptRunnerSubservice {
         readOnlyImgWidth: 0,
         readOnlyImgHeight: 0,
         latestHistoryAspectRatio: null,
+        hasEditCanvas: false,
+        latestHistoryImgLoaded: false,
       }));
+  }
+
+  async waitForGenerationStartOnly(
+    page: Page,
+    preSubmitSnapshot: PreSubmitSnapshot,
+    options: {
+      ctrl: FlowTaskController;
+      imageName: string;
+      maxWaitMs?: number;
+    },
+    host?: FlowHostCallbacks,
+  ): Promise<{ started: boolean; signal: string; errorReason?: string }> {
+    const deadline = Date.now() + (options.maxWaitMs ?? 6000);
+    while (Date.now() < deadline) {
+      await host?.checkPauseOrStop(options.ctrl);
+      const probe = await this.probeCurrentGenerationState(page);
+      const errSnack = await this.nav.hasFlowErrorSnackbar(page);
+      const sbState = await this.nav.readFlowSnackbarState(page);
+      const fatalErr =
+        probe.inlineErrorText ||
+        errSnack ||
+        (sbState.hasErrorIcon ? sbState.text : '');
+      if (fatalErr) {
+        return { started: false, signal: 'error', errorReason: fatalErr };
+      }
+      const startCheck = detectGenerationStarted(preSubmitSnapshot, probe);
+      if (startCheck.started) {
+        return { started: true, signal: startCheck.signal };
+      }
+      await host?.interruptibleSleep(options.ctrl, 350);
+    }
+    return { started: true, signal: 'submitted_assumed' };
   }
 
   async capturePreSubmitSnapshot(

@@ -41,6 +41,8 @@ export interface FlowGenerationProbe {
   readOnlyImgWidth?: number;
   readOnlyImgHeight?: number;
   latestHistoryAspectRatio?: number | null;
+  hasEditCanvas?: boolean;
+  latestHistoryImgLoaded?: boolean;
 }
 
 export const PERCENT_EXACT_RE = /^\s*(\d{1,3})%\s*$/;
@@ -99,7 +101,6 @@ export function hasNewRenderedImageProof(
     return true;
   }
   if (
-    probe.historyPanelOpen &&
     probe.historyImgSrcs.some(
       (src) => Boolean(src) && !pre.historyImgSrcs.includes(src),
     )
@@ -174,10 +175,11 @@ export function detectGenerationStarted(
   }
   if (
     hasNewRenderedImageProof(pre, probe) &&
-    probe.mainImgPresent &&
-    probe.mainImgComplete &&
-    probe.mainImgWidth > 250 &&
-    probe.mainImgHeight > 150
+    ((probe.mainImgPresent &&
+      probe.mainImgComplete &&
+      probe.mainImgWidth > 250 &&
+      probe.mainImgHeight > 150) ||
+      (probe.hasEditCanvas && probe.latestHistoryImgLoaded))
   ) {
     return {
       started: true,
@@ -227,12 +229,15 @@ export function evaluateGenerationComplete(
   ) {
     return { complete: false, reason: 'loading_indicator_active' };
   }
-  if (
-    !probe.mainImgPresent ||
-    !probe.mainImgComplete ||
-    probe.mainImgWidth <= 250 ||
-    probe.mainImgHeight <= 150
-  ) {
+  const mainImgReady =
+    probe.mainImgPresent &&
+    probe.mainImgComplete &&
+    probe.mainImgWidth > 250 &&
+    probe.mainImgHeight > 150;
+  const canvasAndHistoryReady = Boolean(
+    probe.hasEditCanvas && probe.latestHistoryImgLoaded,
+  );
+  if (!mainImgReady && !canvasAndHistoryReady) {
     return { complete: false, reason: 'main_image_not_ready' };
   }
   if (

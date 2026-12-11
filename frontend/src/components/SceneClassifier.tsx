@@ -1849,7 +1849,7 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
                               title={`Đổi nhanh sang nhóm đứng thứ 2 (${runnerMeta.labelVi})`}
                               className="w-full truncate rounded-lg border border-slate-200 bg-white px-2 py-1 text-left text-[10px] font-medium text-slate-600 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
                             >
-                              ➔ Gợi ý #2: {runnerMeta.shortLabelVi} ({runnerPct}%)
+                              Gợi ý #2: {runnerMeta.shortLabelVi} ({runnerPct}%)
                             </button>
                           )}
                       </div>
@@ -1901,7 +1901,7 @@ export const SceneClassifier: React.FC<SceneClassifierProps> = ({
         </section>
       )}
 
-      {!scanResult && (
+      {(!scanResult || activeItems.length === 0) && (
         <FolderDualActionBar
           targetRootPath={rootDirPath.trim() || activeRootFolderPath}
           actionSummary="Quét phân loại AI để lọc bỏ ảnh rác và sắp xếp lại cây thư mục con trực tiếp trong thư mục gốc"

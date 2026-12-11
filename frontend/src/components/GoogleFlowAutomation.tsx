@@ -73,7 +73,9 @@ import {
   FlowTask2Config,
   FlowTaskState,
   FolderOutputMode,
+  FolderPromptMatrixEntry,
   PromptTemplateItem,
+  PromptTimeSelectionMode,
   SceneCategoryKey,
   StudioAspectRatio,
   Task2DownloadMode,
@@ -82,10 +84,13 @@ import {
 import {
   FALLBACK_PROMPT_TEMPLATES,
   PROMPT_LIBRARY_UPDATED_EVENT,
+  PROMPT_MATRIX_UPDATED_EVENT,
   SINGLE_FLOW_DEFAULT_MINIMALIST_PROMPT,
   applyMinimalistDeclutterToPrompt,
   dispatchPromptLibraryUpdated,
+  readCachedPromptMatrix,
   readCachedPromptTemplates,
+  resolvePromptFromMatrix,
   syncPromptAspectRatio,
 } from '../utils/minimalistPrompts';
 import {
@@ -93,6 +98,7 @@ import {
   requestDesktopNotificationPermission,
   sendDesktopNotification,
 } from '../utils/notifications';
+import { FlowTimeOfDayQuickBar } from './flow/FlowTimeOfDayQuickBar';
 import { MultiFolderUltraStation } from './MultiFolderUltraStation';
 import { PromptLibraryModal } from './PromptLibraryModal';
 
@@ -161,10 +167,13 @@ interface SavedTask1Settings {
   mergedOneStepDownload?: boolean;
   task1DelayMs?: number;
   skipAiAndExisting?: boolean;
+  skipAlreadyEdited?: boolean;
   task1StartFromFirst?: boolean;
   task1SmartBoundaryStop?: boolean;
   minimalistDeclutter?: boolean;
   selectedPresetId?: string;
+  timeOfDayMode?: PromptTimeSelectionMode;
+  autoMatchPromptByFileName?: boolean;
   safeWaitMode?: boolean;
   maxWaitTimeoutSec?: number;
   retryOnGenError?: boolean;
@@ -247,8 +256,17 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
   const [promptTemplates, setPromptTemplates] = useState<PromptTemplateItem[]>(
     () => readCachedPromptTemplates() || FALLBACK_PROMPT_TEMPLATES,
   );
+  const [promptMatrix, setPromptMatrix] = useState<FolderPromptMatrixEntry[] | null>(
+    () => readCachedPromptMatrix(),
+  );
+  const [timeOfDayMode, setTimeOfDayMode] = useState<PromptTimeSelectionMode>(
+    () => savedTask1.timeOfDayMode || 'morning_sun',
+  );
+  const [autoMatchPromptByFileName, setAutoMatchPromptByFileName] = useState<boolean>(
+    () => savedTask1.autoMatchPromptByFileName ?? true,
+  );
   const [selectedPresetId, setSelectedPresetId] = useState<string>(
-    () => savedTask1.selectedPresetId || 'general_indoor',
+    () => savedTask1.selectedPresetId || 'bedroom',
   );
   const [minimalistDeclutter, setMinimalistDeclutter] = useState<boolean>(
     () => savedTask1.minimalistDeclutter ?? true,
@@ -294,7 +312,7 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
     () => savedTask1.task1DelayMs ?? 2000,
   );
   const [skipAiAndExisting, setSkipAiAndExisting] = useState(
-    () => savedTask1.skipAiAndExisting ?? true,
+    () => savedTask1.skipAlreadyEdited ?? savedTask1.skipAiAndExisting ?? true,
   );
   const [task1StartFromFirst, setTask1StartFromFirst] = useState(
     () => savedTask1.task1StartFromFirst ?? true,
@@ -366,10 +384,13 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
         mergedOneStepDownload,
         task1DelayMs,
         skipAiAndExisting,
+        skipAlreadyEdited: skipAiAndExisting,
         task1StartFromFirst,
         task1SmartBoundaryStop,
         minimalistDeclutter,
         selectedPresetId,
+        timeOfDayMode,
+        autoMatchPromptByFileName,
         safeWaitMode,
         maxWaitTimeoutSec,
         retryOnGenError,
@@ -391,6 +412,8 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
     task1SmartBoundaryStop,
     minimalistDeclutter,
     selectedPresetId,
+    timeOfDayMode,
+    autoMatchPromptByFileName,
     safeWaitMode,
     maxWaitTimeoutSec,
     retryOnGenError,
@@ -641,10 +664,21 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
     tpl: PromptTemplateItem,
     nextMinimalist = minimalistDeclutter,
     nextRatio = aspectRatio,
+    nextTimeMode = timeOfDayMode,
+    matrixOverride = promptMatrix,
   ) => {
     if (tpl.group === 'lighting') return tpl.prompt;
+    const baseSource =
+      tpl.isBuiltIn && !tpl.isModified
+        ? resolvePromptFromMatrix(
+            tpl.categoryKey,
+            nextTimeMode,
+            toStudioAspectRatio(nextRatio || '16:9'),
+            matrixOverride,
+          ).prompt
+        : tpl.prompt;
     const withMinimalist = applyMinimalistDeclutterToPrompt(
-      tpl.prompt,
+      baseSource,
       tpl.categoryKey,
       nextMinimalist,
     );
@@ -652,6 +686,31 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
       withMinimalist,
       toStudioAspectRatio(nextRatio || '16:9'),
     );
+  };
+
+  const handleSelectTimeOfDayMode = (nextMode: PromptTimeSelectionMode) => {
+    hasUserEditedDraftRef.current = false;
+    setTimeOfDayMode(nextMode);
+    if (selectedTemplate) {
+      setPrompt(
+        computeEffectiveTemplatePrompt(
+          selectedTemplate,
+          minimalistDeclutter,
+          aspectRatio,
+          nextMode,
+          promptMatrix,
+        ),
+      );
+    } else {
+      setPrompt(
+        resolvePromptFromMatrix(
+          activePresetCategory,
+          nextMode,
+          toStudioAspectRatio(aspectRatio || '16:9'),
+          promptMatrix,
+        ).prompt,
+      );
+    }
   };
 
   const expectedSavedPrompt = selectedTemplate
@@ -808,8 +867,9 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
           aspectRatio: aspectRatio || '16:9',
           delayMs: task1DelayMs,
           skipAiAndExisting,
+          skipAlreadyEdited: skipAiAndExisting,
           startFromFirstInFilmstrip: task1StartFromFirst,
-          smartBoundaryStop: task1SmartBoundaryStop,
+          smartBoundaryStop: false,
           enforceAspectRatioPerImage: true,
           safeWaitMode,
           maxWaitTimeoutSec,
@@ -818,6 +878,8 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
           nativeResolution,
           thinkingLevel,
           mergedOneStepDownload,
+          timeOfDayMode,
+          autoMatchPromptByFileName,
           saveDirectory: mergedOneStepDownload
             ? saveDirectory.trim() || defaultFolderPath || activeRootFolderPath || undefined
             : undefined,
@@ -1211,9 +1273,21 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
             ]}
           />
 
-      {/* VIEW CÔNG VIỆC 1: Bento 2-Column Layout */}
+      {/* VIEW CÔNG VIỆC 1: Thanh chọn Khung giờ Ánh sáng + Bento 2-Column Layout */}
       {activeTaskTab === 'task1' && (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="space-y-6">
+          <FlowTimeOfDayQuickBar
+            value={timeOfDayMode}
+            onChange={handleSelectTimeOfDayMode}
+            onOpenVisualStudio={() => setPromptLibraryModalOpen(true)}
+            disabled={task1.status === 'running' || task1.status === 'paused'}
+            compactSummaryExtra={
+              autoMatchPromptByFileName
+                ? 'Tự khớp theo tên file/thư mục'
+                : 'Dùng Prompt cố định trong khung'
+            }
+          />
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           {/* Cột Trái (4 cols): Presets phòng + Chế độ tối giản + Cấu hình */}
           <section className="bento-card lg:col-span-4 space-y-5 flex flex-col justify-between">
             <div className="space-y-4">
@@ -1263,6 +1337,19 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
                   );
                 })}
               </div>
+
+              <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-indigo-200 bg-indigo-50/50 p-3.5 text-sm font-semibold text-indigo-950 select-none">
+                <input
+                  type="checkbox"
+                  disabled={task1.status === 'running' || task1.status === 'paused'}
+                  checked={autoMatchPromptByFileName}
+                  onChange={(e) => setAutoMatchPromptByFileName(e.target.checked)}
+                  className="h-5 w-5 shrink-0 rounded border-indigo-400 text-indigo-600 focus:ring-indigo-500"
+                />
+                <span>
+                  Tự động khớp Prompt 12 không gian theo tên ảnh / thư mục
+                </span>
+              </label>
 
               <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-3.5 text-base font-semibold text-emerald-950 select-none">
                 <input
@@ -1434,6 +1521,29 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
                     </label>
                   )}
                 </div>
+
+                <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3">
+                  <label className="flex cursor-pointer items-start gap-2.5 text-slate-800 select-none">
+                    <input
+                      type="checkbox"
+                      data-testid="task1-skip-already-edited"
+                      disabled={
+                        task1.status === 'running' || task1.status === 'paused'
+                      }
+                      checked={skipAiAndExisting}
+                      onChange={(e) => setSkipAiAndExisting(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-blue-400 text-blue-600"
+                    />
+                    <span>
+                      <span className="block text-xs font-bold text-slate-900">
+                        {BENTO_UI_MASTER_CONFIG.modules.flow.skipAlreadyEditedLabel}
+                      </span>
+                      <span className="mt-0.5 block text-[11px] leading-snug text-slate-600">
+                        {BENTO_UI_MASTER_CONFIG.modules.flow.skipAlreadyEditedDesc}
+                      </span>
+                    </span>
+                  </label>
+                </div>
               </div>
 
               <button
@@ -1479,39 +1589,11 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
                       disabled={
                         task1.status === 'running' || task1.status === 'paused'
                       }
-                      checked={skipAiAndExisting}
-                      onChange={(e) => setSkipAiAndExisting(e.target.checked)}
-                      className="h-4 w-4 rounded border-slate-300 text-blue-600"
-                    />
-                    <span>Bỏ qua ảnh đã có nút Chia sẻ</span>
-                  </label>
-
-                  <label className="flex cursor-pointer items-center gap-2.5 text-slate-700 select-none">
-                    <input
-                      type="checkbox"
-                      disabled={
-                        task1.status === 'running' || task1.status === 'paused'
-                      }
                       checked={task1StartFromFirst}
                       onChange={(e) => setTask1StartFromFirst(e.target.checked)}
                       className="h-4 w-4 rounded border-slate-300 text-blue-600"
                     />
                     <span>Chạy từ ảnh đầu tiên của dải phim</span>
-                  </label>
-
-                  <label className="flex cursor-pointer items-center gap-2.5 text-slate-700 select-none">
-                    <input
-                      type="checkbox"
-                      disabled={
-                        task1.status === 'running' || task1.status === 'paused'
-                      }
-                      checked={task1SmartBoundaryStop}
-                      onChange={(e) =>
-                        setTask1SmartBoundaryStop(e.target.checked)
-                      }
-                      className="h-4 w-4 rounded border-slate-300 text-blue-600"
-                    />
-                    <span>Tự động dừng khi chạm vùng ảnh đã xử lý</span>
                   </label>
                 </div>
               )}
@@ -1795,6 +1877,7 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
               </div>
             </div>
           </section>
+          </div>
         </div>
       )}
 
@@ -1806,13 +1889,24 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
             <section className="bento-card lg:col-span-6 space-y-5 flex flex-col justify-between">
               <div className="space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-xl font-bold text-slate-900">
-                    Chế độ tải xuống &amp; Độ phân giải
-                  </h3>
+                  <div>
+                    <h3 className="text-xl font-bold text-slate-900">
+                      Chế độ tải xuống &amp; Độ phân giải
+                    </h3>
+                    <p className="mt-0.5 text-sm font-semibold text-indigo-700">
+                      {BENTO_UI_MASTER_CONFIG.modules.flow.task2RecoverySubtitle}
+                    </p>
+                  </div>
                   <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-600">
                     Đổi trực tiếp khi đang chạy
                   </span>
                 </div>
+
+                {mergedOneStepDownload && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900">
+                    Lưu ý chống tải trùng: Khi đã bật &quot;{BENTO_UI_MASTER_CONFIG.modules.flow.mergedOneStepLabel}&quot; ở Việc 1, ảnh 2K đã tự động lưu về máy; chỉ dùng Việc 2 khi cần tải thu hồi từ dự án cũ.
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <button
@@ -2282,8 +2376,24 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
       <PromptLibraryModal
         open={promptLibraryModalOpen}
         initialTemplateId={selectedPresetId}
+        initialTimeOfDay={
+          timeOfDayMode === 'per_folder' ? 'morning_sun' : timeOfDayMode
+        }
         onClose={() => setPromptLibraryModalOpen(false)}
         onNotify={onNotify}
+        onMatrixUpdated={(nextMatrix) => {
+          setPromptMatrix(nextMatrix);
+          if (!hasUserEditedDraftRef.current) {
+            setPrompt(
+              resolvePromptFromMatrix(
+                activePresetCategory,
+                timeOfDayMode,
+                toStudioAspectRatio(aspectRatio || '16:9'),
+                nextMatrix,
+              ).prompt,
+            );
+          }
+        }}
         onTemplatesChanged={(nextTemplates) => {
           setPromptTemplates(nextTemplates);
           const updatedActive = nextTemplates.find(

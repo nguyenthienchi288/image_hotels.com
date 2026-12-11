@@ -3,6 +3,9 @@ import { PromptLibraryService } from './prompt-library.service';
 import {
   CreatePromptTemplateDto,
   ImportPromptLibraryDto,
+  ResetFolderMatrixDto,
+  UpdateFolderDefaultTimeDto,
+  UpdateMatrixPromptDto,
   UpdatePromptTemplateDto,
 } from './prompt-library.types';
 
@@ -13,6 +16,26 @@ export class PromptLibraryController {
   @Get()
   listTemplates() {
     return this.promptLibraryService.listTemplates();
+  }
+
+  @Get('matrix')
+  listMatrix() {
+    return this.promptLibraryService.listMatrix();
+  }
+
+  @Put('matrix')
+  updateMatrixPrompt(@Body() body: UpdateMatrixPromptDto) {
+    return this.promptLibraryService.updateMatrixPrompt(body);
+  }
+
+  @Put('matrix/default-time')
+  updateFolderDefaultTime(@Body() body: UpdateFolderDefaultTimeDto) {
+    return this.promptLibraryService.updateFolderDefaultTime(body);
+  }
+
+  @Post('matrix/reset-folder')
+  resetFolderMatrix(@Body() body?: ResetFolderMatrixDto) {
+    return this.promptLibraryService.resetFolderMatrix(body?.folderCode);
   }
 
   @Post()

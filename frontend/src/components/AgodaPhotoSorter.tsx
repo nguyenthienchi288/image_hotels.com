@@ -43,7 +43,10 @@ import {
 } from '../services/api';
 import { BENTO_UI_MASTER_CONFIG } from '../config/bentoUiMasterConfig';
 import { useActiveFolder } from '../context/ActiveFolderContext';
-import { FolderDualActionBar } from './common/FolderDualActionBar';
+import {
+  DualActionBarScope,
+  FolderDualActionBar,
+} from './common/FolderDualActionBar';
 import {
   AgodaCdpStatus,
   AgodaPhotoItem,
@@ -1986,6 +1989,7 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
         </section>
       )}
 
+      <DualActionBarScope active={activeToolTab === 'sort_7_tiers'}>
       <FolderDualActionBar
         targetRootPath={activeRootFolderPath}
         actionSummary={
@@ -2062,9 +2066,11 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
           }
         }}
       />
+      </DualActionBarScope>
       </div>
 
       {/* TAB 2: Kiểm tra Ga Giường Nhăn (Ảnh trong Phòng) */}
+      <DualActionBarScope active={activeToolTab === 'bedding_audit'}>
       <div className={activeToolTab === 'bedding_audit' ? 'block space-y-5' : 'hidden'}>
         <AgodaBeddingAuditorPanel
           agodaUrl={agodaUrl}
@@ -2085,6 +2091,7 @@ export const AgodaPhotoSorter: React.FC<AgodaPhotoSorterProps> = ({
           onGoToGoogleFlow={onGoToGoogleFlow}
         />
       </div>
+      </DualActionBarScope>
 
       <GeminiKeyPoolModal
         open={showKeyPoolModal}

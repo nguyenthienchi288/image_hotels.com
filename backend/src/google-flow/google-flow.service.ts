@@ -22,9 +22,10 @@ import { FailureTraceRecorderService } from '../automation-core/failure-trace-re
 import { FlowFallbackStoreService } from './flow-fallback-store.service';
 import { FlowNavigationSubservice } from './subservices/flow-navigation.subservice';
 import { FlowPromptRunnerSubservice } from './subservices/flow-prompt-runner.subservice';
-import { FlowHostCallbacks } from './subservices/flow-subservice.types';
+import { EditorImageInfo, FlowHostCallbacks } from './subservices/flow-subservice.types';
 import { FlowUpscaleDownloaderSubservice } from './subservices/flow-upscale-downloader.subservice';
 import { GoogleFlowGateway } from './google-flow.gateway';
+import { PromptLibraryService } from './prompt-library.service';
 import {
   AskResolutionFallbackPayload,
   CdpStatusResponse,
@@ -94,14 +95,6 @@ interface FilmstripScanResult {
     scrollWidth: number;
     clientWidth: number;
   } | null;
-}
-
-interface EditorImageInfo {
-  imageName: string;
-  isAiGenerated: boolean;
-  isLoading: boolean;
-  hasShareButton: boolean;
-  rightSidebarThumbs: number;
 }
 
 const DEFAULT_TASK_STATE = (): FlowTaskState => ({
@@ -174,6 +167,7 @@ export class GoogleFlowService {
     @Optional() private readonly keepAwake?: KeepAwakeJigglerService,
     @Optional() private readonly asyncJob?: AsyncJobService,
     @Optional() private readonly traceRecorder?: FailureTraceRecorderService,
+    @Optional() private readonly promptLibrary?: PromptLibraryService,
   ) {
     fs.mkdirSync(this.workingProfileDir, { recursive: true });
     this.gateway.registerStateProvider(() => this.getState());
@@ -1418,25 +1412,32 @@ export class GoogleFlowService {
     }
 
     const host = this.createFlowHostCallbacks();
-    await this.flowPrompt.ensureEditModeActive(page, ctrl, host);
+    const mountRes = await this.flowPrompt.openEditPromptBox(
+      page,
+      ctrl,
+      host,
+    );
 
     let promptInput: Locator | null = null;
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < 8; i++) {
       if (!(await this.isInEditorView(page))) {
         return { ok: false, driftedOut: true };
       }
       promptInput = await this.findVisiblePromptInput(page);
       if (promptInput) break;
-      await this.interruptibleSleep(ctrl, 400);
+      await this.interruptibleSleep(ctrl, 350);
     }
 
     if (!promptInput) {
+      const diagSuffix = mountRes.diagnostics
+        ? ` ${mountRes.diagnostics}`
+        : '';
       throw new Error(
-        `Không tìm thấy ô "Bạn muốn thay đổi điều gì?" trong màn hình /edit/ (${page.url()}).`,
+        `Không tìm thấy ô "Bạn muốn thay đổi điều gì?" trong màn hình /edit/ (${page.url()}).${diagSuffix}`,
       );
     }
 
-    await this.interruptibleSleep(ctrl, 350);
+    await this.interruptibleSleep(ctrl, 250);
 
     const targetModel = config.model || FLOW_DEFAULT_MODEL;
     const targetRatio = config.aspectRatio || '16:9';
@@ -1519,10 +1520,17 @@ export class GoogleFlowService {
 
       const preSubmitSnapshot = await this.capturePreSubmitSnapshot(page);
 
-      if (sendBtn && (await sendBtn.isVisible().catch(() => false))) {
-        await sendBtn.click({ timeout: 4000 });
-      } else {
-        await page.keyboard.press('Enter').catch(() => undefined);
+      const clickedSend = await this.flowPrompt.clickEditorSendButtonRealMouse(
+        page,
+        ctrl,
+        host,
+      );
+      if (!clickedSend) {
+        if (sendBtn && (await sendBtn.isVisible().catch(() => false))) {
+          await sendBtn.click({ timeout: 4000 });
+        } else {
+          await page.keyboard.press('Enter').catch(() => undefined);
+        }
       }
 
       await this.interruptibleSleep(
@@ -1659,16 +1667,24 @@ export class GoogleFlowService {
       submitRes.configSummaryLog || `${usedModel} / ${ratioStatus}`;
 
     if (!safeWaitMode || !submitRes.preSubmitSnapshot) {
+      if (submitRes.preSubmitSnapshot) {
+        await this.flowPrompt.waitForGenerationStartOnly(
+          page,
+          submitRes.preSubmitSnapshot,
+          { ctrl, imageName, maxWaitMs: 6000 },
+          this.createFlowHostCallbacks(),
+        );
+      }
       this.task1State.processed += 1;
       this.addLog(
         'task1',
         'success',
-        `[${phaseLabel}] [Ảnh ${this.task1State.processed}/${totalLabel}] ${stepSummary} - Đã gửi Prompt ("${imageName}")`,
+        `[${phaseLabel}] [Ảnh ${this.task1State.processed}/${totalLabel}] [Liên hoàn nhanh] ${stepSummary} - Đã gửi Prompt ("${imageName}")`,
       );
       this.gateway.emitTask1({ ...this.task1State });
       await this.interruptibleSleep(
         ctrl,
-        Math.max(1500, config.delayMs ?? 1500),
+        Math.max(500, config.delayMs ?? 2000),
       );
       return { outcome: 'done' };
     }
@@ -1798,6 +1814,7 @@ export class GoogleFlowService {
             saveDirectory: config.saveDirectory,
             targetResolution: config.nativeResolution || '2K',
             require16x9: usedRatio === '16:9',
+            prevStepCount: submitRes.preSubmitSnapshot?.historyStepCount,
           },
           ctrl,
           this.createFlowHostCallbacks(),
@@ -1852,8 +1869,50 @@ export class GoogleFlowService {
     const checkedTailKeys = new Set<string>();
     const justSubmittedSeenCount = new Map<string, number>();
     let lastValidEditUrl = '';
-    const smartBoundaryStop = config.smartBoundaryStop ?? true;
+    const smartBoundaryStop = config.smartBoundaryStop ?? false;
+    const shouldSkipAlreadyEdited =
+      config.skipAlreadyEdited ?? config.skipAiAndExisting ?? true;
     const EARLY_STOP_THRESHOLD = 3;
+
+    const evaluateSkipDecision = (
+      info: EditorImageInfo,
+      targetRatio: string,
+    ): { skip: boolean; skipReason: string; reprocessReason: string } => {
+      if (info.isLoading) {
+        return {
+          skip: true,
+          skipReason: 'đang tạo trên Google Flow',
+          reprocessReason: '',
+        };
+      }
+      if (!shouldSkipAlreadyEdited) {
+        return { skip: false, skipReason: '', reprocessReason: '' };
+      }
+      const hasAi =
+        typeof info.hasAiExpandablePrompt === 'boolean'
+          ? info.hasAiExpandablePrompt
+          : info.isAiGenerated;
+      if (!hasAi) {
+        return { skip: false, skipReason: '', reprocessReason: '' };
+      }
+      if (
+        (targetRatio || '16:9').trim() === '16:9' &&
+        typeof info.latestAiAspectRatio === 'number' &&
+        info.latestAiAspectRatio > 0 &&
+        info.latestAiAspectRatio < 1.25
+      ) {
+        return {
+          skip: false,
+          skipReason: '',
+          reprocessReason: `bản AI trước bị khung dọc (tỷ lệ ${info.latestAiAspectRatio.toFixed(2)} < 1.25), tự động tạo lại 16:9`,
+        };
+      }
+      return {
+        skip: true,
+        skipReason: 'đã có bản AI 16:9 đạt chuẩn',
+        reprocessReason: '',
+      };
+    };
 
     const isGreyGeneratingSlot = (slot: FilmstripThumb): boolean =>
       Boolean(slot.isBusy || !slot.hasLoadedImg);
@@ -1898,160 +1957,336 @@ export class GoogleFlowService {
         ? await this.flowNav.hasLegacyFilmstrip(page)
         : false;
 
-      if (!hasFilmstrip) {
+      if (!hasFilmstrip && this.flowNav.isFlowProjectUrl(page.url())) {
         const projectGridUrl =
           this.flowNav.extractProjectGridUrl(page.url()) || lockedCollectionUrl || '';
         const host = this.createFlowHostCallbacks();
-        let handledCurrentEditId = '';
+        const processedKeys = new Set<string>();
+        const genericNames = new Set(['', 'flow_image', 'ảnh hiện tại']);
+        const markProcessedKeys = (
+          wfId?: string,
+          mediaIds?: string[],
+          fileName?: string,
+        ) => {
+          if (wfId && wfId.trim()) {
+            const cleanWf = wfId.trim();
+            processedKeys.add(`wf:${cleanWf}`);
+            processedKeys.add(cleanWf);
+            submittedIds.add(cleanWf);
+          }
+          if (Array.isArray(mediaIds)) {
+            for (const mid of mediaIds) {
+              const cleanMid = (mid || '').trim();
+              if (cleanMid) {
+                processedKeys.add(`mid:${cleanMid}`);
+                processedKeys.add(cleanMid);
+                submittedIds.add(cleanMid);
+              }
+            }
+          }
+          const normName = (fileName || '').trim().toLowerCase();
+          if (normName && !genericNames.has(normName)) {
+            processedKeys.add(`name:${normName}`);
+          }
+        };
+        let handledCurrentEdit = false;
 
-        // Nếu đang mở sẵn 1 ảnh /edit/<mediaId>: xử lý ngay ảnh này trước rồi quay về lưới
+        // Trường hợp A: Tab Chrome 9222 đang mở sẵn bên trong /project/<projectId>/edit/<workflowId>
         if (isCurrentlyEdit) {
+          handledCurrentEdit = true;
           await this.waitForEditorHeaderReady(page, this.task1Ctrl, 8000);
           await this.ensureHistoryPanelOpen(page, this.task1Ctrl);
           const curInfo = await this.readEditorImageInfo(page);
-          handledCurrentEditId = this.flowNav.extractMediaId(page.url());
+          const curWfId = this.flowNav.extractMediaId(page.url());
+          const preHistoryIds = await this.flowNav.readEditorHistoryMediaIds(page);
+          markProcessedKeys(curWfId, preHistoryIds, curInfo.imageName);
+
           this.task1State.currentItemName = curInfo.imageName;
           this.task1State.total = Math.max(this.task1State.total, 1);
+          this.addLog(
+            'task1',
+            'info',
+            `[Ảnh đang mở] Phát hiện màn hình chỉnh sửa trực tiếp ("${curInfo.imageName}") - bắt đầu xử lý ngay...`,
+          );
+          this.gateway.emitTask1({ ...this.task1State });
 
-          if (
-            curInfo.isLoading ||
-            (config.skipAiAndExisting && curInfo.isAiGenerated)
-          ) {
+          const curDecision = evaluateSkipDecision(
+            curInfo,
+            config.aspectRatio || '16:9',
+          );
+          if (curDecision.skip) {
             this.task1State.skipped += 1;
             this.addLog(
               'task1',
               'info',
-              `Bỏ qua "${curInfo.imageName}" (đã có bản AI hoặc đang tạo).`,
+              `Bỏ qua "${curInfo.imageName}" (${curDecision.skipReason}).`,
             );
           } else {
-            const execCur = await this.executeTask1SubmitAndMaybeWait({
-              page,
-              config: {
-                ...config,
-                model: config.model || FLOW_DEFAULT_MODEL,
-                aspectRatio: config.aspectRatio || '16:9',
-              },
-              ctrl: this.task1Ctrl,
-              imageName: curInfo.imageName,
-              imgNum: 1,
-              totalLabel: '?',
-              phaseLabel: 'Dự án',
-            });
-            if (execCur.outcome !== 'drifted') {
-              submittedIds.add(handledCurrentEditId);
+            if (curDecision.reprocessReason) {
+              this.sessionConfigCache.configured = false;
+              this.addLog(
+                'task1',
+                'warn',
+                `Tạo lại "${curInfo.imageName}": ${curDecision.reprocessReason}.`,
+              );
             }
-          }
-          await this.flowNav.exitEditorToProjectGrid(page, projectGridUrl);
-          await this.interruptibleSleep(this.task1Ctrl, 500);
-        }
+            const resolvedCurPrompt =
+              config.autoMatchPromptByFileName && this.promptLibrary
+                ? this.promptLibrary.resolveEffectivePromptForPath(
+                    curInfo.imageName,
+                    config.timeOfDayMode || 'morning_sun',
+                    config.aspectRatio || '16:9',
+                  )
+                : null;
+            const perImageCurPrompt = resolvedCurPrompt
+              ? resolvedCurPrompt.prompt
+              : config.prompt;
+            const promptCategoryLabel = resolvedCurPrompt
+              ? resolvedCurPrompt.folderCode
+              : 'Thủ công';
 
-        // Duyệt toàn bộ N ảnh trên lưới /project/<projectId>
-        if (this.flowNav.isFlowProjectUrl(page.url()) && !/\/edit\//i.test(page.url())) {
-          const gridItems = await this.flowNav.collectProjectGridItems(
-            page,
-            this.task1Ctrl,
-            host,
-          );
-          const pendingItems = gridItems.filter(
-            (it) => it.mediaId !== handledCurrentEditId,
-          );
-          this.task1State.total =
-            pendingItems.length + (handledCurrentEditId ? 1 : 0);
-          this.gateway.emitTask1({ ...this.task1State });
-          this.addLog(
-            'task1',
-            'info',
-            `Tìm thấy ${gridItems.length} ảnh trong dự án Google Flow mới. Bắt đầu duyệt từng ảnh...`,
-          );
-
-          let consecutiveEdited = 0;
-          for (let i = 0; i < pendingItems.length; i++) {
-            await this.checkPauseOrStop(this.task1Ctrl);
-            const item = pendingItems[i];
-            const opened = await this.flowNav.openProjectMediaItem(
-              page,
-              item,
-              this.task1Ctrl,
-              host,
-            );
-            if (!opened) continue;
-
-            await this.exitCropModeIfActive(page, this.task1Ctrl);
-            await this.ensureHistoryPanelOpen(page, this.task1Ctrl);
-            await this.interruptibleSleep(this.task1Ctrl, 350);
-
-            const info = await this.readEditorImageInfo(page);
-            const resolvedName =
-              info.imageName && info.imageName !== 'flow_image'
-                ? info.imageName
-                : item.fileName;
-            this.task1State.currentItemName = resolvedName;
-
-            if (
-              submittedIds.has(item.mediaId) ||
-              info.isLoading ||
-              (config.skipAiAndExisting && info.isAiGenerated)
-            ) {
-              this.task1State.skipped += 1;
-              consecutiveEdited += 1;
-              this.task1State.step = `Bỏ qua "${resolvedName}" (đã có bản AI)`;
-              this.gateway.emitTask1({ ...this.task1State });
-              this.addLog('task1', 'info', this.task1State.step);
-              await this.flowNav.exitEditorToProjectGrid(page, projectGridUrl);
-              if (smartBoundaryStop && consecutiveEdited >= EARLY_STOP_THRESHOLD) {
+            try {
+              const execCur = await this.executeTask1SubmitAndMaybeWait({
+                page,
+                config: {
+                  ...config,
+                  prompt: perImageCurPrompt,
+                  model: config.model || FLOW_DEFAULT_MODEL,
+                  aspectRatio: config.aspectRatio || '16:9',
+                },
+                ctrl: this.task1Ctrl,
+                imageName: curInfo.imageName,
+                imgNum: 1,
+                totalLabel: '?',
+                phaseLabel: 'Dự án',
+              });
+              const postHistoryIds = await this.flowNav.readEditorHistoryMediaIds(page);
+              markProcessedKeys(curWfId, postHistoryIds, curInfo.imageName);
+              if (execCur.outcome === 'done') {
                 this.addLog(
                   'task1',
                   'success',
-                  `Đã chạm ranh giới ${EARLY_STOP_THRESHOLD} ảnh đã chỉnh sửa liên tiếp - dừng sớm tối ưu.`,
+                  `[Đã gửi lệnh tạo] Đã nhập Prompt (${promptCategoryLabel}) và bấm tạo cho "${curInfo.imageName}"`,
                 );
-                break;
+              } else if (execCur.outcome === 'timeout' || execCur.outcome === 'gen_error') {
+                this.task1State.failed += 1;
+                this.addLog(
+                  'task1',
+                  'error',
+                  `Lỗi khi tạo "${curInfo.imageName}" (${execCur.outcome}).`,
+                );
               }
+            } catch (err) {
+              this.task1State.failed += 1;
+              const errMsg = err instanceof Error ? err.message : String(err);
+              this.addLog(
+                'task1',
+                'error',
+                `Lỗi thao tác trực tiếp "${curInfo.imageName}" tại ${page.url()}: ${errMsg}`,
+              );
+              this.gateway.emitTask1({ ...this.task1State });
+            }
+          }
+
+          const exitedToGrid = await this.flowNav.exitEditToProjectGridSpa(
+            page,
+            projectGridUrl,
+          );
+          if (!exitedToGrid) {
+            this.addLog(
+              'task1',
+              'warn',
+              `Không tự quay lại được lưới dự án sau khi xong "${curInfo.imageName}" (URL hiện tại: ${page.url()}).`,
+            );
+          }
+          await this.interruptibleSleep(this.task1Ctrl, 450);
+        }
+
+        // Trường hợp B: Duyệt toàn bộ các ảnh còn lại trên lưới /project/<projectId> bằng khóa 3 lớp (không so url.includes(mediaId))
+        if (this.flowNav.isFlowProjectUrl(page.url()) && !/\/edit\//i.test(page.url())) {
+          this.addLog(
+            'task1',
+            'info',
+            'Đang duyệt lưới dự án Google Flow mới qua SPA Router (chống trùng workflowId / data-media-id / tên file)...',
+          );
+
+          for (let iter = 0; iter < 1000; iter++) {
+            await this.checkPauseOrStop(this.task1Ctrl);
+            const openRes = await this.flowNav.findAndOpenNextUnprocessedGridTile(
+              page,
+              processedKeys,
+              this.task1Ctrl,
+              host,
+            );
+
+            if (openRes.status === 'exhausted') {
+              if (iter === 0 && !handledCurrentEdit && openRes.visibleTileCount === 0) {
+                this.task1State.failed += 1;
+                this.addLog(
+                  'task1',
+                  'error',
+                  `Không tìm thấy thẻ ảnh nào trên lưới dự án (${page.url()}).`,
+                );
+              }
+              break;
+            }
+
+            if (openRes.status === 'failed') {
+              markProcessedKeys(undefined, [openRes.clickedMediaId], openRes.tileFileName);
+              this.task1State.failed += 1;
+              this.task1State.total = Math.max(
+                this.task1State.total,
+                openRes.visibleTileCount + (handledCurrentEdit ? 1 : 0),
+              );
+              this.task1State.step = `Lỗi mở ảnh "${openRes.tileFileName}": ${openRes.reason}`;
+              this.addLog('task1', 'error', this.task1State.step);
+              this.gateway.emitTask1({ ...this.task1State });
               continue;
             }
 
-            consecutiveEdited = 0;
+            markProcessedKeys(
+              openRes.workflowId,
+              [openRes.clickedMediaId],
+              openRes.tileFileName,
+            );
+
+            await this.exitCropModeIfActive(page, this.task1Ctrl);
+            await this.ensureHistoryPanelOpen(page, this.task1Ctrl);
+            await this.interruptibleSleep(this.task1Ctrl, 300);
+
+            const info = await this.readEditorImageInfo(page);
+            const preIds = await this.flowNav.readEditorHistoryMediaIds(page);
+            const resolvedName =
+              info.imageName && info.imageName !== 'flow_image'
+                ? info.imageName
+                : openRes.tileFileName;
+            markProcessedKeys(
+              openRes.workflowId,
+              [openRes.clickedMediaId, ...preIds],
+              resolvedName,
+            );
+
+            this.task1State.currentItemName = resolvedName;
+            const estimatedTotal = Math.max(
+              this.task1State.total,
+              openRes.visibleTileCount,
+              this.task1State.processed +
+                this.task1State.skipped +
+                this.task1State.failed +
+                1,
+            );
+            this.task1State.total = estimatedTotal;
+
+            const skipDecision = evaluateSkipDecision(
+              info,
+              config.aspectRatio || '16:9',
+            );
+            if (skipDecision.skip) {
+              this.task1State.skipped += 1;
+              this.task1State.step = `Bỏ qua "${resolvedName}" (${skipDecision.skipReason})`;
+              this.gateway.emitTask1({ ...this.task1State });
+              this.addLog('task1', 'info', this.task1State.step);
+              await this.flowNav.exitEditToProjectGridSpa(page, projectGridUrl);
+              continue;
+            }
+
+            if (skipDecision.reprocessReason) {
+              this.sessionConfigCache.configured = false;
+              this.addLog(
+                'task1',
+                'warn',
+                `Tạo lại "${resolvedName}": ${skipDecision.reprocessReason}.`,
+              );
+            }
+
             const imgNum = this.task1State.processed + 1;
-            const totalLabel = String(this.task1State.total || gridItems.length);
+            const totalLabel = String(this.task1State.total);
             this.task1State.step = `Đang xử lý ảnh #${imgNum}/${totalLabel} "${resolvedName}"...`;
             this.gateway.emitTask1({ ...this.task1State });
 
-            const execRes = await this.executeTask1SubmitAndMaybeWait({
-              page,
-              config: {
-                ...config,
-                model: config.model || FLOW_DEFAULT_MODEL,
-                aspectRatio: config.aspectRatio || '16:9',
-              },
-              ctrl: this.task1Ctrl,
-              imageName: resolvedName,
-              imgNum,
-              totalLabel,
-              phaseLabel: 'Dự án',
-            });
-            submittedIds.add(item.mediaId);
-            await this.flowNav.exitEditorToProjectGrid(page, projectGridUrl);
-            await this.interruptibleSleep(this.task1Ctrl, 350);
-            if (execRes.outcome === 'drifted') continue;
-          }
+            const resolvedPromptInfo =
+              config.autoMatchPromptByFileName && this.promptLibrary
+                ? this.promptLibrary.resolveEffectivePromptForPath(
+                    resolvedName,
+                    config.timeOfDayMode || 'morning_sun',
+                    config.aspectRatio || '16:9',
+                  )
+                : null;
+            const perImagePrompt = resolvedPromptInfo
+              ? resolvedPromptInfo.prompt
+              : config.prompt;
+            const promptCategoryLabel = resolvedPromptInfo
+              ? resolvedPromptInfo.folderCode
+              : 'Thủ công';
 
-          this.task1State.status = 'completed';
-          this.task1State.completedAt = Date.now();
-          this.task1State.step = `Hoàn thành Công việc 1! Đã xử lý ${this.task1State.processed} ảnh (tải thẳng: ${this.task1State.savedCount ?? 0}, bỏ qua: ${this.task1State.skipped}, lỗi: ${this.task1State.failed}).`;
-          this.addLog('task1', 'success', this.task1State.step);
-          this.gateway.emitTask1({ ...this.task1State });
-          this.gateway.emitComplete({
-            task: 'task1',
-            title: 'Hoàn thành Công việc 1 — Google Flow',
-            message: this.task1State.step,
-            state: { ...this.task1State },
-          });
-          this.asyncJob?.completeJob(
-            'google_flow_task1',
-            { ...this.task1State },
-            this.task1State.processed,
-          );
-          return;
+            try {
+              const execRes = await this.executeTask1SubmitAndMaybeWait({
+                page,
+                config: {
+                  ...config,
+                  prompt: perImagePrompt,
+                  model: config.model || FLOW_DEFAULT_MODEL,
+                  aspectRatio: config.aspectRatio || '16:9',
+                },
+                ctrl: this.task1Ctrl,
+                imageName: resolvedName,
+                imgNum,
+                totalLabel,
+                phaseLabel: 'Dự án',
+              });
+              const postIds = await this.flowNav.readEditorHistoryMediaIds(page);
+              markProcessedKeys(
+                openRes.workflowId,
+                [openRes.clickedMediaId, ...preIds, ...postIds],
+                resolvedName,
+              );
+              if (execRes.outcome === 'done') {
+                this.addLog(
+                  'task1',
+                  'success',
+                  `[Đã gửi lệnh tạo] Đã nhập Prompt (${promptCategoryLabel}) và bấm tạo cho "${resolvedName}"`,
+                );
+              } else if (execRes.outcome === 'timeout' || execRes.outcome === 'gen_error') {
+                this.task1State.failed += 1;
+                this.addLog(
+                  'task1',
+                  'error',
+                  `Lỗi tạo ảnh "${resolvedName}" (${execRes.outcome}).`,
+                );
+              }
+            } catch (err) {
+              this.task1State.failed += 1;
+              const errMsg = err instanceof Error ? err.message : String(err);
+              this.addLog(
+                'task1',
+                'error',
+                `Lỗi xử lý ảnh "${resolvedName}" tại ${page.url()}: ${errMsg}`,
+              );
+              this.gateway.emitTask1({ ...this.task1State });
+            }
+
+            await this.flowNav.exitEditToProjectGridSpa(page, projectGridUrl);
+            await this.interruptibleSleep(this.task1Ctrl, 350);
+          }
         }
+
+        this.task1State.status = 'completed';
+        this.task1State.completedAt = Date.now();
+        this.task1State.step = `Hoàn thành Công việc 1! Đã xử lý ${this.task1State.processed} ảnh (tải thẳng: ${this.task1State.savedCount ?? 0}, bỏ qua: ${this.task1State.skipped}, lỗi: ${this.task1State.failed}).`;
+        this.addLog('task1', 'success', this.task1State.step);
+        this.gateway.emitTask1({ ...this.task1State });
+        this.gateway.emitComplete({
+          task: 'task1',
+          title: 'Hoàn thành Công việc 1 — Google Flow',
+          message: this.task1State.step,
+          state: { ...this.task1State },
+        });
+        this.asyncJob?.completeJob(
+          'google_flow_task1',
+          { ...this.task1State },
+          this.task1State.processed,
+        );
+        return;
       }
 
       await this.enterEditorFromGridOrCurrent(page, 'task1', this.task1Ctrl);
@@ -3756,13 +3991,45 @@ export class GoogleFlowService {
         ? await this.flowNav.hasLegacyFilmstrip(page)
         : false;
 
-      if (!hasFilmstrip2) {
+      if (!hasFilmstrip2 && this.flowNav.isFlowProjectUrl(page.url())) {
+        // Go listener bgDownloadHandler de tranh ghi trung file voi downloader 3 lop
+        page.off('download', bgDownloadHandler);
         const projectGridUrl =
           this.flowNav.extractProjectGridUrl(page.url()) || lockedCollectionUrl || '';
         const host = this.createFlowHostCallbacks();
-        let handledEditId = '';
+        const processedKeys2 = new Set<string>();
+        const genericNames2 = new Set(['', 'flow_image', 'ảnh hiện tại']);
+        const markKeys2 = (
+          wfId?: string,
+          mediaIds?: string[],
+          fileName?: string,
+        ) => {
+          if (wfId && wfId.trim()) {
+            const cleanWf = wfId.trim();
+            processedKeys2.add(`wf:${cleanWf}`);
+            processedKeys2.add(cleanWf);
+          }
+          if (Array.isArray(mediaIds)) {
+            for (const mid of mediaIds) {
+              const cleanMid = (mid || '').trim();
+              if (cleanMid) {
+                processedKeys2.add(`mid:${cleanMid}`);
+                processedKeys2.add(cleanMid);
+              }
+            }
+          }
+          const normName = (fileName || '').trim().toLowerCase();
+          if (normName && !genericNames2.has(normName)) {
+            processedKeys2.add(`name:${normName}`);
+          }
+        };
+        let handledCurrentEdit2 = false;
 
-        const runOneNewEditorDownload = async (fallbackFileName: string) => {
+        const runOneNewEditorDownload = async (
+          fallbackFileName: string,
+          currentWfId?: string,
+          clickedMediaId?: string,
+        ) => {
           await this.waitForEditorHeaderReady(page, this.task2Ctrl, 8000);
           await this.ensureHistoryPanelOpen(page, this.task2Ctrl);
           let info = await this.readEditorImageInfo(page);
@@ -3774,11 +4041,36 @@ export class GoogleFlowService {
             info = await this.readEditorImageInfo(page);
           }
 
+          const historyIds = await this.flowNav.readEditorHistoryMediaIds(page);
           const finalName =
             info.imageName && info.imageName !== 'flow_image'
               ? info.imageName
               : fallbackFileName;
+          const eId = currentWfId || this.flowNav.extractMediaId(page.url()) || finalName;
+          const fileNameKey = finalName.trim().toLowerCase();
           this.task2State.currentItemName = finalName;
+
+          if (
+            saved2KIds.has(eId) ||
+            processedKeys2.has(`wf:${eId}`) ||
+            processedKeys2.has(`name:${fileNameKey}`)
+          ) {
+            markKeys2(
+              eId,
+              [...(clickedMediaId ? [clickedMediaId] : []), ...historyIds],
+              finalName,
+            );
+            this.task2State.skipped += 1;
+            this.task2State.step = `Bỏ qua "${finalName}" (đã tải trong phiên)`;
+            emitCounters();
+            return 'already_handled';
+          }
+
+          markKeys2(
+            eId,
+            [...(clickedMediaId ? [clickedMediaId] : []), ...historyIds],
+            finalName,
+          );
 
           if (config.onlyAiGenerated && !info.isAiGenerated) {
             this.task2State.skipped += 1;
@@ -3800,7 +4092,6 @@ export class GoogleFlowService {
             this.task2Ctrl,
             host,
           );
-          const eId = this.flowNav.extractMediaId(page.url()) || finalName;
           if (dlRes.ok) {
             saved2KIds.add(eId);
             this.task2State.step = `Đã tải ${resolution} (${dlRes.width}x${dlRes.height}): ${dlRes.savedFileName}`;
@@ -3813,7 +4104,7 @@ export class GoogleFlowService {
             this.task2State.failed += 1;
             this.addLog(
               'task2',
-              'warn',
+              'error',
               `Không tải được "${finalName}": ${dlRes.reason || 'Lỗi không xác định'}`,
             );
           }
@@ -3822,34 +4113,41 @@ export class GoogleFlowService {
         };
 
         if (isCurrentlyEdit2) {
-          handledEditId = this.flowNav.extractMediaId(page.url());
+          handledCurrentEdit2 = true;
+          const curWfId = this.flowNav.extractMediaId(page.url());
           this.task2State.total = Math.max(this.task2State.total, 1);
-          await runOneNewEditorDownload('flow_image.jpg');
-          await this.flowNav.exitEditorToProjectGrid(page, projectGridUrl);
+          await runOneNewEditorDownload('flow_image.jpg', curWfId);
+          await this.flowNav.exitEditToProjectGridSpa(page, projectGridUrl);
           await this.interruptibleSleep(this.task2Ctrl, 400);
         }
 
         if (this.flowNav.isFlowProjectUrl(page.url()) && !/\/edit\//i.test(page.url())) {
-          const gridItems = await this.flowNav.collectProjectGridItems(
-            page,
-            this.task2Ctrl,
-            host,
-          );
-          const pending = gridItems.filter((it) => it.mediaId !== handledEditId);
-          this.task2State.total = pending.length + (handledEditId ? 1 : 0);
-          emitCounters();
-
-          for (const item of pending) {
+          for (let iter = 0; iter < 1000; iter++) {
             await this.checkPauseOrStop(this.task2Ctrl);
-            const opened = await this.flowNav.openProjectMediaItem(
+            const openRes = await this.flowNav.findAndOpenNextUnprocessedGridTile(
               page,
-              item,
+              processedKeys2,
               this.task2Ctrl,
               host,
             );
-            if (!opened) continue;
-            const resKind = await runOneNewEditorDownload(item.fileName);
-            await this.flowNav.exitEditorToProjectGrid(page, projectGridUrl);
+            if (openRes.status === 'exhausted') break;
+            if (openRes.status === 'failed') {
+              markKeys2(undefined, [openRes.clickedMediaId], openRes.tileFileName);
+              this.task2State.failed += 1;
+              this.addLog('task2', 'error', openRes.reason);
+              emitCounters();
+              continue;
+            }
+            this.task2State.total = Math.max(
+              this.task2State.total,
+              openRes.visibleTileCount + (handledCurrentEdit2 ? 1 : 0),
+            );
+            const resKind = await runOneNewEditorDownload(
+              openRes.tileFileName,
+              openRes.workflowId,
+              openRes.clickedMediaId,
+            );
+            await this.flowNav.exitEditToProjectGridSpa(page, projectGridUrl);
             if (
               resKind === 'un_edited' &&
               smartBoundaryStop &&
@@ -3864,27 +4162,27 @@ export class GoogleFlowService {
             }
             await this.interruptibleSleep(this.task2Ctrl, Math.min(delayMs, 1500));
           }
-
-          this.task2State.status = 'completed';
-          this.task2State.completedAt = Date.now();
-          this.task2State.savedCount = saved2KIds.size;
-          this.task2State.processed = saved2KIds.size;
-          this.task2State.step = `Hoàn thành Công việc 2! Đã tải ${resolution}: ${saved2KIds.size} | Bỏ qua/Lỗi: ${this.task2State.skipped + this.task2State.failed}.`;
-          this.addLog('task2', 'success', this.task2State.step);
-          this.gateway.emitTask2({ ...this.task2State });
-          this.gateway.emitComplete({
-            task: 'task2',
-            title: `Hoàn thành Công việc 2 (${resolution}) — Google Flow`,
-            message: this.task2State.step,
-            state: { ...this.task2State },
-          });
-          this.asyncJob?.completeJob(
-            'google_flow_task2',
-            { ...this.task2State },
-            saved2KIds.size,
-          );
-          return;
         }
+
+        this.task2State.status = 'completed';
+        this.task2State.completedAt = Date.now();
+        this.task2State.savedCount = saved2KIds.size;
+        this.task2State.processed = saved2KIds.size;
+        this.task2State.step = `Hoàn thành Công việc 2! Đã tải ${resolution}: ${saved2KIds.size} | Bỏ qua/Lỗi: ${this.task2State.skipped + this.task2State.failed}.`;
+        this.addLog('task2', 'success', this.task2State.step);
+        this.gateway.emitTask2({ ...this.task2State });
+        this.gateway.emitComplete({
+          task: 'task2',
+          title: `Hoàn thành Công việc 2 (${resolution}) — Google Flow`,
+          message: this.task2State.step,
+          state: { ...this.task2State },
+        });
+        this.asyncJob?.completeJob(
+          'google_flow_task2',
+          { ...this.task2State },
+          saved2KIds.size,
+        );
+        return;
       }
 
       await this.enterEditorFromGridOrCurrent(page, 'task2', this.task2Ctrl);
