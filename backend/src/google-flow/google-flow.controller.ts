@@ -125,6 +125,25 @@ export class GoogleFlowController {
     return this.googleFlowService.clearFallbackRecords();
   }
 
+  @Get('pending-chrome-downloads-count')
+  getPendingChromeDownloadsCount() {
+    return this.googleFlowService.getPendingChromeDownloadsCount();
+  }
+
+  @Post('harvest-chrome-downloads')
+  @HttpCode(200)
+  harvestChromeDownloads(
+    @Body()
+    body: {
+      targetRootFolderPath?: string;
+      moveFiles?: boolean;
+      sourceDirs?: string[];
+      outputDir?: string;
+    },
+  ) {
+    return this.googleFlowService.harvestChromeDownloads(body || {});
+  }
+
   @Post('open-url')
   async openUrl(
     @Body() body: { cdpUrl?: string; targetTabId?: string; editUrl: string },
@@ -165,6 +184,7 @@ export class GoogleFlowController {
 
     const candidates = [
       body?.sourceDir,
+      this.googleFlowService.getLatestFlowOutputDir(),
       this.multiStation?.getState()?.outputRootDir,
       this.nanoBanana?.getState()?.outputRootDir,
       body?.targetRootFolderPath,

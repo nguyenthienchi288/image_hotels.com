@@ -90,6 +90,10 @@ export const BENTO_UI_MASTER_CONFIG = {
       skipAlreadyEditedDesc:
         'Tự động bỏ qua ảnh đã có bước lịch sử AI khung ngang 16:9. Bỏ tích để ép chạy lại 100% toàn bộ ảnh trong dự án.',
       task2RecoverySubtitle: 'Tải thu hồi ảnh 2K từ dự án đã tạo sẵn',
+      harvestDownloadsTitle: 'Thu hồi ảnh 2K Chrome đã tải sẵn trong Downloads',
+      harvestDownloadsDesc:
+        'Tự động cắt bỏ hậu tố _xxxxxxxx.jpg và khớp đúng cây thư mục con của thư mục gốc để Xuất .ZIP hoặc Áp dụng trực tiếp.',
+      harvestDownloadsCtaPrefix: 'Thu hồi & Khớp thư mục',
       restoreNanoBanana3PromptsLabel: 'Khôi phục bộ Prompt chuẩn Nano Banana 3',
       aspectRatioLabel: 'Tỷ lệ khung hình',
       aspectRatio16x9Label: '16:9 (Màn hình rộng)',

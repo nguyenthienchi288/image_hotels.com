@@ -2,12 +2,129 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { Locator, Page } from 'playwright-core';
+import { Browser, Locator, Page } from 'playwright-core';
 import sharp from 'sharp';
 import { SelectorRegistryService } from '../../selectors/selector-registry.service';
 import { clickAngularMaterialButton } from '../flow-popover.utils';
 import { FlowNavigationSubservice } from './flow-navigation.subservice';
 import { FlowHostCallbacks, FlowTaskController } from './flow-subservice.types';
+
+export interface NormalizedFlowDownloadName {
+  cleanName: string;
+  workflowPrefix8: string;
+  hadWorkflowSuffix: boolean;
+}
+
+/**
+ * Strips Google Flow workflow ID suffixes appended by Chrome on download:
+ * - `Kitchen_022.jpg_b92bfe17.jpg` -> `Kitchen_022.jpg` (`b92bfe17`)
+ * - `Kitchen_022_b92bfe17.jpg` -> `Kitchen_022.jpg` (`b92bfe17`)
+ */
+export function normalizeFlowDownloadedFilename(
+  rawFilename: string,
+): NormalizedFlowDownloadName {
+  const base = path.basename(String(rawFilename || '').trim());
+  const sanitized = base.replace(/[<>:"/\\|?*]+/g, '_');
+
+  const doubleExtMatch = sanitized.match(
+    /^(.+\.(?:jpe?g|png|webp))_([0-9a-f]{6,12})\.(?:jpe?g|png|webp)$/i,
+  );
+  if (doubleExtMatch) {
+    const origPart = doubleExtMatch[1];
+    const stem = origPart.replace(/\.(jpe?g|png|webp)$/i, '');
+    const origExt = origPart.match(/\.(jpe?g|png|webp)$/i)?.[0] || '.jpg';
+    const normExt = /\.jpe?g$/i.test(origExt) ? '.jpg' : origExt.toLowerCase();
+    return {
+      cleanName: `${stem}${normExt}`,
+      workflowPrefix8: doubleExtMatch[2].toLowerCase().slice(0, 8),
+      hadWorkflowSuffix: true,
+    };
+  }
+
+  const singleExtMatch = sanitized.match(
+    /^(.+?)_([0-9a-f]{6,12})\.(jpe?g|png|webp)$/i,
+  );
+  if (singleExtMatch) {
+    const ext = /\.jpe?g$/i.test(singleExtMatch[3])
+      ? 'jpg'
+      : singleExtMatch[3].toLowerCase();
+    return {
+      cleanName: `${singleExtMatch[1]}.${ext}`,
+      workflowPrefix8: singleExtMatch[2].toLowerCase().slice(0, 8),
+      hadWorkflowSuffix: true,
+    };
+  }
+
+  return {
+    cleanName: sanitized || 'flow_image.jpg',
+    workflowPrefix8: '',
+    hadWorkflowSuffix: false,
+  };
+}
+
+/**
+ * Resolves all directories Chrome may download files into:
+ * extraDirs (e.g. stagingDir), Chrome profile `download.default_directory`, and `~/Downloads`.
+ */
+export function resolveChromeDownloadDirs(
+  profileDir?: string,
+  extraDirs: string[] = [],
+): string[] {
+  const seen = new Set<string>();
+  const dirs: string[] = [];
+  const pushIfValid = (dirPath?: string) => {
+    const raw = (dirPath || '').trim();
+    if (!raw) return;
+    const abs = path.resolve(raw);
+    const key = abs.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    dirs.push(abs);
+  };
+
+  for (const d of extraDirs) pushIfValid(d);
+
+  if (profileDir && fs.existsSync(profileDir)) {
+    for (const relPref of ['Default/Preferences', 'Preferences']) {
+      const prefPath = path.join(profileDir, relPref);
+      try {
+        if (fs.existsSync(prefPath)) {
+          const parsed = JSON.parse(fs.readFileSync(prefPath, 'utf-8')) as {
+            download?: { default_directory?: string };
+          };
+          const dlDir = parsed?.download?.default_directory;
+          if (dlDir) pushIfValid(dlDir);
+        }
+      } catch {
+        // Ignore malformed Preferences files
+      }
+    }
+  }
+
+  pushIfValid(path.join(os.homedir(), 'Downloads'));
+  return dirs;
+}
+
+export interface BrowserTrackedDownload {
+  guid: string;
+  url: string;
+  suggestedFilename: string;
+  normalized: NormalizedFlowDownloadName;
+  state: 'in_progress' | 'completed' | 'canceled';
+  receivedBytes: number;
+  totalBytes: number;
+  filePath?: string;
+  startedAt: number;
+  completedAt?: number;
+}
+
+export interface BrowserDownloadSessionController {
+  tracked: Map<string, BrowserTrackedDownload>;
+  getActiveCount: () => number;
+  getCompletedSince: (sinceMs: number) => BrowserTrackedDownload[];
+  setDenyBehavior: () => Promise<void>;
+  detach: () => Promise<void>;
+}
 
 @Injectable()
 export class FlowUpscaleDownloaderSubservice {
@@ -921,121 +1038,678 @@ export class FlowUpscaleDownloaderSubservice {
   }
 
   /**
-   * Resolves the master `=s0` 2K image URL from either:
-   * 1) `flow-editor-history-panel flow-editor-history-step-image` (even when `.hidden` in Edit Mode),
-   * 2) `flow-image-editor img.read-only-image` in View Mode, or
-   * 3) main stage `img[src*="/asb/"]`.
+   * Attaches download tracking at both Browser-level CDP (`browser.target().createCDPSession()`)
+   * and Playwright `page.on('download')` so real Chrome 9222 downloads and headless mocks
+   * are both captured with exact filenames & states.
    */
+  async attachBrowserDownloadSession(
+    browser: Browser | null | undefined,
+    page: Page,
+    stagingDir: string,
+  ): Promise<BrowserDownloadSessionController> {
+    await fs.promises.mkdir(stagingDir, { recursive: true }).catch(() => undefined);
+    const tracked = new Map<string, BrowserTrackedDownload>();
+    const sessionsToDetach: Array<{ detach: () => Promise<void>; send: (m: string, p?: any) => Promise<any>; off?: (e: string, fn: any) => void }> = [];
+
+    const onWillBegin = (ev: {
+      guid?: string;
+      url?: string;
+      suggestedFilename?: string;
+    }) => {
+      const guid = ev?.guid || `cdp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const suggested = ev?.suggestedFilename || 'flow_image.jpg';
+      tracked.set(guid, {
+        guid,
+        url: ev?.url || '',
+        suggestedFilename: suggested,
+        normalized: normalizeFlowDownloadedFilename(suggested),
+        state: 'in_progress',
+        receivedBytes: 0,
+        totalBytes: 0,
+        startedAt: Date.now(),
+      });
+    };
+
+    const onProgress = (ev: {
+      guid?: string;
+      receivedBytes?: number;
+      totalBytes?: number;
+      state?: string;
+      filePath?: string;
+    }) => {
+      if (!ev?.guid) return;
+      const existing = tracked.get(ev.guid);
+      if (!existing) return;
+      existing.receivedBytes = Number(ev.receivedBytes ?? existing.receivedBytes);
+      existing.totalBytes = Number(ev.totalBytes ?? existing.totalBytes);
+      if (ev.filePath) {
+        existing.filePath = ev.filePath;
+      }
+      if (ev.state === 'completed') {
+        if (!existing.filePath) {
+          const fallbackStagePath = path.join(stagingDir, existing.suggestedFilename);
+          if (fs.existsSync(fallbackStagePath)) {
+            existing.filePath = fallbackStagePath;
+          }
+        }
+        existing.state = 'completed';
+        existing.completedAt = Date.now();
+      } else if (ev.state === 'canceled' || ev.state === 'interrupted') {
+        existing.state = 'canceled';
+        existing.completedAt = Date.now();
+      }
+    };
+
+    const attachSession = async (sess: any) => {
+      if (!sess) return;
+      await sess
+        .send('Browser.setDownloadBehavior', {
+          behavior: 'allow',
+          downloadPath: stagingDir,
+          eventsEnabled: true,
+        })
+        .catch(() => undefined);
+      if (typeof sess.on === 'function') {
+        sess.on('Browser.downloadWillBegin', onWillBegin);
+        sess.on('Browser.downloadProgress', onProgress);
+      }
+      sessionsToDetach.push(sess);
+    };
+
+    // 1. Browser Target CDP session (required by Chromium for connected CDP Chrome 9222)
+    try {
+      const targetFn = (browser as any)?.target;
+      if (typeof targetFn === 'function') {
+        const t = targetFn.call(browser);
+        if (t && typeof t.createCDPSession === 'function') {
+          const bCdp = await t.createCDPSession();
+          await attachSession(bCdp);
+        }
+      } else if (typeof (browser as any)?.newBrowserCDPSession === 'function') {
+        const bCdp = await (browser as any).newBrowserCDPSession();
+        await attachSession(bCdp);
+      }
+    } catch {
+      // Fallback to page-level CDP session below
+    }
+
+    // 2. Page-level CDP fallback
+    if (sessionsToDetach.length === 0) {
+      try {
+        const pCdp = await page.context().newCDPSession(page);
+        await attachSession(pCdp);
+      } catch {
+        // Ignore if mock browser has no CDP
+      }
+    }
+
+    // 3. Playwright `page.on('download')` listener (guarantees suggestedFilename + staging path)
+    const onPlaywrightDownload = (dl: any) => {
+      const suggested =
+        (typeof dl.suggestedFilename === 'function' ? dl.suggestedFilename() : '') ||
+        `flow_${Date.now()}.jpg`;
+      const guid = `pw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const entry: BrowserTrackedDownload = {
+        guid,
+        url: typeof dl.url === 'function' ? dl.url() : '',
+        suggestedFilename: suggested,
+        normalized: normalizeFlowDownloadedFilename(suggested),
+        state: 'in_progress',
+        receivedBytes: 0,
+        totalBytes: 0,
+        startedAt: Date.now(),
+      };
+      tracked.set(guid, entry);
+
+      const safeFile = path.join(
+        stagingDir,
+        this.resolveSafeDownloadNameInDir(stagingDir, suggested),
+      );
+      const tmpTarget = `${safeFile}.crdownload_${guid}`;
+      Promise.resolve(dl.saveAs(tmpTarget))
+        .then(async () => {
+          if (fs.existsSync(tmpTarget)) {
+            await fs.promises.rename(tmpTarget, safeFile).catch(async () => {
+              await fs.promises.copyFile(tmpTarget, safeFile);
+              await fs.promises.unlink(tmpTarget).catch(() => undefined);
+            });
+            const st = await fs.promises.stat(safeFile).catch(() => null);
+            entry.filePath = safeFile;
+            entry.receivedBytes = st?.size || 0;
+            entry.totalBytes = st?.size || 0;
+            entry.state = 'completed';
+            entry.completedAt = Date.now();
+          } else {
+            entry.state = 'canceled';
+            entry.completedAt = Date.now();
+          }
+        })
+        .catch(() => {
+          entry.state = 'canceled';
+          entry.completedAt = Date.now();
+        });
+    };
+    page.on('download', onPlaywrightDownload);
+
+    return {
+      tracked,
+      getActiveCount: () => {
+        let active = 0;
+        for (const t of tracked.values()) {
+          if (t.state === 'in_progress') active += 1;
+        }
+        return active;
+      },
+      getCompletedSince: (sinceMs: number) =>
+        Array.from(tracked.values()).filter(
+          (t) => t.state === 'completed' && t.startedAt >= sinceMs - 5000,
+        ),
+      setDenyBehavior: async () => {
+        for (const s of sessionsToDetach) {
+          await s
+            .send('Browser.setDownloadBehavior', { behavior: 'deny' })
+            .catch(() => undefined);
+        }
+      },
+      detach: async () => {
+        page.off('download', onPlaywrightDownload);
+        for (const s of sessionsToDetach) {
+          if (typeof s.off === 'function') {
+            s.off('Browser.downloadWillBegin', onWillBegin);
+            s.off('Browser.downloadProgress', onProgress);
+          }
+          await s
+            .send('Browser.setDownloadBehavior', { behavior: 'default' })
+            .catch(() => undefined);
+          await s.detach().catch(() => undefined);
+        }
+      },
+    };
+  }
+
+  private resolveSafeDownloadNameInDir(dir: string, suggestedName: string): string {
+    const cleanName = path.basename(suggestedName || 'flow_image.jpg').replace(/[<>:"/\\|?*]+/g, '_');
+    if (!fs.existsSync(path.join(dir, cleanName))) return cleanName;
+    const ext = path.extname(cleanName) || '.jpg';
+    const stem = path.basename(cleanName, ext);
+    let idx = 2;
+    while (fs.existsSync(path.join(dir, `${stem}_(${idx})${ext}`))) {
+      idx += 1;
+    }
+    return `${stem}_(${idx})${ext}`;
+  }
+
+  async finalizeImageBufferToCleanJpg(
+    rawBuffer: Buffer,
+    targetOutPath: string,
+    options?: { targetResolution?: '1K' | '2K' | '4K'; require16x9?: boolean },
+  ): Promise<{ ok: boolean; width: number; height: number; reason?: string }> {
+    const targetRes = options?.targetResolution || '2K';
+    const minWidth = targetRes === '4K' ? 3200 : targetRes === '2K' ? 1920 : 900;
+    try {
+      const meta = await sharp(rawBuffer, { failOn: 'none' }).metadata();
+      const orient = meta.orientation || 1;
+      const w = orient >= 5 && orient <= 8 ? meta.height || 0 : meta.width || 0;
+      const h = orient >= 5 && orient <= 8 ? meta.width || 0 : meta.height || 0;
+      if (!w || !h) {
+        return { ok: false, width: w, height: h, reason: 'Không đọc được kích thước ảnh' };
+      }
+      if (w < minWidth) {
+        return {
+          ok: false,
+          width: w,
+          height: h,
+          reason: `Chiều ngang ${w}px nhỏ hơn chuẩn ${targetRes} (${minWidth}px)`,
+        };
+      }
+      if (options?.require16x9 && h > 0 && w / h < 1.2) {
+        return {
+          ok: false,
+          width: w,
+          height: h,
+          reason: `Ảnh tải về có tỷ lệ ${w}x${h} (không phải khung ngang 16:9)`,
+        };
+      }
+      const jpgBuffer = await sharp(rawBuffer, { failOn: 'none' })
+        .rotate()
+        .toColorspace('srgb')
+        .flatten({ background: '#ffffff' })
+        .removeAlpha()
+        .jpeg({ quality: 94, mozjpeg: true, chromaSubsampling: '4:4:4' })
+        .toBuffer();
+
+      await fs.promises.mkdir(path.dirname(targetOutPath), { recursive: true });
+      const tmpPath = `${targetOutPath}.tmp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      await fs.promises.writeFile(tmpPath, jpgBuffer);
+      await fs.promises.rename(tmpPath, targetOutPath);
+      return { ok: true, width: w, height: h };
+    } catch (err) {
+      return {
+        ok: false,
+        width: 0,
+        height: 0,
+        reason: err instanceof Error ? err.message : 'Lỗi đọc/xử lý file ảnh',
+      };
+    }
+  }
+
+  /**
+   * Resolves master `=s0` 2K image URL or Desktop `<canvas>` image data:
+   * 1) `flow-editor-history-panel` (auto-expands if `.hidden` withheld `img.src`),
+   * 2) `flow-image-editor img.read-only-image`,
+   * 3) main stage `img[src*="/asb/"]`,
+   * 4) Desktop `flow-image-editor canvas.canvas` export (`canvas_data_url`).
+   */
+  async extractMasterImageAsbUrl(
+    page: Page,
+    prevStepCount?: number,
+  ): Promise<{
+    url: string;
+    source: 'history_panel' | 'read_only_image' | 'stage_img' | 'canvas_data_url' | 'none';
+    canvasDataUrl?: string;
+    isOriginalOnly?: boolean;
+  }> {
+    const scanDom = () =>
+      page
+        .evaluate((prevCount: number) => {
+          const toMasterS0 = (rawUrl: string): string => {
+            let targetUrl = (rawUrl || '').trim();
+            if (!targetUrl) return '';
+            if (/=s\d+(?:-[a-z0-9_-]+)*/i.test(targetUrl)) {
+              targetUrl = targetUrl.replace(/=s\d+(?:-[a-z0-9_-]+)*(?=[&#?]|$)/i, '=s0');
+            } else if (/=w\d+[^/?&#]*/i.test(targetUrl)) {
+              targetUrl = targetUrl.replace(/=w\d+[^/?&#]*(?=[&#?]|$)/i, '=s0');
+            } else if (/\/asb\//i.test(targetUrl) && !/=s0\b/i.test(targetUrl)) {
+              targetUrl = `${targetUrl}=s0`;
+            }
+            return targetUrl;
+          };
+
+          const histPanel = document.querySelector('flow-editor-history-panel');
+          let panelHiddenWithoutSrc = false;
+          let isOriginalOnly = false;
+          if (histPanel) {
+            const isHidden = histPanel.classList.contains('hidden');
+            const steps = Array.from(
+              histPanel.querySelectorAll('flow-editor-history-step-image'),
+            ).filter((el) => !el.querySelector('flow-error-tile'));
+            if (steps.length > 0) {
+              const promptSteps = steps.filter((el) =>
+                Boolean(el.querySelector('flow-expandable-prompt')),
+              );
+              if (steps.length === 1 && promptSteps.length === 0 && prevCount === 0) {
+                isOriginalOnly = true;
+              }
+              const selectedPromptStep = promptSteps.find(
+                (el) =>
+                  el.classList.contains('selected') ||
+                  Boolean(el.querySelector('.selected')) ||
+                  Boolean(el.closest('.selected')),
+              );
+              const chosenStep =
+                (prevCount > 0 && steps.length > prevCount
+                  ? steps[steps.length - 1]
+                  : selectedPromptStep ||
+                    (promptSteps.length > 0
+                      ? steps[0] === promptSteps[0] &&
+                        !promptSteps.includes(steps[steps.length - 1])
+                        ? promptSteps[0]
+                        : promptSteps[promptSteps.length - 1]
+                      : steps.length >= 2
+                        ? steps[steps.length - 1]
+                        : steps[0])) || null;
+
+              if (chosenStep) {
+                const imgEl =
+                  (chosenStep.querySelector('img[src*="/asb/"]') as HTMLImageElement | null) ||
+                  (chosenStep.querySelector('img[src*="googleusercontent.com"]') as HTMLImageElement | null) ||
+                  (chosenStep.querySelector('img.image') as HTMLImageElement | null) ||
+                  (chosenStep.querySelector('img[data-media-id]') as HTMLImageElement | null) ||
+                  (chosenStep.querySelector('img') as HTMLImageElement | null);
+                const raw = imgEl ? (imgEl.currentSrc || imgEl.src || '').trim() : '';
+                if (raw && (/\/asb\//i.test(raw) || /googleusercontent\.com/i.test(raw))) {
+                  return {
+                    url: toMasterS0(raw),
+                    source: 'history_panel' as const,
+                    panelHiddenWithoutSrc: false,
+                    canvasDataUrl: '',
+                    isOriginalOnly,
+                  };
+                }
+                if (isHidden) {
+                  panelHiddenWithoutSrc = true;
+                }
+              }
+            } else if (isHidden) {
+              panelHiddenWithoutSrc = true;
+            }
+          }
+
+          const readOnlyImg = document.querySelector(
+            'flow-image-editor img.read-only-image',
+          ) as HTMLImageElement | null;
+          const readOnlyRaw = readOnlyImg
+            ? (readOnlyImg.currentSrc || readOnlyImg.src || '').trim()
+            : '';
+          if (readOnlyRaw && !panelHiddenWithoutSrc) {
+            return {
+              url: toMasterS0(readOnlyRaw),
+              source: 'read_only_image' as const,
+              panelHiddenWithoutSrc: false,
+              canvasDataUrl: '',
+              isOriginalOnly,
+            };
+          }
+
+          const stageImg = Array.from(document.querySelectorAll('img')).find((im) => {
+            if (
+              im.closest(
+                'flow-navigation-rail, flow-editor-history-panel, flow-editor-header, .cdk-overlay-container',
+              )
+            ) {
+              return false;
+            }
+            const r = im.getBoundingClientRect();
+            return (
+              r.width >= 180 &&
+              r.height >= 120 &&
+              Boolean(im.currentSrc || im.src)
+            );
+          }) as HTMLImageElement | undefined;
+          const stageRaw = stageImg
+            ? (stageImg.currentSrc || stageImg.src || '').trim()
+            : '';
+          if (stageRaw && !panelHiddenWithoutSrc) {
+            return {
+              url: toMasterS0(stageRaw),
+              source: 'stage_img' as const,
+              panelHiddenWithoutSrc: false,
+              canvasDataUrl: '',
+              isOriginalOnly,
+            };
+          }
+
+          let canvasDataUrl = '';
+          const canvasEl = document.querySelector(
+            'flow-image-editor canvas.canvas, flow-image-editor canvas',
+          ) as HTMLCanvasElement | null;
+          if (canvasEl && canvasEl.width > 0 && canvasEl.height > 0) {
+            try {
+              canvasDataUrl = canvasEl.toDataURL('image/jpeg', 0.96);
+            } catch {
+              canvasDataUrl = '';
+            }
+          }
+
+          return {
+            url: readOnlyRaw ? toMasterS0(readOnlyRaw) : stageRaw ? toMasterS0(stageRaw) : '',
+            source: readOnlyRaw
+              ? ('read_only_image' as const)
+              : stageRaw
+                ? ('stage_img' as const)
+                : canvasDataUrl
+                  ? ('canvas_data_url' as const)
+                  : ('none' as const),
+            panelHiddenWithoutSrc,
+            canvasDataUrl,
+            isOriginalOnly,
+          };
+        }, prevStepCount ?? 0)
+        .catch(() => ({
+          url: '',
+          source: 'none' as const,
+          panelHiddenWithoutSrc: false,
+          canvasDataUrl: '',
+          isOriginalOnly: false,
+        }));
+
+    let res = await scanDom();
+
+    // If history panel is collapsed (.hidden) and lacked img.src, toggle `Hiện/ẩn nhật ký` cleanly once
+    if (res.panelHiddenWithoutSrc) {
+      await clickAngularMaterialButton(
+        page,
+        async (tok) =>
+          page
+            .evaluate((t) => {
+              const btns = Array.from(
+                document.querySelectorAll('button, [role="button"]'),
+              ) as HTMLElement[];
+              for (const b of btns) {
+                const r = b.getBoundingClientRect();
+                if (r.width <= 0 || r.height <= 0) continue;
+                const aria = (b.getAttribute('aria-label') || '').trim();
+                const icons = Array.from(
+                  b.querySelectorAll('mat-icon, .mat-icon, .google-symbols'),
+                )
+                  .map((m) => (m.textContent || '').trim().toLowerCase())
+                  .join(' ');
+                if (/Hiện\/ẩn nhật ký|Show history|Hide history/i.test(aria) || /\bhistory\b/.test(icons)) {
+                  b.setAttribute('data-agy-mdc-click', t);
+                  return true;
+                }
+              }
+              return false;
+            }, tok)
+            .catch(() => false),
+      ).catch(() => undefined);
+      await page.waitForTimeout(260);
+      res = await scanDom();
+    }
+
+    return {
+      url: res.url,
+      source: res.source,
+      canvasDataUrl: res.canvasDataUrl || undefined,
+      isOriginalOnly: res.isOriginalOnly,
+    };
+  }
+
   async extractLatestGeneratedMasterUrl(
     page: Page,
     prevStepCount?: number,
   ): Promise<{
     url: string;
-    source: 'history_panel' | 'read_only_image' | 'stage_img' | 'none';
+    source: 'history_panel' | 'read_only_image' | 'stage_img' | 'canvas_data_url' | 'none';
+    canvasDataUrl?: string;
+    isOriginalOnly?: boolean;
   }> {
-    return page
-      .evaluate((prevCount: number) => {
-        const toMasterS0 = (rawUrl: string): string => {
-          let targetUrl = (rawUrl || '').trim();
-          if (!targetUrl) return '';
-          if (/=s\d+(?:-[a-z0-9_-]+)*/i.test(targetUrl)) {
-            targetUrl = targetUrl.replace(/=s\d+(?:-[a-z0-9_-]+)*(?=[&#?]|$)/i, '=s0');
-          } else if (/=w\d+[^/?&#]*/i.test(targetUrl)) {
-            targetUrl = targetUrl.replace(/=w\d+[^/?&#]*(?=[&#?]|$)/i, '=s0');
-          } else if (/\/asb\//i.test(targetUrl) && !/=s0\b/i.test(targetUrl)) {
-            targetUrl = `${targetUrl}=s0`;
-          }
-          return targetUrl;
-        };
-
-        // Priority 1: Scan flow-editor-history-panel even when .hidden (Edit canvas mode)
-        const histPanel = document.querySelector('flow-editor-history-panel');
-        if (histPanel) {
-          const steps = Array.from(
-            histPanel.querySelectorAll('flow-editor-history-step-image'),
-          ).filter((el) => !el.querySelector('flow-error-tile'));
-          if (steps.length > 0) {
-            const promptSteps = steps.filter((el) =>
-              Boolean(el.querySelector('flow-expandable-prompt')),
-            );
-            const selectedPromptStep = promptSteps.find(
-              (el) =>
-                el.classList.contains('selected') ||
-                Boolean(el.querySelector('.selected')) ||
-                Boolean(el.closest('.selected')),
-            );
-            const chosenStep =
-              (prevCount > 0 && steps.length > prevCount
-                ? steps[steps.length - 1]
-                : selectedPromptStep ||
-                  (promptSteps.length > 0
-                    ? steps[0] === promptSteps[0] &&
-                      !promptSteps.includes(steps[steps.length - 1])
-                      ? promptSteps[0]
-                      : promptSteps[promptSteps.length - 1]
-                    : steps[steps.length - 1])) || null;
-
-            if (chosenStep) {
-              const imgEl =
-                (chosenStep.querySelector('img.image[src*="/asb/"]') as HTMLImageElement | null) ||
-                (chosenStep.querySelector('img[data-media-id]') as HTMLImageElement | null) ||
-                (chosenStep.querySelector('img[src*="/asb/"]') as HTMLImageElement | null) ||
-                (chosenStep.querySelector('img') as HTMLImageElement | null);
-              const raw = imgEl ? (imgEl.currentSrc || imgEl.src || '').trim() : '';
-              if (raw && /\/asb\//i.test(raw)) {
-                return {
-                  url: toMasterS0(raw),
-                  source: 'history_panel' as const,
-                };
-              }
-            }
-          }
-        }
-
-        // Priority 2: View-mode read-only image
-        const readOnlyImg = document.querySelector(
-          'flow-image-editor img.read-only-image',
-        ) as HTMLImageElement | null;
-        const readOnlyRaw = readOnlyImg
-          ? (readOnlyImg.currentSrc || readOnlyImg.src || '').trim()
-          : '';
-        if (readOnlyRaw) {
-          return {
-            url: toMasterS0(readOnlyRaw),
-            source: 'read_only_image' as const,
-          };
-        }
-
-        // Priority 3: Any main stage image
-        const stageImg = Array.from(document.querySelectorAll('img')).find((im) => {
-          if (
-            im.closest(
-              'flow-navigation-rail, flow-editor-history-panel, flow-editor-header, .cdk-overlay-container',
-            )
-          ) {
-            return false;
-          }
-          const r = im.getBoundingClientRect();
-          return (
-            r.width >= 180 &&
-            r.height >= 120 &&
-            Boolean(im.currentSrc || im.src)
-          );
-        }) as HTMLImageElement | undefined;
-        const stageRaw = stageImg
-          ? (stageImg.currentSrc || stageImg.src || '').trim()
-          : '';
-        if (stageRaw) {
-          return {
-            url: toMasterS0(stageRaw),
-            source: 'stage_img' as const,
-          };
-        }
-
-        return { url: '', source: 'none' as const };
-      }, prevStepCount ?? 0)
-      .catch(() => ({ url: '', source: 'none' as const }));
+    return this.extractMasterImageAsbUrl(page, prevStepCount);
   }
+
+  /**
+   * Clicks Download button (Desktop Header / Selected History Hotbar / Mobile `more_vert`)
+   * and selects targetResolution (`2K` / `4K` / `1K` / `Original`) if a submenu appears.
+   * Succeeds cleanly without failing if Nano Banana 3 triggers a direct download without submenu.
+   */
+  async triggerUiDownloadButton(
+    page: Page,
+    targetResolution: '1K' | '2K' | '4K' = '2K',
+    ctrl?: FlowTaskController,
+    host?: FlowHostCallbacks,
+  ): Promise<{
+    triggered: boolean;
+    directNoMenu: boolean;
+    layerUsed: 'desktop_ui' | 'mobile_more_menu';
+  }> {
+    await this.nav.closeFloatingMenusIfOpen(page);
+    if (ctrl && host) {
+      await this.nav.dismissFlowSnackbarViaJs(page, ctrl, host);
+    }
+
+    const isMobileMode = await page
+      .evaluate(() => {
+        const vw = window.innerWidth || 1280;
+        const editor = document.querySelector('flow-editor-page');
+        return vw <= 900 || Boolean(editor?.classList.contains('is-mobile'));
+      })
+      .catch(() => false);
+
+    const layerUsed: 'desktop_ui' | 'mobile_more_menu' = isMobileMode
+      ? 'mobile_more_menu'
+      : 'desktop_ui';
+
+    let uiTriggered = false;
+    if (isMobileMode) {
+      const moreBtn = await this.nav.findMobileMoreOptionsButton(page);
+      if (moreBtn && (await moreBtn.isVisible().catch(() => false))) {
+        await clickAngularMaterialButton(page, moreBtn, {
+          verifyCondition: async () =>
+            page
+              .evaluate(() =>
+                Boolean(
+                  document.querySelector(
+                    '.cdk-overlay-container flow-menu-item, .cdk-overlay-container .mat-mdc-menu-panel, .cdk-overlay-container [role="menu"]',
+                  ),
+                ),
+              )
+              .catch(() => false),
+          verifyWaitMs: 450,
+          fallbackVerifyWaitMs: 450,
+        });
+        await page.waitForTimeout(200);
+        const dlItemClick = await clickAngularMaterialButton(
+          page,
+          async (tok) =>
+            page
+              .evaluate((t) => {
+                const cleanLabel = (root: Element): string => {
+                  const clone = root.cloneNode(true) as HTMLElement;
+                  clone
+                    .querySelectorAll(
+                      'mat-icon, svg, [class*="google-symbols"], [class*="mat-icon"], .cdk-visually-hidden, .mat-mdc-button-touch-target, .mat-mdc-button-ripple',
+                    )
+                    .forEach((n) => n.remove());
+                  const parts: string[] = [];
+                  const walker = document.createTreeWalker(clone, NodeFilter.SHOW_TEXT);
+                  let node: Node | null;
+                  while ((node = walker.nextNode())) {
+                    const txt = (node.textContent || '').trim();
+                    if (txt) parts.push(txt);
+                  }
+                  return parts
+                    .join(' ')
+                    .replace(/[^\p{L}\p{N}\s.:\-/]/gu, ' ')
+                    .replace(/\s+/g, ' ')
+                    .trim();
+                };
+                const nodes = Array.from(
+                  document.querySelectorAll(
+                    '.cdk-overlay-container flow-menu-item button, .cdk-overlay-container .mat-mdc-menu-item, .cdk-overlay-container [role="menuitem"], .cdk-overlay-container flow-menu-item, .cdk-overlay-container button',
+                  ),
+                ) as HTMLElement[];
+                for (const n of nodes) {
+                  const btn =
+                    (n.closest(
+                      'button, [role="button"], [role="menuitemradio"], [role="menuitem"]',
+                    ) as HTMLElement | null) || n;
+                  const r = btn.getBoundingClientRect();
+                  if (r.width <= 0 || r.height <= 0) continue;
+                  const lbl = cleanLabel(btn);
+                  if (/Tải xuống|Download/i.test(lbl)) {
+                    btn.setAttribute('data-agy-mdc-click', t);
+                    return true;
+                  }
+                }
+                return false;
+              }, tok)
+              .catch(() => false),
+        );
+        uiTriggered = dlItemClick.clicked;
+      }
+    } else {
+      const dlBtn = await this.nav.findEditorDownloadButton(page);
+      if (dlBtn && (await dlBtn.isVisible().catch(() => false))) {
+        const dlClick = await clickAngularMaterialButton(page, dlBtn);
+        uiTriggered = dlClick.clicked;
+      }
+    }
+
+    if (!uiTriggered) {
+      return { triggered: false, directNoMenu: false, layerUsed };
+    }
+
+    await page.waitForTimeout(260);
+
+    // Optional resolution menu (`2K`, `4K`, `1K`, `Kích thước gốc` / `Original`)
+    const resPick = await clickAngularMaterialButton(
+      page,
+      async (tok) =>
+        page
+          .evaluate(
+            ({ resTarget, t }) => {
+              const cleanLabel = (root: Element): string => {
+                const clone = root.cloneNode(true) as HTMLElement;
+                clone
+                  .querySelectorAll(
+                    'mat-icon, svg, [class*="google-symbols"], [class*="mat-icon"], .cdk-visually-hidden, .mat-mdc-button-touch-target, .mat-mdc-button-ripple',
+                  )
+                  .forEach((n) => n.remove());
+                const parts: string[] = [];
+                const walker = document.createTreeWalker(clone, NodeFilter.SHOW_TEXT);
+                let node: Node | null;
+                while ((node = walker.nextNode())) {
+                  const txt = (node.textContent || '').trim();
+                  if (txt) parts.push(txt);
+                }
+                return parts
+                  .join(' ')
+                  .replace(/[^\p{L}\p{N}\s.:\-/]/gu, ' ')
+                  .replace(/\s+/g, ' ')
+                  .trim();
+              };
+              const nodes = Array.from(
+                document.querySelectorAll(
+                  '.cdk-overlay-container flow-menu-item button, .cdk-overlay-container .mat-mdc-menu-item, .cdk-overlay-container [role="menuitem"], .cdk-overlay-container flow-menu-item, .cdk-overlay-container button',
+                ),
+              ) as HTMLElement[];
+              const exactRe = new RegExp(`\\b${resTarget}\\b`, 'i');
+              const fallbackRe = new RegExp(
+                `\\b${resTarget}\\b|Kích thước gốc|Original`,
+                'i',
+              );
+              let chosen: HTMLElement | null = null;
+              let fallbackEl: HTMLElement | null = null;
+              for (const n of nodes) {
+                const btn =
+                  (n.closest(
+                    'button, [role="button"], [role="menuitemradio"], [role="menuitem"]',
+                  ) as HTMLElement | null) || n;
+                const r = btn.getBoundingClientRect();
+                if (r.width <= 0 || r.height <= 0) continue;
+                const lbl = cleanLabel(btn);
+                const explicitLabel = (
+                  btn.querySelector('.label, .item-text .label')?.textContent || ''
+                ).trim();
+                if (exactRe.test(explicitLabel) || exactRe.test(lbl)) {
+                  chosen = btn;
+                  break;
+                }
+                if (!fallbackEl && fallbackRe.test(lbl)) {
+                  fallbackEl = btn;
+                }
+              }
+              const targetEl = chosen || fallbackEl;
+              if (!targetEl) return false;
+              targetEl.setAttribute('data-agy-mdc-click', t);
+              return true;
+            },
+            { resTarget: targetResolution, t: tok },
+          )
+          .catch(() => false),
+    );
+
+    return {
+      triggered: true,
+      directNoMenu: !resPick.clicked,
+      layerUsed,
+    };
+  }
+
+  /**
+   * Resolves the master `=s0` 2K image URL or canvas fallback.
+   */
+  async extractLatestGeneratedMasterUrlLegacyUnused(): Promise<void> {}
 
   /**
    * 3-layer resilient download for the currently opened /edit/<mediaId> frame:
@@ -1083,43 +1757,11 @@ export class FlowUpscaleDownloaderSubservice {
 
     const finalizeBufferToTargetJpg = async (
       rawBuffer: Buffer,
-    ): Promise<{ ok: boolean; width: number; height: number; reason?: string }> => {
-      const meta = await sharp(rawBuffer, { failOn: 'none' }).metadata();
-      const orient = meta.orientation || 1;
-      const w = orient >= 5 && orient <= 8 ? meta.height || 0 : meta.width || 0;
-      const h = orient >= 5 && orient <= 8 ? meta.width || 0 : meta.height || 0;
-      if (!w || !h) {
-        return { ok: false, width: w, height: h, reason: 'Không đọc được kích thước ảnh' };
-      }
-      if (w < minWidth) {
-        return {
-          ok: false,
-          width: w,
-          height: h,
-          reason: `Chiều ngang ${w}px nhỏ hơn chuẩn ${targetRes} (${minWidth}px)`,
-        };
-      }
-      if (options.require16x9 && h > 0 && w / h < 1.2) {
-        return {
-          ok: false,
-          width: w,
-          height: h,
-          reason: `Ảnh tải về có tỷ lệ ${w}x${h} (không phải khung ngang 16:9)`,
-        };
-      }
-      const jpgBuffer = await sharp(rawBuffer, { failOn: 'none' })
-        .rotate()
-        .toColorspace('srgb')
-        .flatten({ background: '#ffffff' })
-        .removeAlpha()
-        .jpeg({ quality: 94, mozjpeg: true, chromaSubsampling: '4:4:4' })
-        .toBuffer();
-
-      const tmpPath = `${targetOutPath}.tmp_${Date.now()}`;
-      await fs.promises.writeFile(tmpPath, jpgBuffer);
-      await fs.promises.rename(tmpPath, targetOutPath);
-      return { ok: true, width: w, height: h };
-    };
+    ): Promise<{ ok: boolean; width: number; height: number; reason?: string }> =>
+      this.finalizeImageBufferToCleanJpg(rawBuffer, targetOutPath, {
+        targetResolution: targetRes,
+        require16x9: options.require16x9,
+      });
 
     const tryDirectS0Fetch = async (): Promise<{
       ok: boolean;
@@ -1127,17 +1769,33 @@ export class FlowUpscaleDownloaderSubservice {
       height: number;
       reason: string;
     }> => {
-      const master = await this.extractLatestGeneratedMasterUrl(
+      const master = await this.extractMasterImageAsbUrl(
         page,
         options.prevStepCount,
       );
+      if (master.source === 'canvas_data_url' && master.canvasDataUrl) {
+        const b64Part = master.canvasDataUrl.replace(/^data:image\/\w+;base64,/i, '');
+        if (b64Part) {
+          const canvasBuf = Buffer.from(b64Part, 'base64');
+          const finCanvas = await finalizeBufferToTargetJpg(canvasBuf);
+          if (finCanvas.ok) {
+            return { ok: true, width: finCanvas.width, height: finCanvas.height, reason: '' };
+          }
+          return {
+            ok: false,
+            width: finCanvas.width,
+            height: finCanvas.height,
+            reason: finCanvas.reason || 'Ảnh trích xuất từ canvas chưa đạt chuẩn kích thước',
+          };
+        }
+      }
       if (!master.url) {
         return {
           ok: false,
           width: 0,
           height: 0,
           reason:
-            'Không tìm thấy URL ảnh trong flow-editor-history-panel hoặc read-only-image',
+            'Không tìm thấy URL ảnh trong flow-editor-history-panel hoặc <canvas>',
         };
       }
       const fetched = await page
@@ -1425,7 +2083,10 @@ export class FlowUpscaleDownloaderSubservice {
                       const r = btn.getBoundingClientRect();
                       if (r.width <= 0 || r.height <= 0) continue;
                       const lbl = cleanLabel(btn);
-                      if (exactRe.test(lbl)) {
+                      const explicitLabel = (
+                        btn.querySelector('.label, .item-text .label')?.textContent || ''
+                      ).trim();
+                      if (exactRe.test(explicitLabel) || exactRe.test(lbl)) {
                         chosen = btn;
                         break;
                       }
@@ -1453,34 +2114,67 @@ export class FlowUpscaleDownloaderSubservice {
             if (ctrl) await host?.checkPauseOrStop(ctrl);
             if (downloadedBuf) break;
 
-            const entries = fs.readdirSync(exclusiveTempDir, { withFileTypes: true });
-            const activePartial = entries.find(
-              (e) => e.isFile() && /\.(crdownload|part|tmp)$/i.test(e.name),
-            );
-            const completedDisk = entries.find(
-              (e) =>
-                e.isFile() &&
-                !/\.(crdownload|part|tmp)$/i.test(e.name) &&
-                !e.name.startsWith('__tmp_dl_'),
-            );
+            const watchDirs = [
+              exclusiveTempDir,
+              ...resolveChromeDownloadDirs(undefined, []),
+            ];
+            const wfIdFromUrl = this.nav.extractMediaId(page.url()).toLowerCase();
+            const wfPrefix8 = wfIdFromUrl ? wfIdFromUrl.slice(0, 8) : '';
+            const triggerTimeFloor = maxAbsoluteDeadline - 65000;
 
-            if (completedDisk) {
-              const p = path.join(exclusiveTempDir, completedDisk.name);
-              const buf = await fs.promises.readFile(p).catch(() => null);
-              if (buf && buf.length > 0) {
-                downloadedBuf = buf;
-                break;
+            for (const dirPath of watchDirs) {
+              if (!fs.existsSync(dirPath)) continue;
+              const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+              const activePartial = entries.find(
+                (e) => e.isFile() && /\.(crdownload|part|tmp)$/i.test(e.name),
+              );
+              if (activePartial) {
+                const st = fs.statSync(path.join(dirPath, activePartial.name));
+                if (st.size !== lastTempSize) {
+                  lastTempSize = st.size;
+                }
+                uiDeadline = Math.max(
+                  uiDeadline,
+                  Math.min(maxAbsoluteDeadline, Date.now() + 8000),
+                );
+              }
+              const completedDisk = entries.find((e) => {
+                if (!e.isFile()) return false;
+                if (/\.(crdownload|part|tmp)$/i.test(e.name)) return false;
+                if (e.name.startsWith('__tmp_dl_')) return false;
+                if (dirPath !== exclusiveTempDir) {
+                  const full = path.join(dirPath, e.name);
+                  const st = fs.statSync(full);
+                  if (st.mtimeMs < triggerTimeFloor || st.size < 15000) return false;
+                  const norm = normalizeFlowDownloadedFilename(e.name);
+                  const cleanMatch =
+                    norm.cleanName.toLowerCase() === targetFileName.toLowerCase();
+                  const wfMatch =
+                    Boolean(wfPrefix8) && norm.workflowPrefix8 === wfPrefix8;
+                  return cleanMatch || wfMatch;
+                }
+                return true;
+              });
+
+              if (completedDisk) {
+                const p = path.join(dirPath, completedDisk.name);
+                const buf = await fs.promises.readFile(p).catch(() => null);
+                if (buf && buf.length > 0) {
+                  downloadedBuf = buf;
+                  if (dirPath !== exclusiveTempDir) {
+                    await fs.promises.unlink(p).catch(() => undefined);
+                  }
+                  break;
+                }
               }
             }
 
-            if (activePartial) {
-              const st = fs.statSync(path.join(exclusiveTempDir, activePartial.name));
-              if (st.size !== lastTempSize) {
-                lastTempSize = st.size;
-              }
-              uiDeadline = Math.max(uiDeadline, Math.min(maxAbsoluteDeadline, Date.now() + 8000));
-            } else if (pwDownloadStarted && !pwDownloadFinished) {
-              uiDeadline = Math.max(uiDeadline, Math.min(maxAbsoluteDeadline, Date.now() + 8000));
+            if (downloadedBuf) break;
+            if (pwDownloadStarted && !pwDownloadFinished) {
+              uiDeadline = Math.max(
+                uiDeadline,
+                Math.min(maxAbsoluteDeadline, Date.now() + 8000),
+              );
             } else if (Date.now() >= uiDeadline) {
               break;
             }

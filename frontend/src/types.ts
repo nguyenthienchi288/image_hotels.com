@@ -759,6 +759,49 @@ export interface FlowGlobalState {
   fallbackRecords: FlowFallbackRecord[];
 }
 
+export interface PendingChromeDownloadItem {
+  rawName: string;
+  normalizedName: string;
+  workflowPrefix8: string;
+  sizeBytes: number;
+  mtimeMs: number;
+  sourceDir: string;
+  fullPath: string;
+}
+
+export interface PendingChromeDownloadsResponse {
+  count: number;
+  files: PendingChromeDownloadItem[];
+  scannedDirs: string[];
+}
+
+export interface HarvestChromeDownloadsRequest {
+  targetRootFolderPath?: string;
+  moveFiles?: boolean;
+  sourceDirs?: string[];
+  outputDir?: string;
+}
+
+export interface HarvestedFileRecord {
+  rawName: string;
+  cleanName: string;
+  relativeDestPath: string;
+  matchMethod: 'exact_filename' | 'category_prefix' | 'root_fallback';
+  width: number;
+  height: number;
+}
+
+export interface HarvestChromeDownloadsResponse {
+  ok: boolean;
+  harvestedCount: number;
+  deduplicatedRemovedCount: number;
+  matchedByExactName: number;
+  matchedByCategoryPrefix: number;
+  outputDir: string;
+  items: HarvestedFileRecord[];
+  message: string;
+}
+
 // ==================== NOL YANOLJA TYPES ====================
 
 export type YanoljaJobStatus =

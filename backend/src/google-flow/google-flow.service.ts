@@ -23,7 +23,13 @@ import { FlowFallbackStoreService } from './flow-fallback-store.service';
 import { FlowNavigationSubservice } from './subservices/flow-navigation.subservice';
 import { FlowPromptRunnerSubservice } from './subservices/flow-prompt-runner.subservice';
 import { EditorImageInfo, FlowHostCallbacks } from './subservices/flow-subservice.types';
-import { FlowUpscaleDownloaderSubservice } from './subservices/flow-upscale-downloader.subservice';
+import {
+  BrowserDownloadSessionController,
+  FlowUpscaleDownloaderSubservice,
+  normalizeFlowDownloadedFilename,
+  resolveChromeDownloadDirs,
+} from './subservices/flow-upscale-downloader.subservice';
+import { detectFolderCodeFromPath } from './nano-banana-prompts';
 import { GoogleFlowGateway } from './google-flow.gateway';
 import { PromptLibraryService } from './prompt-library.service';
 import {
@@ -38,6 +44,11 @@ import {
   FlowTask1Config,
   FlowTask2Config,
   FlowTaskState,
+  HarvestChromeDownloadsRequest,
+  HarvestChromeDownloadsResponse,
+  HarvestedFileRecord,
+  PendingChromeDownloadItem,
+  PendingChromeDownloadsResponse,
   ReplyResolutionFallbackPayload,
   Task2DownloadMode,
 } from './google-flow.types';
@@ -128,6 +139,8 @@ export class GoogleFlowService {
   };
 
   private activeTask2DownloadMode: Task2DownloadMode = 'wait_complete';
+  private lastTask2OutputDir = '';
+  private lastHarvestOutputDir = '';
   private task1State: FlowTaskState = DEFAULT_TASK_STATE();
   private task2State: FlowTaskState = {
     ...DEFAULT_TASK_STATE(),
@@ -224,6 +237,13 @@ export class GoogleFlowService {
       downloadMode: this.activeTask2DownloadMode,
       state: this.task2State,
     };
+  }
+
+  getLatestFlowOutputDir(): string {
+    for (const dir of [this.lastHarvestOutputDir, this.lastTask2OutputDir]) {
+      if (dir && fs.existsSync(dir)) return dir;
+    }
+    return '';
   }
 
   getState(): FlowGlobalState {
@@ -3992,8 +4012,29 @@ export class GoogleFlowService {
         : false;
 
       if (!hasFilmstrip2 && this.flowNav.isFlowProjectUrl(page.url())) {
-        // Go listener bgDownloadHandler de tranh ghi trung file voi downloader 3 lop
+        // Go listener bgDownloadHandler va thay bang attachBrowserDownloadSession (Browser CDP + Playwright + Dual-Directory Watcher)
         page.off('download', bgDownloadHandler);
+        const stagingDir = path.join(
+          watchDir,
+          `.flow_stage_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        );
+        await fs.promises.mkdir(stagingDir, { recursive: true });
+        await fs.promises.mkdir(watchDir, { recursive: true });
+        this.lastTask2OutputDir = watchDir;
+
+        const browserDlSession: BrowserDownloadSessionController =
+          await this.flowUpscale.attachBrowserDownloadSession(
+            browser,
+            page,
+            stagingDir,
+          );
+        const dualWatchDirs = Array.from(
+          new Set([
+            stagingDir,
+            ...resolveChromeDownloadDirs(this.workingProfileDir, []),
+          ]),
+        );
+
         const projectGridUrl =
           this.flowNav.extractProjectGridUrl(page.url()) || lockedCollectionUrl || '';
         const host = this.createFlowHostCallbacks();
@@ -4023,166 +4064,548 @@ export class GoogleFlowService {
             processedKeys2.add(`name:${normName}`);
           }
         };
-        let handledCurrentEdit2 = false;
 
-        const runOneNewEditorDownload = async (
-          fallbackFileName: string,
-          currentWfId?: string,
-          clickedMediaId?: string,
-        ) => {
-          await this.waitForEditorHeaderReady(page, this.task2Ctrl, 8000);
-          await this.ensureHistoryPanelOpen(page, this.task2Ctrl);
-          let info = await this.readEditorImageInfo(page);
-          while (info.isLoading) {
-            await this.checkPauseOrStop(this.task2Ctrl);
-            this.task2State.step = `Đang chờ ảnh "${info.imageName}" tạo hoàn tất 100%...`;
-            emitCounters();
-            await this.interruptibleSleep(this.task2Ctrl, 3000);
-            info = await this.readEditorImageInfo(page);
-          }
+        interface PendingQueueItem {
+          id: string;
+          expectedTitle: string;
+          cleanFileName: string;
+          workflowId: string;
+          workflowPrefix8: string;
+          fallbackAsbS0Url: string;
+          canvasDataUrl?: string;
+          targetOutPath: string;
+          triggeredAt: number;
+          startedAt: number;
+        }
+        const pendingQueue = new Map<string, PendingQueueItem>();
+        const consumedCdpGuids = new Set<string>();
+        const consumedDiskPaths = new Set<string>();
+        let isHarvesting = false;
 
-          const historyIds = await this.flowNav.readEditorHistoryMediaIds(page);
-          const finalName =
-            info.imageName && info.imageName !== 'flow_image'
-              ? info.imageName
-              : fallbackFileName;
-          const eId = currentWfId || this.flowNav.extractMediaId(page.url()) || finalName;
-          const fileNameKey = finalName.trim().toLowerCase();
-          this.task2State.currentItemName = finalName;
-
-          if (
-            saved2KIds.has(eId) ||
-            processedKeys2.has(`wf:${eId}`) ||
-            processedKeys2.has(`name:${fileNameKey}`)
-          ) {
-            markKeys2(
-              eId,
-              [...(clickedMediaId ? [clickedMediaId] : []), ...historyIds],
-              finalName,
-            );
-            this.task2State.skipped += 1;
-            this.task2State.step = `Bỏ qua "${finalName}" (đã tải trong phiên)`;
-            emitCounters();
-            return 'already_handled';
-          }
-
-          markKeys2(
-            eId,
-            [...(clickedMediaId ? [clickedMediaId] : []), ...historyIds],
-            finalName,
-          );
-
-          if (config.onlyAiGenerated && !info.isAiGenerated) {
-            this.task2State.skipped += 1;
-            consecutiveUnedited += 1;
-            this.task2State.step = `Bỏ qua "${finalName}" (ảnh gốc chưa tạo AI)`;
-            this.addLog('task2', 'info', this.task2State.step);
-            emitCounters();
-            return 'un_edited';
-          }
-
-          consecutiveUnedited = 0;
-          const dlRes = await this.flowUpscale.downloadCurrentEditorImageMultiLayer(
-            page,
-            {
-              originalFileName: finalName,
-              saveDirectory: watchDir,
-              targetResolution: resolution,
-            },
-            this.task2Ctrl,
-            host,
-          );
-          if (dlRes.ok) {
-            saved2KIds.add(eId);
-            this.task2State.step = `Đã tải ${resolution} (${dlRes.width}x${dlRes.height}): ${dlRes.savedFileName}`;
-            this.addLog(
-              'task2',
-              'success',
-              `Đã lưu ${resolution} về máy: ${dlRes.savedFileName} (${dlRes.width}x${dlRes.height}, ${dlRes.layerUsed})`,
-            );
-          } else {
-            this.task2State.failed += 1;
-            this.addLog(
-              'task2',
-              'error',
-              `Không tải được "${finalName}": ${dlRes.reason || 'Lỗi không xác định'}`,
-            );
+        const syncQueuesAndEmit = () => {
+          inFlightMap.clear();
+          for (const [k, q] of pendingQueue.entries()) {
+            inFlightMap.set(k, {
+              editId: q.id,
+              imageName: q.cleanFileName,
+              editUrl: page.url(),
+              targetRes: resolution,
+              startedAt: q.startedAt,
+            });
           }
           emitCounters();
-          return 'processed';
         };
 
-        if (isCurrentlyEdit2) {
-          handledCurrentEdit2 = true;
-          const curWfId = this.flowNav.extractMediaId(page.url());
-          this.task2State.total = Math.max(this.task2State.total, 1);
-          await runOneNewEditorDownload('flow_image.jpg', curWfId);
-          await this.flowNav.exitEditToProjectGridSpa(page, projectGridUrl);
-          await this.interruptibleSleep(this.task2Ctrl, 400);
-        }
+        const rescuePendingItemViaFallback = async (
+          item: PendingQueueItem,
+        ): Promise<boolean> => {
+          let rawBuf: Buffer | null = null;
+          let usedLabel = 'direct_s0_fetch';
 
-        if (this.flowNav.isFlowProjectUrl(page.url()) && !/\/edit\//i.test(page.url())) {
-          for (let iter = 0; iter < 1000; iter++) {
-            await this.checkPauseOrStop(this.task2Ctrl);
-            const openRes = await this.flowNav.findAndOpenNextUnprocessedGridTile(
-              page,
-              processedKeys2,
-              this.task2Ctrl,
-              host,
-            );
-            if (openRes.status === 'exhausted') break;
-            if (openRes.status === 'failed') {
-              markKeys2(undefined, [openRes.clickedMediaId], openRes.tileFileName);
-              this.task2State.failed += 1;
-              this.addLog('task2', 'error', openRes.reason);
-              emitCounters();
-              continue;
+          if (item.fallbackAsbS0Url) {
+            const fetched = await page
+              .evaluate(async (targetUrl: string) => {
+                try {
+                  const resp = await fetch(targetUrl, { credentials: 'include' });
+                  if (!resp.ok) return { ok: false, b64: '' };
+                  const buf = await resp.arrayBuffer();
+                  const bytes = new Uint8Array(buf);
+                  let binary = '';
+                  const chunkSize = 0x8000;
+                  for (let i = 0; i < bytes.length; i += chunkSize) {
+                    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+                  }
+                  return { ok: true, b64: btoa(binary) };
+                } catch {
+                  return { ok: false, b64: '' };
+                }
+              }, item.fallbackAsbS0Url)
+              .catch(() => ({ ok: false, b64: '' }));
+            if (fetched.ok && fetched.b64) {
+              rawBuf = Buffer.from(fetched.b64, 'base64');
             }
-            this.task2State.total = Math.max(
-              this.task2State.total,
-              openRes.visibleTileCount + (handledCurrentEdit2 ? 1 : 0),
-            );
-            const resKind = await runOneNewEditorDownload(
-              openRes.tileFileName,
-              openRes.workflowId,
-              openRes.clickedMediaId,
-            );
-            await this.flowNav.exitEditToProjectGridSpa(page, projectGridUrl);
-            if (
-              resKind === 'un_edited' &&
-              smartBoundaryStop &&
-              consecutiveUnedited >= TASK2_EARLY_STOP_THRESHOLD
-            ) {
+          }
+
+          if (!rawBuf && item.canvasDataUrl) {
+            const b64Part = item.canvasDataUrl.replace(/^data:image\/\w+;base64,/i, '');
+            if (b64Part) {
+              rawBuf = Buffer.from(b64Part, 'base64');
+              usedLabel = 'canvas_data_url';
+            }
+          }
+
+          if (!rawBuf) return false;
+          const fin = await this.flowUpscale.finalizeImageBufferToCleanJpg(
+            rawBuf,
+            item.targetOutPath,
+            { targetResolution: resolution },
+          );
+          if (!fin.ok) return false;
+
+          pendingQueue.delete(item.id);
+          saved2KIds.add(item.id);
+          this.task2State.step = `Đã thu hồi ${resolution} (${fin.width}x${fin.height}): ${item.cleanFileName}`;
+          this.addLog(
+            'task2',
+            'success',
+            `Đã lưu ${resolution} về máy: ${item.cleanFileName} (${fin.width}x${fin.height}, ${usedLabel})`,
+          );
+          syncQueuesAndEmit();
+          return true;
+        };
+
+        const harvestPendingDownloads = async () => {
+          if (isHarvesting || pendingQueue.size === 0) return;
+          isHarvesting = true;
+          try {
+            // 1. Check CDP Browser.downloadProgress & Playwright completed downloads first
+            for (const tracked of browserDlSession.tracked.values()) {
+              if (tracked.state !== 'completed' || consumedCdpGuids.has(tracked.guid)) {
+                continue;
+              }
+              if (!tracked.filePath || !fs.existsSync(tracked.filePath)) continue;
+
+              let matched: PendingQueueItem | undefined;
+              for (const candidate of pendingQueue.values()) {
+                if (
+                  tracked.normalized.workflowPrefix8 &&
+                  candidate.workflowPrefix8 &&
+                  tracked.normalized.workflowPrefix8 === candidate.workflowPrefix8
+                ) {
+                  matched = candidate;
+                  break;
+                }
+                if (
+                  tracked.normalized.cleanName.toLowerCase() ===
+                  candidate.cleanFileName.toLowerCase()
+                ) {
+                  matched = candidate;
+                  break;
+                }
+              }
+              if (!matched) continue;
+
+              const rawBuf = await fs.promises.readFile(tracked.filePath).catch(() => null);
+              if (!rawBuf || rawBuf.length < 15000) continue;
+
+              const fin = await this.flowUpscale.finalizeImageBufferToCleanJpg(
+                rawBuf,
+                matched.targetOutPath,
+                { targetResolution: resolution },
+              );
+              if (!fin.ok) continue;
+
+              consumedCdpGuids.add(tracked.guid);
+              consumedDiskPaths.add(path.resolve(tracked.filePath).toLowerCase());
+              await fs.promises.unlink(tracked.filePath).catch(() => undefined);
+              pendingQueue.delete(matched.id);
+              saved2KIds.add(matched.id);
+              this.task2State.step = `Đã thu hoạch ${resolution} (${fin.width}x${fin.height}): ${matched.cleanFileName}`;
               this.addLog(
                 'task2',
                 'success',
-                `Đã chạm ${TASK2_EARLY_STOP_THRESHOLD} ảnh gốc liên tiếp - dừng sớm tối ưu Công việc 2.`,
+                `Đã lưu ${resolution} về máy: ${matched.cleanFileName} (${fin.width}x${fin.height}, cdp_download)`,
               );
-              break;
+              syncQueuesAndEmit();
             }
-            await this.interruptibleSleep(this.task2Ctrl, Math.min(delayMs, 1500));
-          }
-        }
 
-        this.task2State.status = 'completed';
-        this.task2State.completedAt = Date.now();
-        this.task2State.savedCount = saved2KIds.size;
-        this.task2State.processed = saved2KIds.size;
-        this.task2State.step = `Hoàn thành Công việc 2! Đã tải ${resolution}: ${saved2KIds.size} | Bỏ qua/Lỗi: ${this.task2State.skipped + this.task2State.failed}.`;
-        this.addLog('task2', 'success', this.task2State.step);
-        this.gateway.emitTask2({ ...this.task2State });
-        this.gateway.emitComplete({
-          task: 'task2',
-          title: `Hoàn thành Công việc 2 (${resolution}) — Google Flow`,
-          message: this.task2State.step,
-          state: { ...this.task2State },
-        });
-        this.asyncJob?.completeJob(
-          'google_flow_task2',
-          { ...this.task2State },
-          saved2KIds.size,
-        );
-        return;
+            if (pendingQueue.size === 0) return;
+
+            // 2. Dual-Directory Watcher: scan both stagingDir and Chrome Downloads for `<Orig>_<8Hex>.jpg`
+            let earliestTrigger = Date.now();
+            for (const q of pendingQueue.values()) {
+              if (q.triggeredAt < earliestTrigger) earliestTrigger = q.triggeredAt;
+            }
+
+            for (const dirPath of dualWatchDirs) {
+              if (!fs.existsSync(dirPath)) continue;
+              const dirEntries = await fs.promises
+                .readdir(dirPath, { withFileTypes: true })
+                .catch(() => []);
+              for (const ent of dirEntries) {
+                if (!ent.isFile()) continue;
+                if (/\.(crdownload|part|tmp)$/i.test(ent.name)) continue;
+                const fullPath = path.join(dirPath, ent.name);
+                const lowerAbs = path.resolve(fullPath).toLowerCase();
+                if (consumedDiskPaths.has(lowerAbs)) continue;
+
+                const st = await fs.promises.stat(fullPath).catch(() => null);
+                if (!st || st.size < 15000 || st.mtimeMs < earliestTrigger - 5000) {
+                  continue;
+                }
+
+                const norm = normalizeFlowDownloadedFilename(ent.name);
+                let matched: PendingQueueItem | undefined;
+                for (const candidate of pendingQueue.values()) {
+                  if (st.mtimeMs < candidate.triggeredAt - 5000) continue;
+                  if (lowerAbs === path.resolve(candidate.targetOutPath).toLowerCase()) {
+                    continue;
+                  }
+                  const wfMatch =
+                    Boolean(norm.workflowPrefix8) &&
+                    Boolean(candidate.workflowPrefix8) &&
+                    norm.workflowPrefix8 === candidate.workflowPrefix8;
+                  const nameMatch =
+                    norm.cleanName.toLowerCase() === candidate.cleanFileName.toLowerCase();
+                  if (wfMatch || nameMatch) {
+                    matched = candidate;
+                    break;
+                  }
+                }
+                if (!matched) continue;
+
+                const rawBuf = await fs.promises.readFile(fullPath).catch(() => null);
+                if (!rawBuf || rawBuf.length < 15000) continue;
+
+                const fin = await this.flowUpscale.finalizeImageBufferToCleanJpg(
+                  rawBuf,
+                  matched.targetOutPath,
+                  { targetResolution: resolution },
+                );
+                if (!fin.ok) continue;
+
+                consumedDiskPaths.add(lowerAbs);
+                await fs.promises.unlink(fullPath).catch(() => undefined);
+                pendingQueue.delete(matched.id);
+                saved2KIds.add(matched.id);
+                this.task2State.step = `Đã thu hoạch ${resolution} (${fin.width}x${fin.height}): ${matched.cleanFileName}`;
+                this.addLog(
+                  'task2',
+                  'success',
+                  `Đã lưu ${resolution} về máy: ${matched.cleanFileName} (${fin.width}x${fin.height}, chrome_watcher)`,
+                );
+                syncQueuesAndEmit();
+              }
+            }
+          } finally {
+            isHarvesting = false;
+          }
+        };
+
+        const hasActiveBrowserDownloadOrTemp = async (): Promise<boolean> => {
+          if (browserDlSession.getActiveCount() > 0) return true;
+          for (const dirPath of dualWatchDirs) {
+            if (!fs.existsSync(dirPath)) continue;
+            const dirEntries = await fs.promises
+              .readdir(dirPath, { withFileTypes: true })
+              .catch(() => []);
+            if (dirEntries.some((e) => e.isFile() && /\.(crdownload|part|tmp)$/i.test(e.name))) {
+              return true;
+            }
+          }
+          return false;
+        };
+
+        const harvestTicker = setInterval(() => {
+          void harvestPendingDownloads();
+        }, 400);
+
+        let handledCurrentEdit2 = false;
+
+        try {
+          const runOneNewEditorDownload = async (
+            fallbackFileName: string,
+            currentWfId?: string,
+            clickedMediaId?: string,
+          ) => {
+            await this.waitForEditorHeaderReady(page, this.task2Ctrl, 8000);
+            await this.ensureHistoryPanelOpen(page, this.task2Ctrl);
+            let info = await this.readEditorImageInfo(page);
+            while (info.isLoading) {
+              await this.checkPauseOrStop(this.task2Ctrl);
+              this.task2State.step = `Đang chờ ảnh "${info.imageName}" ổn định trước khi tải ${resolution}...`;
+              syncQueuesAndEmit();
+              await this.interruptibleSleep(this.task2Ctrl, 2000);
+              info = await this.readEditorImageInfo(page);
+            }
+
+            const historyIds = await this.flowNav.readEditorHistoryMediaIds(page);
+            const finalName =
+              info.imageName && info.imageName !== 'flow_image'
+                ? info.imageName
+                : fallbackFileName;
+            const rawWfId =
+              currentWfId || this.flowNav.extractMediaId(page.url()) || finalName;
+            const wfPrefix8 = rawWfId.toLowerCase().slice(0, 8);
+            const cleanStem =
+              finalName
+                .replace(/[<>:"/\\|?*]+/g, '_')
+                .trim()
+                .replace(/\.(jpe?g|png|webp|avif)$/i, '') || 'flow_image';
+            const cleanFileName = `${cleanStem}.jpg`;
+            const targetOutPath = path.join(watchDir, cleanFileName);
+            const fileNameKey = finalName.trim().toLowerCase();
+            this.task2State.currentItemName = finalName;
+
+            if (
+              saved2KIds.has(rawWfId) ||
+              pendingQueue.has(rawWfId) ||
+              processedKeys2.has(`wf:${rawWfId}`) ||
+              processedKeys2.has(`name:${fileNameKey}`)
+            ) {
+              markKeys2(
+                rawWfId,
+                [...(clickedMediaId ? [clickedMediaId] : []), ...historyIds],
+                finalName,
+              );
+              this.task2State.skipped += 1;
+              this.task2State.step = `Bỏ qua "${finalName}" (đã xử lý trong phiên)`;
+              syncQueuesAndEmit();
+              return 'already_handled';
+            }
+
+            markKeys2(
+              rawWfId,
+              [...(clickedMediaId ? [clickedMediaId] : []), ...historyIds],
+              finalName,
+            );
+
+            if (config.onlyAiGenerated && !info.isAiGenerated) {
+              this.task2State.skipped += 1;
+              consecutiveUnedited += 1;
+              this.task2State.step = `Bỏ qua "${finalName}" (ảnh gốc chưa tạo AI)`;
+              this.addLog('task2', 'info', this.task2State.step);
+              syncQueuesAndEmit();
+              return 'un_edited';
+            }
+
+            consecutiveUnedited = 0;
+            this.task2State.step = `Đang kích hoạt & thu hoạch ảnh ${resolution}: "${finalName}" (Đang tải ngầm: ${pendingQueue.size})...`;
+            syncQueuesAndEmit();
+
+            // Pre-extract master `=s0` / `<canvas>` URL before clicking UI Download
+            const masterBeforeDl = await this.flowUpscale.extractMasterImageAsbUrl(page);
+            const trigRes = await this.flowUpscale.triggerUiDownloadButton(
+              page,
+              resolution,
+              this.task2Ctrl,
+              host,
+            );
+
+            const qItem: PendingQueueItem = {
+              id: rawWfId,
+              expectedTitle: finalName,
+              cleanFileName,
+              workflowId: rawWfId,
+              workflowPrefix8: wfPrefix8,
+              fallbackAsbS0Url: masterBeforeDl.url,
+              canvasDataUrl: masterBeforeDl.canvasDataUrl,
+              targetOutPath,
+              triggeredAt: Date.now(),
+              startedAt: Date.now(),
+            };
+
+            if (!trigRes.triggered) {
+              // No UI Download button clicked: run immediate fallback rescue
+              const rescued = await rescuePendingItemViaFallback(qItem);
+              if (!rescued) {
+                this.task2State.failed += 1;
+                this.addLog(
+                  'task2',
+                  'error',
+                  `Không kích hoạt được nút Tải xuống và không trích xuất được "${finalName}" (fallback=${masterBeforeDl.source}).`,
+                );
+                syncQueuesAndEmit();
+              }
+              return 'processed';
+            }
+
+            triggeredEditIds.add(rawWfId);
+            pendingQueue.set(rawWfId, qItem);
+            syncQueuesAndEmit();
+
+            if (this.activeTask2DownloadMode === 'fast_continue') {
+              // Async pipeline up to maxConcurrent (default 3)
+              const slotDeadline = Date.now() + 45000;
+              while (pendingQueue.size >= maxConcurrent && Date.now() < slotDeadline) {
+                await this.checkPauseOrStop(this.task2Ctrl);
+                await harvestPendingDownloads();
+                if (pendingQueue.size < maxConcurrent) break;
+
+                // Rescue oldest timed-out item if > 40s without Chrome arrival
+                const oldest = Array.from(pendingQueue.values()).sort(
+                  (a, b) => a.startedAt - b.startedAt,
+                )[0];
+                if (oldest && Date.now() - oldest.startedAt >= 40000) {
+                  const okOld = await rescuePendingItemViaFallback(oldest);
+                  if (!okOld) {
+                    pendingQueue.delete(oldest.id);
+                    this.task2State.failed += 1;
+                    this.addLog(
+                      'task2',
+                      'error',
+                      `Quá thời gian thu hoạch "${oldest.cleanFileName}" và fallback không thành công.`,
+                    );
+                    syncQueuesAndEmit();
+                  }
+                  break;
+                }
+                await this.interruptibleSleep(this.task2Ctrl, 400);
+              }
+              await this.interruptibleSleep(
+                this.task2Ctrl,
+                Math.min(delayMs, 1200),
+              );
+              return 'processed';
+            }
+
+            // wait_complete mode: wait up to max(60s, waitCompleteTimeoutMs) for this exact file
+            const itemWaitMs = Math.max(60000, waitCompleteTimeoutMs);
+            const itemDeadline = Date.now() + itemWaitMs;
+            while (pendingQueue.has(rawWfId) && Date.now() < itemDeadline) {
+              await this.checkPauseOrStop(this.task2Ctrl);
+              await harvestPendingDownloads();
+              if (!pendingQueue.has(rawWfId)) break;
+              await this.interruptibleSleep(this.task2Ctrl, 300);
+            }
+            if (pendingQueue.has(rawWfId)) {
+              const rescued = await rescuePendingItemViaFallback(qItem);
+              if (!rescued) {
+                pendingQueue.delete(rawWfId);
+                this.task2State.failed += 1;
+                this.addLog(
+                  'task2',
+                  'error',
+                  `Không tải được "${finalName}" sau ${Math.round(itemWaitMs / 1000)}s.`,
+                );
+                syncQueuesAndEmit();
+              }
+            }
+            return 'processed';
+          };
+
+          if (isCurrentlyEdit2) {
+            handledCurrentEdit2 = true;
+            const curWfId = this.flowNav.extractMediaId(page.url());
+            this.task2State.total = Math.max(this.task2State.total, 1);
+            await runOneNewEditorDownload('flow_image.jpg', curWfId);
+
+            // In fast_continue, try switching directly via Header Center Filmstrip if present
+            let movedViaHeader = false;
+            if (this.activeTask2DownloadMode === 'fast_continue') {
+              const hdrNext = await this.flowNav.tryAdvanceViaHeaderCenterFilmstrip(
+                page,
+                processedKeys2,
+              );
+              if (hdrNext.advanced) {
+                movedViaHeader = true;
+                this.task2State.total = Math.max(this.task2State.total, 2);
+                const rNext = await runOneNewEditorDownload(
+                  'flow_image.jpg',
+                  hdrNext.workflowId,
+                  hdrNext.clickedMediaId,
+                );
+                if (
+                  rNext === 'un_edited' &&
+                  smartBoundaryStop &&
+                  consecutiveUnedited >= TASK2_EARLY_STOP_THRESHOLD
+                ) {
+                  movedViaHeader = false;
+                }
+              }
+            }
+            if (!movedViaHeader || /\/edit\//i.test(page.url())) {
+              await this.flowNav.exitEditToProjectGridSpa(page, projectGridUrl);
+              await this.interruptibleSleep(this.task2Ctrl, 350);
+            }
+          }
+
+          if (this.flowNav.isFlowProjectUrl(page.url()) && !/\/edit\//i.test(page.url())) {
+            for (let iter = 0; iter < 1000; iter++) {
+              await this.checkPauseOrStop(this.task2Ctrl);
+              await harvestPendingDownloads();
+              const openRes = await this.flowNav.findAndOpenNextUnprocessedGridTile(
+                page,
+                processedKeys2,
+                this.task2Ctrl,
+                host,
+              );
+              if (openRes.status === 'exhausted') break;
+              if (openRes.status === 'failed') {
+                markKeys2(undefined, [openRes.clickedMediaId], openRes.tileFileName);
+                this.task2State.failed += 1;
+                this.addLog('task2', 'error', openRes.reason);
+                syncQueuesAndEmit();
+                continue;
+              }
+              this.task2State.total = Math.max(
+                this.task2State.total,
+                openRes.visibleTileCount + (handledCurrentEdit2 ? 1 : 0),
+              );
+              const resKind = await runOneNewEditorDownload(
+                openRes.tileFileName,
+                openRes.workflowId,
+                openRes.clickedMediaId,
+              );
+              await this.flowNav.exitEditToProjectGridSpa(page, projectGridUrl);
+              if (
+                resKind === 'un_edited' &&
+                smartBoundaryStop &&
+                consecutiveUnedited >= TASK2_EARLY_STOP_THRESHOLD
+              ) {
+                this.addLog(
+                  'task2',
+                  'success',
+                  `Đã chạm ${TASK2_EARLY_STOP_THRESHOLD} ảnh gốc liên tiếp - dừng sớm tối ưu Công việc 2.`,
+                );
+                break;
+              }
+            }
+          }
+
+          // Final Drain: wait up to 75s for remaining background downloads, then rescue any un-arrived item via `=s0` / `<canvas>`
+          const drainDeadline = Date.now() + 75000;
+          while (pendingQueue.size > 0 && Date.now() < drainDeadline) {
+            await this.checkPauseOrStop(this.task2Ctrl);
+            await harvestPendingDownloads();
+            if (pendingQueue.size === 0) break;
+            const stillActive = await hasActiveBrowserDownloadOrTemp();
+            this.task2State.step = `Đang thu hoạch nốt ${pendingQueue.size} ảnh 2K đang tải ngầm${stillActive ? ' (đang nhận dữ liệu)' : ''}...`;
+            syncQueuesAndEmit();
+            await this.interruptibleSleep(this.task2Ctrl, 450);
+          }
+
+          for (const remaining of Array.from(pendingQueue.values())) {
+            const rescued = await rescuePendingItemViaFallback(remaining);
+            if (!rescued) {
+              pendingQueue.delete(remaining.id);
+              this.task2State.failed += 1;
+              this.addLog(
+                'task2',
+                'error',
+                `Không thu hoạch được "${remaining.cleanFileName}" sau khi chờ 75s và thử fallback =s0.`,
+              );
+              syncQueuesAndEmit();
+            }
+          }
+
+          this.task2State.status = 'completed';
+          this.task2State.completedAt = Date.now();
+          this.task2State.inFlightCount = 0;
+          this.task2State.savedCount = saved2KIds.size;
+          this.task2State.processed = saved2KIds.size;
+          this.task2State.step = `Hoàn thành Công việc 2! Đã tải ${resolution}: ${saved2KIds.size} | Bỏ qua/Lỗi: ${this.task2State.skipped + this.task2State.failed}.`;
+          this.addLog('task2', 'success', this.task2State.step);
+          this.gateway.emitTask2({ ...this.task2State });
+          this.gateway.emitComplete({
+            task: 'task2',
+            title: `Hoàn thành Công việc 2 (${resolution}) — Google Flow`,
+            message: this.task2State.step,
+            state: { ...this.task2State },
+          });
+          this.asyncJob?.completeJob(
+            'google_flow_task2',
+            { ...this.task2State },
+            saved2KIds.size,
+          );
+          return;
+        } finally {
+          clearInterval(harvestTicker);
+          await browserDlSession.detach().catch(() => undefined);
+          await fs.promises
+            .rm(stagingDir, { recursive: true, force: true })
+            .catch(() => undefined);
+        }
       }
 
       await this.enterEditorFromGridOrCurrent(page, 'task2', this.task2Ctrl);
@@ -5019,6 +5442,239 @@ export class GoogleFlowService {
         await browser.close().catch(() => undefined);
       }
     }
+  }
+
+  async getPendingChromeDownloadsCount(
+    extraScanDirs?: string[],
+  ): Promise<PendingChromeDownloadsResponse> {
+    const scannedDirs = resolveChromeDownloadDirs(
+      this.workingProfileDir,
+      extraScanDirs || [],
+    );
+    const files: PendingChromeDownloadItem[] = [];
+    const seenPaths = new Set<string>();
+
+    for (const dirPath of scannedDirs) {
+      if (!fs.existsSync(dirPath)) continue;
+      const entries = await fs.promises
+        .readdir(dirPath, { withFileTypes: true })
+        .catch(() => []);
+      for (const ent of entries) {
+        if (!ent.isFile()) continue;
+        if (/\.(crdownload|part|tmp)$/i.test(ent.name)) continue;
+        const norm = normalizeFlowDownloadedFilename(ent.name);
+        if (!norm.hadWorkflowSuffix) continue;
+
+        const fullPath = path.join(dirPath, ent.name);
+        const absLower = path.resolve(fullPath).toLowerCase();
+        if (seenPaths.has(absLower)) continue;
+        seenPaths.add(absLower);
+
+        const st = await fs.promises.stat(fullPath).catch(() => null);
+        if (!st || st.size < 10000) continue;
+
+        files.push({
+          rawName: ent.name,
+          normalizedName: norm.cleanName,
+          workflowPrefix8: norm.workflowPrefix8,
+          sizeBytes: st.size,
+          mtimeMs: st.mtimeMs,
+          sourceDir: dirPath,
+          fullPath,
+        });
+      }
+    }
+
+    return {
+      count: files.length,
+      files,
+      scannedDirs,
+    };
+  }
+
+  async harvestChromeDownloads(
+    req: HarvestChromeDownloadsRequest = {},
+  ): Promise<HarvestChromeDownloadsResponse> {
+    const targetRoot = (req.targetRootFolderPath || '').trim()
+      ? path.resolve(req.targetRootFolderPath!.trim())
+      : '';
+    const moveFiles = req.moveFiles !== false;
+
+    const sourceDirs =
+      req.sourceDirs && req.sourceDirs.length > 0
+        ? req.sourceDirs.map((d) => path.resolve(d))
+        : resolveChromeDownloadDirs(this.workingProfileDir, []);
+
+    const foundItems: PendingChromeDownloadItem[] = [];
+    const seenAbs = new Set<string>();
+    for (const dirPath of sourceDirs) {
+      if (!fs.existsSync(dirPath)) continue;
+      const entries = await fs.promises
+        .readdir(dirPath, { withFileTypes: true })
+        .catch(() => []);
+      for (const ent of entries) {
+        if (!ent.isFile()) continue;
+        if (/\.(crdownload|part|tmp)$/i.test(ent.name)) continue;
+        const norm = normalizeFlowDownloadedFilename(ent.name);
+        if (!norm.hadWorkflowSuffix) continue;
+        const fullPath = path.join(dirPath, ent.name);
+        const absLower = path.resolve(fullPath).toLowerCase();
+        if (seenAbs.has(absLower)) continue;
+        seenAbs.add(absLower);
+        const st = await fs.promises.stat(fullPath).catch(() => null);
+        if (!st || st.size < 10000) continue;
+        foundItems.push({
+          rawName: ent.name,
+          normalizedName: norm.cleanName,
+          workflowPrefix8: norm.workflowPrefix8,
+          sizeBytes: st.size,
+          mtimeMs: st.mtimeMs,
+          sourceDir: dirPath,
+          fullPath,
+        });
+      }
+    }
+
+    // Group by clean normalized filename, picking newest & largest copy
+    const grouped = new Map<string, PendingChromeDownloadItem[]>();
+    for (const item of foundItems) {
+      const k = item.normalizedName.toLowerCase();
+      const arr = grouped.get(k) || [];
+      arr.push(item);
+      grouped.set(k, arr);
+    }
+
+    // Index targetRootFolderPath filenames & subfolders recursively
+    const filenameToRelSubdir = new Map<string, string>();
+    const existingSubdirs: string[] = [];
+    if (targetRoot && fs.existsSync(targetRoot)) {
+      const ignored = new Set([
+        '.git',
+        'node_modules',
+        '.snapshots',
+        'backup_before_banana3_upgrade',
+      ]);
+      const walkTarget = (dir: string, relDir: string) => {
+        if (relDir) existingSubdirs.push(relDir);
+        let ents: fs.Dirent[] = [];
+        try {
+          ents = fs.readdirSync(dir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        for (const e of ents) {
+          if (e.name.startsWith('.') || ignored.has(e.name)) continue;
+          const abs = path.join(dir, e.name);
+          const nextRel = relDir ? path.posix.join(relDir, e.name) : e.name;
+          if (e.isDirectory()) {
+            walkTarget(abs, nextRel);
+          } else if (e.isFile() && /\.(jpe?g|png|webp|avif)$/i.test(e.name)) {
+            const key = e.name.toLowerCase();
+            if (!filenameToRelSubdir.has(key)) {
+              filenameToRelSubdir.set(key, relDir);
+            }
+          }
+        }
+      };
+      walkTarget(targetRoot, '');
+    }
+
+    const rootSlug = targetRoot
+      ? path.basename(targetRoot).replace(/[<>:"/\\|?*]+/g, '_')
+      : 'GoogleFlow';
+    const outputDir = req.outputDir?.trim()
+      ? path.resolve(req.outputDir.trim())
+      : path.join(
+          path.resolve(__dirname, '..', '..', 'data'),
+          'flow-harvested',
+          `${rootSlug}_2K`,
+        );
+    await fs.promises.mkdir(outputDir, { recursive: true });
+
+    let deduplicatedRemovedCount = 0;
+    let matchedByExactName = 0;
+    let matchedByCategoryPrefix = 0;
+    const harvestedItems: HarvestedFileRecord[] = [];
+
+    for (const group of grouped.values()) {
+      group.sort((a, b) => {
+        if (b.mtimeMs !== a.mtimeMs) return b.mtimeMs - a.mtimeMs;
+        return b.sizeBytes - a.sizeBytes;
+      });
+      const winner = group[0];
+      const losers = group.slice(1);
+
+      let relSubdir = '';
+      let matchMethod: HarvestedFileRecord['matchMethod'] = 'root_fallback';
+
+      const exactSubdir = filenameToRelSubdir.get(winner.normalizedName.toLowerCase());
+      if (exactSubdir !== undefined) {
+        relSubdir = exactSubdir;
+        matchMethod = 'exact_filename';
+        matchedByExactName += 1;
+      } else {
+        const inferredCode = detectFolderCodeFromPath(winner.normalizedName);
+        const normInferred = inferredCode.toLowerCase();
+        const existingMatch = existingSubdirs.find((s) => {
+          const sl = s.replace(/\\/g, '/').toLowerCase();
+          return sl === normInferred || sl.endsWith(`/${normInferred}`);
+        });
+        relSubdir = existingMatch || inferredCode;
+        matchMethod = 'category_prefix';
+        matchedByCategoryPrefix += 1;
+      }
+
+      const relDestPath = relSubdir
+        ? path.posix.join(relSubdir.replace(/\\/g, '/'), winner.normalizedName)
+        : winner.normalizedName;
+      const absDestPath = path.join(outputDir, ...relDestPath.split('/'));
+
+      const rawBuf = await fs.promises.readFile(winner.fullPath).catch(() => null);
+      if (!rawBuf || rawBuf.length === 0) continue;
+
+      const fin = await this.flowUpscale.finalizeImageBufferToCleanJpg(
+        rawBuf,
+        absDestPath,
+        { targetResolution: '1K' },
+      );
+      if (!fin.ok) continue;
+
+      harvestedItems.push({
+        rawName: winner.rawName,
+        cleanName: winner.normalizedName,
+        relativeDestPath: relDestPath,
+        matchMethod,
+        width: fin.width,
+        height: fin.height,
+      });
+
+      if (moveFiles) {
+        await fs.promises.unlink(winner.fullPath).catch(() => undefined);
+        for (const dup of losers) {
+          await fs.promises
+            .unlink(dup.fullPath)
+            .then(() => {
+              deduplicatedRemovedCount += 1;
+            })
+            .catch(() => undefined);
+        }
+      }
+    }
+
+    this.lastHarvestOutputDir = outputDir;
+    const message = `Đã thu hồi & khôi phục tên sạch ${harvestedItems.length} ảnh 2K (${matchedByExactName} khớp tên gốc, ${matchedByCategoryPrefix} theo tiền tố, dọn ${deduplicatedRemovedCount} bản trùng).`;
+    this.addLog('task2', 'success', message);
+
+    return {
+      ok: true,
+      harvestedCount: harvestedItems.length,
+      deduplicatedRemovedCount,
+      matchedByExactName,
+      matchedByCategoryPrefix,
+      outputDir,
+      items: harvestedItems,
+      message,
+    };
   }
 
   private async triggerEditorDownloadWithRetry(

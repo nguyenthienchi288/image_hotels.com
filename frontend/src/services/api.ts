@@ -32,6 +32,9 @@ import {
   FlowTaskState,
   FolderPromptMatrixEntry,
   GeminiConfigStatus,
+  HarvestChromeDownloadsRequest,
+  HarvestChromeDownloadsResponse,
+  PendingChromeDownloadsResponse,
   PromptFolderCode,
   PromptMatrixResponse,
   PromptTimeOfDay,
@@ -499,6 +502,30 @@ export async function clearFlowFallbackRecords(): Promise<FlowFallbackRecord[]> 
   });
   if (!res.ok) {
     throw new Error('Không xóa được lịch sử danh sách fallback.');
+  }
+  return res.json();
+}
+
+export async function getPendingChromeDownloadsCount(): Promise<PendingChromeDownloadsResponse> {
+  const res = await fetch('/api/google-flow/pending-chrome-downloads-count');
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.message || 'Không kiểm tra được số ảnh đang chờ trong Downloads.');
+  }
+  return res.json();
+}
+
+export async function harvestChromeDownloads(
+  payload: HarvestChromeDownloadsRequest,
+): Promise<HarvestChromeDownloadsResponse> {
+  const res = await fetch('/api/google-flow/harvest-chrome-downloads', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.message || 'Không thu hồi & khớp thư mục được các ảnh trong Downloads.');
   }
   return res.json();
 }

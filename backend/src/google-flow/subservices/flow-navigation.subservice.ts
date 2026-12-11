@@ -674,6 +674,95 @@ export class FlowNavigationSubservice {
     };
   }
 
+  async tryAdvanceViaHeaderCenterFilmstrip(
+    page: Page,
+    processedKeys: Set<string>,
+  ): Promise<{
+    advanced: boolean;
+    workflowId?: string;
+    clickedMediaId?: string;
+  }> {
+    const preUrl = page.url();
+    const keys = Array.from(processedKeys);
+    const token = `agy_hdr_next_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+    const targetMeta = await page
+      .evaluate(
+        ({ processedArr, t }) => {
+          const vw = window.innerWidth || 1280;
+          if (vw <= 900) return { found: false, clickedMediaId: '' };
+          const keySet = new Set(processedArr);
+          const container = document.querySelector('.header-center-container');
+          if (!container) return { found: false, clickedMediaId: '' };
+          const candidates = Array.from(
+            container.querySelectorAll('button, a, flow-image-tile, [role="button"], [data-media-id]'),
+          ) as HTMLElement[];
+          for (const el of candidates) {
+            const r = el.getBoundingClientRect();
+            if (r.width <= 12 || r.height <= 12) continue;
+            if (
+              el.classList.contains('selected') ||
+              el.classList.contains('active') ||
+              el.getAttribute('aria-current') === 'page'
+            ) {
+              continue;
+            }
+            const img = el.tagName === 'IMG' ? el : el.querySelector('img[data-media-id]');
+            const mid = (
+              el.getAttribute('data-media-id') ||
+              img?.getAttribute('data-media-id') ||
+              ''
+            ).trim();
+            const href = el.getAttribute('href') || '';
+            const wf = (href.match(/\/edit\/([^/?#]+)/i)?.[1] || '').trim();
+            if (mid && (keySet.has(`mid:${mid}`) || keySet.has(mid))) continue;
+            if (wf && (keySet.has(`wf:${wf}`) || keySet.has(wf))) continue;
+            if (!mid && !wf) continue;
+            const clickEl =
+              (el.closest('button, a, [role="button"]') as HTMLElement | null) || el;
+            clickEl.setAttribute('data-agy-mdc-click', t);
+            return { found: true, clickedMediaId: mid };
+          }
+          return { found: false, clickedMediaId: '' };
+        },
+        { processedArr: keys, t: token },
+      )
+      .catch(() => ({ found: false, clickedMediaId: '' }));
+
+    if (!targetMeta.found) {
+      return { advanced: false };
+    }
+
+    const clickRes = await clickAngularMaterialButton(
+      page,
+      `[data-agy-mdc-click="${token}"]`,
+      {
+        verifyCondition: async () => page.url() !== preUrl && /\/edit\//i.test(page.url()),
+        verifyWaitMs: 900,
+        fallbackVerifyWaitMs: 600,
+      },
+    );
+
+    if (!clickRes.verified) {
+      const switched = await page
+        .waitForFunction(
+          (oldUrl: string) =>
+            window.location.href !== oldUrl && /\/edit\//i.test(window.location.href),
+          preUrl,
+          { timeout: 1200 },
+        )
+        .then(() => true)
+        .catch(() => false);
+      if (!switched) return { advanced: false };
+    }
+
+    return {
+      advanced: true,
+      workflowId: this.extractMediaId(page.url()),
+      clickedMediaId: targetMeta.clickedMediaId || undefined,
+    };
+  }
+
   async exitEditToProjectGridSpa(
     page: Page,
     projectGridUrl?: string,

@@ -50,7 +50,9 @@ import {
   deleteOrResetPromptTemplate,
   exportGoogleFlowDual,
   getGoogleFlowStatus,
+  getPendingChromeDownloadsCount,
   getPromptTemplates,
+  harvestChromeDownloads,
   launchWorkingChrome,
   openFlowEditUrl,
   replyTask2ResolutionFallback,
@@ -432,6 +434,18 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
   const [dualBusy, setDualBusy] = useState<FolderOutputMode | null>(null);
   const [lastSnapshotId, setLastSnapshotId] = useState<string | null>(null);
   const [lastDualStatus, setLastDualStatus] = useState<string | null>(null);
+  const [pendingChromeDownloads, setPendingChromeDownloads] = useState(0);
+  const [harvestBusy, setHarvestBusy] = useState(false);
+
+  const refreshPendingChromeDownloads = () => {
+    getPendingChromeDownloadsCount()
+      .then((res) => setPendingChromeDownloads(res?.count ?? 0))
+      .catch(() => undefined);
+  };
+
+  useEffect(() => {
+    refreshPendingChromeDownloads();
+  }, [activeTaskTab]);
 
   useEffect(() => {
     if (activeRootFolderPath && !saveDirectory) {
@@ -529,6 +543,13 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
 
     socket.on('flow:log', (entry: FlowLogEntry) => {
       setLogs((prev) => [...prev.slice(-599), entry]);
+      // Trigger refresh when Task 2 completes or stops
+    });
+
+    socket.on('task2:update', (s: FlowTaskState) => {
+      if (s && (s.status === 'completed' || s.status === 'stopped')) {
+        refreshPendingChromeDownloads();
+      }
     });
 
     socket.on('flow:fallback-records', (records: FlowFallbackRecord[]) => {
@@ -1905,6 +1926,68 @@ export const GoogleFlowAutomation: React.FC<GoogleFlowAutomationProps> = ({
                 {mergedOneStepDownload && (
                   <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900">
                     Lưu ý chống tải trùng: Khi đã bật &quot;{BENTO_UI_MASTER_CONFIG.modules.flow.mergedOneStepLabel}&quot; ở Việc 1, ảnh 2K đã tự động lưu về máy; chỉ dùng Việc 2 khi cần tải thu hồi từ dự án cũ.
+                  </div>
+                )}
+
+                {pendingChromeDownloads > 0 && (
+                  <div
+                    data-testid="harvest-chrome-downloads-card"
+                    className="rounded-2xl border border-emerald-300 bg-emerald-50/70 p-3.5 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-sm font-extrabold text-emerald-950">
+                        {BENTO_UI_MASTER_CONFIG.modules.flow.harvestDownloadsTitle}
+                      </span>
+                      <span className="rounded-full bg-emerald-600 px-2.5 py-0.5 text-xs font-bold text-white">
+                        {pendingChromeDownloads} ảnh chờ khớp
+                      </span>
+                    </div>
+                    <p className="text-xs text-emerald-900/90 leading-relaxed">
+                      {BENTO_UI_MASTER_CONFIG.modules.flow.harvestDownloadsDesc}
+                    </p>
+                    <button
+                      type="button"
+                      data-testid="harvest-chrome-downloads-btn"
+                      disabled={harvestBusy || anyBusy}
+                      onClick={async () => {
+                        setHarvestBusy(true);
+                        try {
+                          const targetRoot = (
+                            activeRootFolderPath ||
+                            defaultFolderPath ||
+                            saveDirectory ||
+                            ''
+                          ).trim();
+                          const res = await harvestChromeDownloads({
+                            targetRootFolderPath: targetRoot || undefined,
+                            moveFiles: true,
+                          });
+                          if (res.outputDir) {
+                            setSaveDirectory(res.outputDir);
+                          }
+                          setLastDualStatus(res.message);
+                          refreshPendingChromeDownloads();
+                          onNotify('success', res.message);
+                        } catch (err) {
+                          onNotify(
+                            'error',
+                            err instanceof Error
+                              ? err.message
+                              : 'Lỗi thu hồi ảnh từ Downloads.',
+                          );
+                        } finally {
+                          setHarvestBusy(false);
+                        }
+                      }}
+                      className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-emerald-700 cursor-pointer disabled:opacity-60"
+                    >
+                      <Download className="h-4 w-4 shrink-0" />
+                      <span>
+                        {harvestBusy
+                          ? 'Đang thu hồi & khớp cây thư mục...'
+                          : `${BENTO_UI_MASTER_CONFIG.modules.flow.harvestDownloadsCtaPrefix} ${pendingChromeDownloads} ảnh 2K có sẵn trong Downloads`}
+                      </span>
+                    </button>
                   </div>
                 )}
 
